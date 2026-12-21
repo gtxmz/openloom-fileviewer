@@ -6,10 +6,12 @@ import {
   decodeBmp,
   decodeTiff,
   hexToRgb,
+  openImageLightbox,
   paintChart,
   paintPath,
   parseMetafile,
   pathBounds,
+  pointInQuad,
   rasterToCanvas,
   rectCmds,
   renderMetafileToCanvas,
@@ -17,6 +19,7 @@ import {
   resolvePresetGeometry,
   transformPath,
   translateMatrix,
+  type ImageLightboxSource,
   type PathCmd,
   type RenderHost,
   type Renderer
@@ -838,6 +841,12 @@ function imageSourceSize(src: ImageSource): { w: number; h: number } {
   return { w: src ? Number(s.naturalWidth || s.width || 0) : 0, h: src ? Number(s.naturalHeight || s.height || 0) : 0 };
 }
 
+interface PptImageHit {
+  asset: string;
+  /** 变换后图片四角（画布 CSS 像素坐标，顺序：左上、右上、右下、左下） */
+  points: [number, number][];
+}
+
 interface DrawEnv {
   ctx: CanvasRenderingContext2D;
   doc: SlideDeckDoc;
@@ -846,6 +855,61 @@ interface DrawEnv {
   warnedPresets: Set<string>;
   onImageLoaded: () => void;
   destroyed: () => boolean;
+  /** 当前画布缩放倍率（zoom），用于把命中区域换算到 CSS 像素 */
+  zoom: number;
+  imageHits: PptImageHit[];
+}
+
+/** 记录图片元素的命中四边形（与 drawImage/drawShape 的旋转、翻转、组变换及画布 zoom 保持一致） */
+function recordImageHit(
+  env: DrawEnv,
+  assetKey: string,
+  rect: { x: number; y: number; w: number; h: number },
+  transform?: { rotation?: number; flipH?: boolean; flipV?: boolean; groupTransform?: SlideTransform }
+): void {
+  const rot = transform && transform.rotation ? transform.rotation : 0;
+  const flipH = !!(transform && transform.flipH);
+  const flipV = !!(transform && transform.flipV);
+  const gt = transform && transform.groupTransform;
+  const cx = rect.x + rect.w / 2;
+  const cy = rect.y + rect.h / 2;
+  const rad = (rot * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const mapPoint = (px: number, py: number): [number, number] => {
+    let ux = px;
+    let uy = py;
+    if (rot || flipH || flipV) {
+      let lx = px - cx;
+      let ly = py - cy;
+      if (flipH) lx = -lx;
+      if (flipV) ly = -ly;
+      if (rot) {
+        const nx = lx * cos - ly * sin;
+        const ny = lx * sin + ly * cos;
+        lx = nx;
+        ly = ny;
+      }
+      ux = lx + cx;
+      uy = ly + cy;
+    }
+    if (gt) {
+      const gx = gt.a * ux + gt.c * uy + gt.e;
+      const gy = gt.b * ux + gt.d * uy + gt.f;
+      ux = gx;
+      uy = gy;
+    }
+    return [ux * env.zoom, uy * env.zoom];
+  };
+  env.imageHits.push({
+    asset: assetKey,
+    points: [
+      mapPoint(rect.x, rect.y),
+      mapPoint(rect.x + rect.w, rect.y),
+      mapPoint(rect.x + rect.w, rect.y + rect.h),
+      mapPoint(rect.x, rect.y + rect.h)
+    ]
+  });
 }
 
 /** 将栅格解码结果（TIFF / 裸 DIB）转为离屏 canvas；无 canvas 环境或解码失败返回 "failed" */
@@ -1012,6 +1076,7 @@ function drawShape(el: SlideShape, env: DrawEnv): void {
   // 形状外阴影 / 光晕（innerShdw 在填充描边后单独近似）
   const shapeShadow = shadowStateOf(el.effects);
 
+  let fillHitRecorded = false;
   for (const p of paths) {
     if (p.cmds.length === 0) continue;
     if (p.fill && hasFill) {
@@ -1023,6 +1088,18 @@ function drawShape(el: SlideShape, env: DrawEnv): void {
         setShadowState(ctx, null);
         drawBlipFill(ctx, el.fillImage, el.x, el.y, w, h, env);
         ctx.restore();
+        if (!fillHitRecorded) {
+          const st = env.images.get(el.fillImage.asset);
+          if (st && st !== "failed" && st !== "loading") {
+            fillHitRecorded = true;
+            recordImageHit(env, el.fillImage.asset, { x: el.x, y: el.y, w, h }, {
+              rotation: el.rotation,
+              flipH: el.flipH,
+              flipV: el.flipV,
+              groupTransform: el.groupTransform
+            });
+          }
+        }
       } else {
         const b = pathBounds(p.cmds);
         ctx.fillStyle = el.gradient ? makeFillStyle(ctx, el.gradient, b.x, b.y, b.w, b.h) : el.fill!;
@@ -1187,6 +1264,12 @@ function drawImage(el: SlideImage, env: DrawEnv): void {
       } else {
         ctx.drawImage(img, el.x, el.y, el.w, el.h);
       }
+      recordImageHit(env, el.asset, { x: el.x, y: el.y, w: el.w, h: el.h }, {
+        rotation: el.rotation,
+        flipH: el.flipH,
+        flipV: el.flipV,
+        groupTransform: el.groupTransform
+      });
     }
   } else if (state === "failed") {
     ctx.strokeStyle = "#9AA6B8";
@@ -1479,6 +1562,10 @@ function drawPage(ctx: CanvasRenderingContext2D, page: SlidePage, env: Omit<Draw
   ctx.fillRect(0, 0, page.width, page.height);
   if (page.backgroundImage) {
     drawBlipFill(ctx, page.backgroundImage, 0, 0, page.width, page.height, e);
+    const bgState = env.images.get(page.backgroundImage.asset);
+    if (bgState && bgState !== "failed" && bgState !== "loading") {
+      recordImageHit(e, page.backgroundImage.asset, { x: 0, y: 0, w: page.width, h: page.height });
+    }
   } else if (page.backgroundGradient) {
     ctx.fillStyle = makeFillStyle(ctx, page.backgroundGradient, 0, 0, page.width, page.height);
     ctx.fillRect(0, 0, page.width, page.height);
@@ -1590,7 +1677,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
   }
   const hint = document.createElement("span");
   hint.className = "openloom-fileviewer-slide-hint";
-  hint.textContent = "← → 翻页 · 滚轮翻页";
+  hint.textContent = "← → 翻页 · 滚轮翻页 · 双击图片放大";
   toolbar.append(prevBtn, pageLabel, nextBtn, zoomSelect, hint);
 
   const scroll = document.createElement("div");
@@ -1605,6 +1692,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
 
   const images = new Map<string, ImageState>();
   const warnedPresets = new Set<string>();
+  const imageHits: PptImageHit[] = [];
 
   const pages = doc.pages;
   if (current >= pages.length) current = 0;
@@ -1620,6 +1708,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
     if (destroyed) return;
     clearChildren(holder);
     currentCanvas = null;
+    imageHits.length = 0;
     updateToolbar();
     if (pages.length === 0) {
       const empty = document.createElement("div");
@@ -1649,7 +1738,9 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
       onImageLoaded: () => {
         if (!destroyed) scheduleRedraw();
       },
-      destroyed: () => destroyed
+      destroyed: () => destroyed,
+      zoom,
+      imageHits
     });
     ctx.restore();
   }
@@ -1674,6 +1765,35 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
 
   prevBtn.addEventListener("click", () => go(-1));
   nextBtn.addEventListener("click", () => go(1));
+
+  function openImageAt(assetKey: string): void {
+    const state = images.get(assetKey);
+    const asset = doc.assets[assetKey];
+    let source: ImageLightboxSource | null = null;
+    if (state && state !== "failed" && state !== "loading") {
+      source = state;
+    } else if (asset) {
+      source = { data: asset.data, mime: asset.mime };
+    }
+    if (!source) return;
+    const pageText = pages.length > 1 ? ` · 第 ${current + 1} 页` : "";
+    openImageLightbox({ source, title: `图片预览${pageText}` });
+  }
+
+  const onHolderDblClick = (e: MouseEvent): void => {
+    if (destroyed || pages.length === 0 || imageHits.length === 0) return;
+    const rect = holder.getBoundingClientRect();
+    if (!(rect.width > 0) || !(rect.height > 0)) return;
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    for (let i = imageHits.length - 1; i >= 0; i--) {
+      if (pointInQuad(imageHits[i].points, x, y)) {
+        openImageAt(imageHits[i].asset);
+        return;
+      }
+    }
+  };
+  holder.addEventListener("dblclick", onHolderDblClick);
   zoomSelect.addEventListener("change", () => {
     const v = zoomSelect.value;
     zoomMode = v === "fit" ? "fit" : parseFloat(v);
@@ -1784,6 +1904,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
     scroll.removeEventListener("touchend", onTouchEnd);
     scroll.removeEventListener("touchcancel", onTouchCancel);
     scroll.removeEventListener("wheel", onWheel);
+    holder.removeEventListener("dblclick", onHolderDblClick);
     if (wheelIdleTimer !== null) {
       clearTimeout(wheelIdleTimer);
       wheelIdleTimer = null;
@@ -1802,6 +1923,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
     }
     currentCanvas = null;
     images.clear();
+    imageHits.length = 0;
   }
 
   return {

@@ -1,5 +1,12 @@
 /** PDF 预览渲染器：工具栏翻页/缩放、Canvas 绘制 PDF 指令、异步图像解码 */
-import { createScaledCanvas, type RenderHost, type Renderer } from "@open-loom.com/fileviewer-core";
+import {
+  createScaledCanvas,
+  openImageLightbox,
+  pointInQuad,
+  type ImageLightboxSource,
+  type RenderHost,
+  type Renderer
+} from "@open-loom.com/fileviewer-core";
 import type {
   PdfCommand,
   PdfDoc,
@@ -134,22 +141,23 @@ function cssFont(font: PdfFontDesc, size: number): string {
   return `${font.italic ? "italic " : ""}${font.bold ? "bold " : ""}${Math.max(0.01, size)}px ${font.family}`;
 }
 
-function applyPageTransform(ctx: Ctx, page: PdfPage): void {
+function pageTransformMatrix(page: PdfPage): PdfMatrix {
   const [x0, y0, x1, y1] = page.box;
   switch (page.rotation) {
     case 90:
-      ctx.transform(0, 1, 1, 0, -y0, -x0);
-      break;
+      return [0, 1, 1, 0, -y0, -x0];
     case 180:
-      ctx.transform(-1, 0, 0, 1, x1, -y0);
-      break;
+      return [-1, 0, 0, 1, x1, -y0];
     case 270:
-      ctx.transform(0, -1, -1, 0, y1, x1);
-      break;
+      return [0, -1, -1, 0, y1, x1];
     default:
-      ctx.transform(1, 0, 0, -1, -x0, y1);
-      break;
+      return [1, 0, 0, -1, -x0, y1];
   }
+}
+
+function applyPageTransform(ctx: Ctx, page: PdfPage): void {
+  const m = pageTransformMatrix(page);
+  ctx.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
 }
 
 function gradientForColorStop(ctx: Ctx, shading: PdfShading, matrix: PdfMatrix): CanvasGradient | null {
@@ -200,6 +208,12 @@ function applyStroke(ctx: Ctx, stroke: PdfStroke): void {
 
 type ImageEntry = { state: "ready"; source: CanvasImageSource } | { state: "loading" } | { state: "error" };
 
+interface PdfImageHit {
+  asset: string;
+  /** 变换后图片四角（CSS 像素坐标，顺序：左上、右上、右下、左下） */
+  points: [number, number][];
+}
+
 interface DrawEnv {
   doc: PdfDoc;
   host: RenderHost;
@@ -209,6 +223,9 @@ interface DrawEnv {
   isDestroyed: () => boolean;
   onImagePending: () => void;
   resolveImage: (assetId: string) => CanvasImageSource | null;
+  /** 当前页面（CSS 像素）总变换：zoom × 页面旋转/翻转 */
+  baseMatrix: PdfMatrix;
+  imageHits: PdfImageHit[];
 }
 
 function drawUprightLabel(ctx: Ctx, text: string, x: number, y: number, size: number, color: string): void {
@@ -358,6 +375,16 @@ function drawCommands(ctx: Ctx, commands: PdfCommand[], env: DrawEnv, page: PdfP
           const m = mulMat(cmd.matrix, [1, 0, 0, -1, 0, 1]);
           ctx.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
           ctx.drawImage(source, 0, 0, 1, 1);
+          const total = mulMat(env.baseMatrix, m);
+          env.imageHits.push({
+            asset: cmd.asset,
+            points: [
+              transformPoint(total, 0, 0),
+              transformPoint(total, 1, 0),
+              transformPoint(total, 1, 1),
+              transformPoint(total, 0, 1)
+            ]
+          });
         } catch {
           /* ignore */
         }
@@ -457,7 +484,7 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
 
   const hint = document.createElement("span");
   hint.className = "openloom-fileviewer-pdf-hint";
-  hint.textContent = "← → 翻页 · 滚轮翻页";
+  hint.textContent = "← → 翻页 · 滚轮翻页 · 双击图片放大";
 
   toolbar.append(prevBtn, pageLabel, nextBtn, zoomSelect, hint);
 
@@ -484,6 +511,7 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
 
   const imageEntries = new Map<string, ImageEntry>();
   const pendingImgs: HTMLImageElement[] = [];
+  const imageHits: PdfImageHit[] = [];
 
   function applySmask(img: HTMLImageElement, w: number, h: number, smask: Uint8Array): CanvasImageSource {
     try {
@@ -601,6 +629,7 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
     frameHandle = null;
     if (destroyed) return;
     clearChildren(holder);
+    imageHits.length = 0;
     updateToolbar();
     if (pages.length === 0) {
       const empty = document.createElement("div");
@@ -634,6 +663,7 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
     holder.style.height = `${cssH}px`;
     holder.appendChild(scaled.canvas);
     const ctx = scaled.ctx;
+    const baseMatrix = mulMat([zoom, 0, 0, zoom, 0, 0], pageTransformMatrix(page));
     ctx.save();
     try {
       ctx.scale(zoom, zoom);
@@ -649,7 +679,9 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
         warnOnce,
         isDestroyed: () => destroyed,
         onImagePending: () => scheduleRedraw(),
-        resolveImage
+        resolveImage,
+        baseMatrix,
+        imageHits
       }, page);
       ctx.restore();
     } catch {
@@ -679,6 +711,35 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
 
   prevBtn.addEventListener("click", () => go(-1));
   nextBtn.addEventListener("click", () => go(1));
+
+  function openImageAt(hit: PdfImageHit): void {
+    const entry = imageEntries.get(hit.asset);
+    const asset = doc.images[hit.asset];
+    let source: ImageLightboxSource | null = null;
+    if (entry && entry.state === "ready") {
+      source = entry.source;
+    } else if (asset && asset.kind === "jpeg") {
+      source = { data: asset.data, mime: "image/jpeg", width: asset.width, height: asset.height };
+    }
+    if (!source) return;
+    const pageText = pages.length > 1 ? ` · 第 ${current + 1} 页` : "";
+    openImageLightbox({ source, title: `图片预览${pageText}` });
+  }
+
+  const onHolderDblClick = (e: MouseEvent): void => {
+    if (destroyed || pages.length === 0 || imageHits.length === 0) return;
+    const rect = holder.getBoundingClientRect();
+    if (!(rect.width > 0) || !(rect.height > 0)) return;
+    const x = e.clientX - rect.left;
+    const y = e.clientY - rect.top;
+    for (let i = imageHits.length - 1; i >= 0; i--) {
+      if (pointInQuad(imageHits[i].points, x, y)) {
+        openImageAt(imageHits[i]);
+        return;
+      }
+    }
+  };
+  holder.addEventListener("dblclick", onHolderDblClick);
   zoomSelect.addEventListener("change", () => {
     const v = zoomSelect.value;
     zoomMode = v === "fit" ? "fit" : parseFloat(v);
@@ -786,6 +847,7 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
     scroll.removeEventListener("touchend", onTouchEnd);
     scroll.removeEventListener("touchcancel", onTouchCancel);
     scroll.removeEventListener("wheel", onWheel);
+    holder.removeEventListener("dblclick", onHolderDblClick);
     if (wheelIdleTimer !== null) {
       clearTimeout(wheelIdleTimer);
       wheelIdleTimer = null;
@@ -809,6 +871,7 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
     }
     pendingImgs.length = 0;
     imageEntries.clear();
+    imageHits.length = 0;
   }
 
   return {

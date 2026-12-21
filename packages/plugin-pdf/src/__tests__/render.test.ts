@@ -4,6 +4,16 @@ import type { RenderHost } from "@open-loom.com/fileviewer-core";
 import { createPdfRenderer } from "../render";
 import type { PdfCommand, PdfDoc, PdfPathOp } from "../model";
 
+// 仅在测试中接管灯箱出口，验证双击图片区域的命中与调用参数
+const lightboxMock = vi.hoisted(() => vi.fn());
+vi.mock("@open-loom.com/fileviewer-core", async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return {
+    ...actual,
+    openImageLightbox: lightboxMock
+  };
+});
+
 interface Mat {
   a: number;
   b: number;
@@ -466,7 +476,7 @@ describe("pdf 渲染器", () => {
     expect(next.textContent).toBe("下一页");
     expect(prev.disabled).toBe(true);
     expect(next.disabled).toBe(false);
-    expect(container.querySelector(".openloom-fileviewer-pdf-hint")?.textContent).toBe("← → 翻页 · 滚轮翻页");
+    expect(container.querySelector(".openloom-fileviewer-pdf-hint")?.textContent).toBe("← → 翻页 · 滚轮翻页 · 双击图片放大");
 
     // paint：填充、evenodd、混合模式（save/restore 恢复 source-over）
     expect(rec.fills.some(f => f.fill === "rgb(255,0,0)" && f.rule === "nonzero" && f.blend === "source-over")).toBe(true);
@@ -704,6 +714,63 @@ describe("pdf 渲染器", () => {
     expect(pageLabel(container)).toBe("无页面");
 
     renderer.destroy?.();
+  });
+
+  it("双击图片区域打开灯箱，空白/无布局/切页/destroy 后不触发", async () => {
+    lightboxMock.mockClear();
+    const doc: PdfDoc = {
+      format: "pdf",
+      version: "1.4",
+      pageCount: 2,
+      pages: [
+        {
+          box: [0, 0, 600, 400],
+          width: 600,
+          height: 400,
+          rotation: 0,
+          commands: [{ op: "image", asset: "pic", matrix: [200, 0, 0, 150, 50, 60] }]
+        },
+        { box: [0, 0, 600, 400], width: 600, height: 400, rotation: 0, commands: [] }
+      ],
+      images: { pic: { kind: "jpeg", data: new Uint8Array([0xff, 0xd8]), width: 40, height: 30 } }
+    };
+    const renderer = mount(doc, []);
+    renderer.render();
+    await flush();
+    const holder = container.querySelector(".openloom-fileviewer-pdf-holder") as HTMLElement;
+    holder.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 600, height: 400, right: 600, bottom: 400, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+    // 空白区域不命中
+    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 520, clientY: 40 }));
+    expect(lightboxMock).not.toHaveBeenCalled();
+
+    // 图片区域（PDF 坐标 50..250 × 60..210 → holder 50..250 × 190..340）
+    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 150, clientY: 260 }));
+    expect(lightboxMock).toHaveBeenCalledTimes(1);
+    const opts = lightboxMock.mock.calls[0][0];
+    expect(opts.title).toBe("图片预览 · 第 1 页");
+    expect(opts.source).toBeTruthy();
+
+    // 空 holder 尺寸（无布局）时不命中
+    holder.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 150, clientY: 260 }));
+    expect(lightboxMock).toHaveBeenCalledTimes(1);
+    holder.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 600, height: 400, right: 600, bottom: 400, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+    // 切换到无图第 2 页后，同坐标不再命中
+    const [, next] = buttons(container);
+    next.click();
+    await flush();
+    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 150, clientY: 260 }));
+    expect(lightboxMock).toHaveBeenCalledTimes(1);
+
+    // destroy 后解绑
+    renderer.destroy?.();
+    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 150, clientY: 260 }));
+    expect(lightboxMock).toHaveBeenCalledTimes(1);
   });
 
   it("destroy 清理 DOM、解绑键盘监听并取消待处理图像", async () => {

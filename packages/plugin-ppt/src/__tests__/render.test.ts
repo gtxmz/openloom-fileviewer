@@ -7,10 +7,14 @@ import type { SlideDeckDoc } from "../model";
 // jsdom 无真实 canvas 2D 上下文：对 core 新增的矢量/栅格解码原语做受控替身，
 // 用带 width/height 的伪 canvas 验证 canvas 源绘制与裁剪路径；其余导出保持原实现。
 // 约定：资产数据首字节为 9 时模拟解码失败，返回 null。
+// 仅在测试中接管灯箱出口，验证双击图片区域的命中与调用参数
+const lightboxMock = vi.hoisted(() => vi.fn());
+
 vi.mock("@open-loom.com/fileviewer-core", async importOriginal => {
   const orig = await importOriginal<typeof import("@open-loom.com/fileviewer-core")>();
   return {
     ...orig,
+    openImageLightbox: lightboxMock,
     parseMetafile: (data: Uint8Array) =>
       data[0] === 9 ? null : { kind: data[0] === 1 ? "emf" : "wmf", width: 200, height: 100, commands: [], unknownRecords: 0 },
     renderMetafileToCanvas: (
@@ -1672,5 +1676,59 @@ describe("slide 渲染器", () => {
     // 组外线宽保持原值
     expect(rec.lineWidths).toContain(4);
     renderer.destroy?.();
+  });
+
+  it("双击图片命中区域打开灯箱：旋转图片按变换后四边形命中，失败占位与切页/destroy 后不触发", async () => {
+    lightboxMock.mockClear();
+    const doc = makeDoc();
+    doc.pages[0].elements.push({
+      kind: "image",
+      id: "imgRot",
+      x: 300,
+      y: 100,
+      w: 80,
+      h: 40,
+      asset: "img1",
+      rotation: 90
+    });
+    const renderer = mount(container, doc);
+    renderer.render();
+    await flush();
+    const holder = container.querySelector(".openloom-fileviewer-slide-holder") as HTMLElement;
+    holder.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 640, height: 360, right: 640, bottom: 360, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+
+    // 空白区域不命中
+    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 500, clientY: 300 }));
+    expect(lightboxMock).not.toHaveBeenCalled();
+
+    // img1：20..120 × 30..80
+    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 60, clientY: 50 }));
+    expect(lightboxMock).toHaveBeenCalledTimes(1);
+    const opts = lightboxMock.mock.calls[0][0];
+    expect(opts.title).toBe("图片预览 · 第 1 页");
+    expect(opts.source).toBeTruthy();
+
+    // imgBad 加载失败：不记录命中
+    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 220, clientY: 45 }));
+    expect(lightboxMock).toHaveBeenCalledTimes(1);
+
+    // 旋转 90° 后视觉区域为 320..360 × 80..160
+    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 340, clientY: 90 }));
+    expect(lightboxMock).toHaveBeenCalledTimes(2);
+    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 310, clientY: 120 }));
+    expect(lightboxMock).toHaveBeenCalledTimes(2);
+
+    // 切页后清空命中
+    const [, next] = buttons(container);
+    next.click();
+    await flush();
+    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 60, clientY: 50 }));
+    expect(lightboxMock).toHaveBeenCalledTimes(2);
+
+    // destroy 后解绑
+    renderer.destroy?.();
+    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 60, clientY: 50 }));
+    expect(lightboxMock).toHaveBeenCalledTimes(2);
   });
 });

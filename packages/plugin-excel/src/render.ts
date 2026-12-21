@@ -2,6 +2,7 @@ import {
   cssFontFamily,
   decodeBmp,
   decodeTiff,
+  openImageLightbox,
   paintChart,
   rasterToCanvas,
   renderMetafileToCanvas,
@@ -10,6 +11,7 @@ import {
   wrapText,
   type ChartSpec,
   type ElementStyleMap,
+  type ImageLightboxSource,
   type RenderHost,
   type Renderer
 } from "@open-loom.com/fileviewer-core";
@@ -1208,6 +1210,22 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     wrapper.appendChild(canvas);
   }
 
+  /** 让图片 wrapper 可双击打开灯箱；返回解除函数（图片加载失败或占位时调用） */
+  function attachImageZoom(wrapper: HTMLElement, img: SheetImage, mime: string): () => void {
+    const source: ImageLightboxSource = { data: img.data, mime };
+    const title = img.alt ? `图片预览 · ${img.alt}` : "图片预览";
+    const opener = (e: MouseEvent): void => {
+      e.stopPropagation();
+      openImageLightbox({ source, title });
+    };
+    setStyles(wrapper, { pointerEvents: "auto", cursor: "zoom-in" });
+    wrapper.addEventListener("dblclick", opener);
+    return () => {
+      wrapper.removeEventListener("dblclick", opener);
+      setStyles(wrapper, { pointerEvents: "none", cursor: "" });
+    };
+  }
+
   function createImageNode(img: SheetImage): HTMLElement {
     const wrapper = document.createElement("div");
     setStyles(wrapper, {
@@ -1251,6 +1269,7 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       }
       if (canvas) {
         appendImageCanvas(wrapper, canvas, img);
+        attachImageZoom(wrapper, img, mime);
         return wrapper;
       }
       wrapper.appendChild(createImagePlaceholder());
@@ -1274,6 +1293,7 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       }
       if (canvas) {
         appendImageCanvas(wrapper, canvas, img);
+        attachImageZoom(wrapper, img, mime);
         return wrapper;
       }
       wrapper.appendChild(createImagePlaceholder());
@@ -1286,8 +1306,12 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     const im = document.createElement("img");
     applyImageCrop(im, img.crop);
     setStyles(im, { border: "0px" });
+    const detachZoom = attachImageZoom(wrapper, img, mime);
     im.src = url;
     im.alt = img.alt ?? "";
+    im.addEventListener("error", () => {
+      detachZoom();
+    });
     wrapper.appendChild(im);
     return wrapper;
   }

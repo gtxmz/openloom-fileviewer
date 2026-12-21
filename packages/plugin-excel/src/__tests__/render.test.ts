@@ -2,13 +2,21 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { createSheetRenderer, fillToCss, patternMask } from "../render";
 import type { WorkbookDoc } from "../model";
-import { decodeBmp, decodeTiff, rasterToCanvas, renderMetafileToCanvas, renderPictToCanvas } from "@open-loom.com/fileviewer-core";
+import {
+  decodeBmp,
+  decodeTiff,
+  openImageLightbox,
+  rasterToCanvas,
+  renderMetafileToCanvas,
+  renderPictToCanvas
+} from "@open-loom.com/fileviewer-core";
 
 // jsdom 无真实 canvas 2d：mock core 的元文件/位图/PICT 重绘出口，测试绘制成功分支与降级占位
 vi.mock("@open-loom.com/fileviewer-core", async importOriginal => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
+    openImageLightbox: vi.fn(),
     parseMetafile: vi.fn(() => null),
     renderMetafileToCanvas: vi.fn(() => null),
     renderPictToCanvas: vi.fn(() => null),
@@ -67,6 +75,7 @@ function makeDoc(): WorkbookDoc {
 
 describe("sheet 渲染器", () => {
   beforeEach(() => {
+    vi.mocked(openImageLightbox).mockReset();
     vi.mocked(renderMetafileToCanvas).mockReset().mockReturnValue(null);
     vi.mocked(renderPictToCanvas).mockReset().mockReturnValue(null);
     vi.mocked(decodeTiff).mockReset().mockReturnValue(null);
@@ -1128,6 +1137,94 @@ describe("sheet 渲染器", () => {
     expect(() => renderer2.render()).not.toThrow();
     expect(container2.textContent).toContain("[图片无法预览]");
     expect(warnings2).not.toContain("pict.record");
+    renderer2.destroy?.();
+    container2.remove();
+  });
+
+  it("双击图片打开灯箱：canvas/位图成功路径传字节源，占位与加载失败不响应", () => {
+    const emfData = Uint8Array.from([1, 0, 0, 0]);
+    const pngData = Uint8Array.from([137, 80, 78, 71]);
+    const doc: WorkbookDoc = {
+      format: "xlsx",
+      styles: [{}],
+      sheets: [
+        {
+          name: "图片",
+          rows: { 0: { 0: { v: "1", type: "n" } } },
+          images: [
+            { x: 10, y: 20, w: 100, h: 60, data: emfData, mime: "image/x-emf", anchor: "twoCell", alt: "矢量图" },
+            { x: 120, y: 20, w: 80, h: 40, data: pngData, mime: "image/png", anchor: "oneCell", alt: "位图" }
+          ],
+          defaultColWidthPx: 80,
+          defaultRowHeightPx: 22,
+          maxRow: 0,
+          maxCol: 0
+        }
+      ]
+    };
+    vi.mocked(renderMetafileToCanvas).mockImplementation(() => document.createElement("canvas"));
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const host = {
+      container,
+      assets: { resolve: () => "blob:mock-img", revokeAll: () => {} },
+      warn: () => {},
+      signal: new AbortController().signal
+    };
+    const renderer = createSheetRenderer(doc, host);
+    renderer.render();
+
+    const emfCanvas = container.querySelector<HTMLCanvasElement>('canvas[role="img"][aria-label="矢量图"]')!;
+    const emfWrap = emfCanvas.parentElement as HTMLElement;
+    expect(emfWrap.style.pointerEvents).toBe("auto");
+    expect(emfWrap.style.cursor).toBe("zoom-in");
+    emfWrap.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(vi.mocked(openImageLightbox)).toHaveBeenCalledTimes(1);
+    let opts = vi.mocked(openImageLightbox).mock.calls[0][0];
+    expect(opts.title).toBe("图片预览 · 矢量图");
+    expect((opts.source as { data: Uint8Array }).data).toBe(emfData);
+    expect((opts.source as { mime: string }).mime).toBe("image/x-emf");
+
+    const bitmapImg = container.querySelector<HTMLImageElement>('img[alt="位图"]')!;
+    const bitmapWrap = bitmapImg.parentElement as HTMLElement;
+    expect(bitmapWrap.style.pointerEvents).toBe("auto");
+    expect(bitmapWrap.style.cursor).toBe("zoom-in");
+    bitmapWrap.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(vi.mocked(openImageLightbox)).toHaveBeenCalledTimes(2);
+    opts = vi.mocked(openImageLightbox).mock.calls[1][0];
+    expect(opts.title).toBe("图片预览 · 位图");
+    expect((opts.source as { data: Uint8Array }).data).toBe(pngData);
+    expect((opts.source as { mime: string }).mime).toBe("image/png");
+
+    // 位图加载失败后解除双击，不再打开灯箱
+    bitmapImg.dispatchEvent(new Event("error"));
+    expect(bitmapWrap.style.pointerEvents).toBe("none");
+    expect(bitmapWrap.style.cursor).toBe("");
+    bitmapWrap.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(vi.mocked(openImageLightbox)).toHaveBeenCalledTimes(2);
+    renderer.destroy?.();
+    container.remove();
+
+    // 元文件绘制失败降级占位：wrapper 保持不可点击，双击不触发
+    vi.mocked(renderMetafileToCanvas).mockReturnValue(null);
+    vi.mocked(openImageLightbox).mockReset();
+    const container2 = document.createElement("div");
+    document.body.appendChild(container2);
+    const renderer2 = createSheetRenderer(doc, {
+      container: container2,
+      assets: { resolve: () => "blob:mock-img", revokeAll: () => {} },
+      warn: () => {},
+      signal: new AbortController().signal
+    });
+    renderer2.render();
+    const placeholderWrap = Array.from(container2.querySelectorAll<HTMLElement>("div")).find(
+      d => d.textContent === "[图片无法预览]" && d.style.position === "absolute"
+    )!;
+    expect(placeholderWrap).toBeTruthy();
+    expect(placeholderWrap.style.pointerEvents).toBe("none");
+    expect(placeholderWrap.style.cursor).toBe("");
+    placeholderWrap.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(vi.mocked(openImageLightbox)).not.toHaveBeenCalled();
     renderer2.destroy?.();
     container2.remove();
   });

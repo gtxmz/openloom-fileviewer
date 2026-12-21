@@ -8,13 +8,15 @@ import type { DocDocument } from "../model";
 const coreMocks = vi.hoisted(() => ({
   renderMetafileToCanvas: vi.fn(),
   decodeTiff: vi.fn(),
-  rasterToCanvas: vi.fn()
+  rasterToCanvas: vi.fn(),
+  openImageLightbox: vi.fn()
 }));
 
 vi.mock("@open-loom.com/fileviewer-core", async importOriginal => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
+    openImageLightbox: coreMocks.openImageLightbox,
     renderMetafileToCanvas: coreMocks.renderMetafileToCanvas,
     decodeTiff: coreMocks.decodeTiff,
     rasterToCanvas: coreMocks.rasterToCanvas,
@@ -459,5 +461,103 @@ describe("createWordRenderer：EMF/WMF/TIFF 栅格化分支", () => {
     expect(img).not.toBeNull();
     expect(img!.getAttribute("src")).toBe("blob:mock-ok");
     renderer.destroy?.();
+  });
+
+  it("双击位图图片以字节源打开灯箱，图片加载失败后解除双击", () => {
+    coreMocks.openImageLightbox.mockReset();
+    const data = new Uint8Array([2, 3, 4, 5]);
+    const renderer = createWordRenderer(makeAssetDoc("image/bmp", data), makeHost(container));
+    renderer.render();
+    const wrap = container.querySelector<HTMLElement>(".openloom-fileviewer-word-image")!;
+    expect(wrap.style.cursor).toBe("zoom-in");
+    wrap.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(coreMocks.openImageLightbox).toHaveBeenCalledTimes(1);
+    const opts = coreMocks.openImageLightbox.mock.calls[0][0];
+    expect(opts.title).toBe("图片预览");
+    expect(opts.source.data).toBe(data);
+    expect(opts.source.mime).toBe("image/bmp");
+
+    const img = wrap.querySelector("img")!;
+    img.dispatchEvent(new Event("error"));
+    expect(wrap.querySelector(".openloom-fileviewer-word-placeholder")?.textContent).toBe("[图片加载失败]");
+    expect(wrap.style.cursor).toBe("");
+    wrap.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(coreMocks.openImageLightbox).toHaveBeenCalledTimes(1);
+    renderer.destroy?.();
+  });
+
+  it("EMF/TIFF 画布成功时同样支持双击打开灯箱，失败占位不响应", () => {
+    coreMocks.openImageLightbox.mockReset();
+    const fakeCanvas = document.createElement("canvas");
+    coreMocks.renderMetafileToCanvas.mockReturnValue(fakeCanvas);
+    const emfData = new Uint8Array([2, 3, 4, 5]);
+    const r1 = createWordRenderer(makeAssetDoc("image/x-emf", emfData), makeHost(container));
+    r1.render();
+    const wrap1 = container.querySelector<HTMLElement>(".openloom-fileviewer-word-image")!;
+    wrap1.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(coreMocks.openImageLightbox).toHaveBeenCalledTimes(1);
+    expect(coreMocks.openImageLightbox.mock.calls[0][0].source.data).toBe(emfData);
+    expect(coreMocks.openImageLightbox.mock.calls[0][0].source.mime).toBe("image/x-emf");
+    r1.destroy?.();
+    container.replaceChildren();
+
+    coreMocks.renderMetafileToCanvas.mockReturnValue(null);
+    const r2 = createWordRenderer(makeAssetDoc("image/x-emf", emfData), makeHost(container));
+    r2.render();
+    const wrap2 = container.querySelector<HTMLElement>(".openloom-fileviewer-word-image")!;
+    expect(wrap2.style.cursor).toBe("");
+    wrap2.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(coreMocks.openImageLightbox).toHaveBeenCalledTimes(1);
+    r2.destroy?.();
+    container.replaceChildren();
+
+    coreMocks.decodeTiff.mockReturnValue({ width: 1, height: 1, data: new Uint8ClampedArray(4) });
+    coreMocks.rasterToCanvas.mockReturnValue(fakeCanvas);
+    const tiffData = new Uint8Array([7, 8, 9]);
+    const r3 = createWordRenderer(makeAssetDoc("image/tiff", tiffData), makeHost(container));
+    r3.render();
+    const wrap3 = container.querySelector<HTMLElement>(".openloom-fileviewer-word-image")!;
+    wrap3.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(coreMocks.openImageLightbox).toHaveBeenCalledTimes(2);
+    expect(coreMocks.openImageLightbox.mock.calls[1][0].source.data).toBe(tiffData);
+    expect(coreMocks.openImageLightbox.mock.calls[1][0].source.mime).toBe("image/tiff");
+    r3.destroy?.();
+    container.replaceChildren();
+  });
+
+  it("外链图片以 URL 打开灯箱，加载失败后不再响应双击", () => {
+    coreMocks.openImageLightbox.mockReset();
+    const doc: DocDocument = {
+      format: "docx",
+      pageWidthPx: 400,
+      pageHeightPx: 600,
+      marginTopPx: 40,
+      marginBottomPx: 40,
+      marginLeftPx: 40,
+      marginRightPx: 40,
+      blocks: [
+        {
+          kind: "paragraph",
+          runs: [{ text: "", image: { w: 80, h: 40, externalSrc: "https://example.com/x.png", label: "外链图" } }]
+        }
+      ],
+      assets: {}
+    };
+    const renderer = createWordRenderer(doc, makeHost(container));
+    renderer.render();
+    const wrap = container.querySelector<HTMLElement>(".openloom-fileviewer-word-image")!;
+    wrap.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(coreMocks.openImageLightbox).toHaveBeenCalledTimes(1);
+    expect(coreMocks.openImageLightbox.mock.calls[0][0].source).toBe("https://example.com/x.png");
+    expect(coreMocks.openImageLightbox.mock.calls[0][0].title).toBe("图片预览");
+
+    const img = wrap.querySelector("img")!;
+    img.dispatchEvent(new Event("error"));
+    expect(wrap.querySelector(".openloom-fileviewer-word-placeholder")?.textContent).toBe("[外链图片加载失败]");
+    expect(wrap.style.cursor).toBe("");
+    wrap.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(coreMocks.openImageLightbox).toHaveBeenCalledTimes(1);
+    renderer.destroy?.();
+    container.replaceChildren();
   });
 });

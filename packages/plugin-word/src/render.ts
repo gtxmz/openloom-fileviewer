@@ -10,10 +10,12 @@
 import {
   cssFontFamily,
   decodeTiff,
+  openImageLightbox,
   paintChart,
   rasterToCanvas,
   renderMetafileToCanvas,
   wrapText,
+  type ImageLightboxSource,
   type RenderHost,
   type Renderer
 } from "@open-loom.com/fileviewer-core";
@@ -237,6 +239,20 @@ function renderTiffAsset(data: Uint8Array, it: LayoutImageItem): HTMLCanvasEleme
   }
 }
 
+/** 给图片 wrapper 绑定双击放大灯箱；返回解除函数（加载失败替换占位后调用） */
+function attachImageZoom(wrap: HTMLElement, source: ImageLightboxSource): () => void {
+  const opener = (e: MouseEvent): void => {
+    e.stopPropagation();
+    openImageLightbox({ source, title: "图片预览" });
+  };
+  wrap.style.cursor = "zoom-in";
+  wrap.addEventListener("dblclick", opener);
+  return () => {
+    wrap.removeEventListener("dblclick", opener);
+    wrap.style.cursor = "";
+  };
+}
+
 function renderItemsInto(surface: HTMLElement, items: LayoutItem[], doc: DocDocument, host: RenderHost): void {
   for (const it of items) {
     if (it.kind === "rect") {
@@ -304,16 +320,24 @@ function renderItemsInto(surface: HTMLElement, items: LayoutItem[], doc: DocDocu
       if (asset && (mime === "image/x-emf" || mime === "image/x-wmf")) {
         // EMF/WMF 元文件：core 元文件渲染器栅格化到 canvas
         const cv = renderMetafileAsset(asset.data, it, host);
-        if (cv) wrap.appendChild(fitCanvas(cv));
-        else setChildren(wrap, makePlaceholder("[图片加载失败]"));
+        if (cv) {
+          wrap.appendChild(fitCanvas(cv));
+          attachImageZoom(wrap, { data: asset.data, mime: asset.mime });
+        } else {
+          setChildren(wrap, makePlaceholder("[图片加载失败]"));
+        }
         surface.appendChild(wrap);
         continue;
       }
       if (asset && mime === "image/tiff") {
         // TIFF：浏览器不原生支持，解码光栅后画到 canvas
         const cv = renderTiffAsset(asset.data, it);
-        if (cv) wrap.appendChild(fitCanvas(cv));
-        else setChildren(wrap, makePlaceholder("[图片加载失败]"));
+        if (cv) {
+          wrap.appendChild(fitCanvas(cv));
+          attachImageZoom(wrap, { data: asset.data, mime: asset.mime });
+        } else {
+          setChildren(wrap, makePlaceholder("[图片加载失败]"));
+        }
         surface.appendChild(wrap);
         continue;
       }
@@ -323,7 +347,9 @@ function renderItemsInto(surface: HTMLElement, items: LayoutItem[], doc: DocDocu
         img.src = url;
         img.alt = it.label ?? "";
         img.draggable = false;
+        const detach = attachImageZoom(wrap, { data: asset!.data, mime: asset!.mime });
         img.addEventListener("error", () => {
+          detach();
           setChildren(wrap, makePlaceholder("[图片加载失败]"));
         });
         wrap.appendChild(img);
@@ -332,9 +358,12 @@ function renderItemsInto(surface: HTMLElement, items: LayoutItem[], doc: DocDocu
         img.src = it.externalSrc;
         img.alt = it.label ?? "";
         img.draggable = false;
+        const externalSrc = it.externalSrc;
+        const detach = attachImageZoom(wrap, externalSrc);
         img.addEventListener("error", () => {
+          detach();
           setChildren(wrap, makePlaceholder("[外链图片加载失败]"));
-          host.warn("word.image", "外链图片加载失败", { src: it.externalSrc });
+          host.warn("word.image", "外链图片加载失败", { src: externalSrc });
         });
         wrap.appendChild(img);
       } else if (it.asset) {
@@ -383,7 +412,7 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
   }
   const hint = document.createElement("span");
   hint.className = "openloom-fileviewer-word-hint";
-  hint.textContent = "文字可选中复制";
+  hint.textContent = "文字可选中复制 · 双击图片放大";
   toolbar.append(countLabel, zoomSelect, hint);
 
   const scroll = document.createElement("div");
