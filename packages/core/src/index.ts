@@ -163,6 +163,10 @@ export type { ElementStyleMap } from "./render/dom";
 export { createScaledCanvas } from "./render/canvas";
 export type { ScaledCanvas, ScaledCanvasOptions } from "./render/canvas";
 export { openImageLightbox, pointInQuad } from "./render/imagePreview";
+export { ensureLoadingStyle, createLoadingIndicator } from "./render/loading";
+export type { LoadingVariant, LoadingIndicatorOptions, LoadingIndicator } from "./render/loading";
+export { isMobileViewport, shouldDefaultFit, getScrollContentSize } from "./render/viewport";
+export type { Size2D } from "./render/viewport";
 export type {
   ImageLightboxBytes,
   ImageLightboxSource,

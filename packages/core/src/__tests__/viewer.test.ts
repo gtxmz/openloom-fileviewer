@@ -189,6 +189,65 @@ describe("OpenLoom FileViewer 门面", () => {
     viewer.destroy();
   });
 
+  it("打开过程显示加载指示器，完成后移除；失败时也移除", async () => {
+    let releaseRender!: () => void;
+    const gate = new Promise<void>(r => {
+      releaseRender = r;
+    });
+    const slowRender = createDemoPlugin({
+      createRenderer(doc, host) {
+        return {
+          async render() {
+            await gate;
+            const node = document.createElement("div");
+            node.className = "demo-content";
+            node.textContent = doc.payload;
+            host.container.appendChild(node);
+          }
+        };
+      }
+    });
+    const { container, viewer } = setup(slowRender);
+    const opening = viewer.open(demoBuf(" hi"));
+    await Promise.resolve();
+    const loading = container.querySelector(".openloom-fileviewer-loading-cover");
+    expect(loading).not.toBeNull();
+    expect(loading?.textContent).toContain("正在");
+    expect(loading?.querySelector(".openloom-fileviewer-spinner")).not.toBeNull();
+    releaseRender();
+    await opening;
+    expect(container.querySelector(".openloom-fileviewer-loading")).toBeNull();
+    viewer.destroy();
+
+    const failPlugin = createDemoPlugin({
+      parse() {
+        throw new Error("坏文档");
+      }
+    });
+    const failed = setup(failPlugin);
+    await expect(failed.viewer.open(demoBuf(" x"))).rejects.toBeTruthy();
+    expect(failed.container.querySelector(".openloom-fileviewer-loading")).toBeNull();
+    failed.viewer.destroy();
+  });
+
+  it("loading:false 时不显示加载遮罩", async () => {
+    let releaseParse!: (doc: DemoDoc) => void;
+    const gate = new Promise<DemoDoc>(r => {
+      releaseParse = r;
+    });
+    const plugin = createDemoPlugin({ parse: () => gate });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const viewer = new OpenLoomFileViewer({ container, plugins: [plugin], useWorker: false, loading: false });
+    const opening = viewer.open(demoBuf(" hi"));
+    await Promise.resolve();
+    expect(container.querySelector(".openloom-fileviewer-loading")).toBeNull();
+    releaseParse({ format: "demo", payload: " hi" });
+    await opening;
+    expect(container.querySelector(".openloom-fileviewer-loading")).toBeNull();
+    viewer.destroy();
+  });
+
   it("支持 URL 字符串自定义请求参数与 Request 对象输入", async () => {
     const calls: Array<{ input: unknown; init: RequestInit }> = [];
     const payload = new TextEncoder().encode("DEMO hello");

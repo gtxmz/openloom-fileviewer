@@ -171,6 +171,29 @@ describe("readSource", () => {
     }
   });
 
+  it("URL 响应 Content-Length 超过上限时在读取响应体前抛 LIMIT_EXCEEDED", async () => {
+    let bodyRead = false;
+    const mockRes = {
+      ok: true,
+      status: 200,
+      headers: new Headers({ "content-length": "100" }),
+      body: { cancel: () => undefined },
+      arrayBuffer: async () => {
+        bodyRead = true;
+        return new ArrayBuffer(100);
+      }
+    } as unknown as Response;
+    vi.stubGlobal("fetch", async () => mockRes);
+    try {
+      await readSource("https://example.com/big.rar", { maxBytes: 10 });
+      expect.unreachable();
+    } catch (err) {
+      expect((err as OpenLoomFileViewerError).code).toBe("LIMIT_EXCEEDED");
+    }
+    expect(bodyRead).toBe(false);
+    vi.unstubAllGlobals();
+  });
+
   it("URL 字符串默认 GET，并通过 request 透传 method / headers / credentials / body", async () => {
     const calls: Array<{ input: unknown; init: RequestInit }> = [];
     vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {

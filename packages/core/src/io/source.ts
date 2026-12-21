@@ -100,6 +100,15 @@ async function fetchSource(
     throw new OpenLoomFileViewerError("PARSE_FAILED", `读取文件失败：${err instanceof Error ? err.message : String(err)}`, { cause: err });
   }
   if (!res.ok) throw new OpenLoomFileViewerError("PARSE_FAILED", `读取文件失败：HTTP ${res.status}`);
+  const declaredLen = Number(res.headers && typeof res.headers.get === "function" ? res.headers.get("content-length") : NaN);
+  if (Number.isFinite(declaredLen) && declaredLen > max) {
+    try {
+      res.body?.cancel?.();
+    } catch {
+      /* ignore */
+    }
+    checkSize(declaredLen, max);
+  }
   const buf = await res.arrayBuffer();
   checkSize(buf.byteLength, max);
   const url = typeof input === "string" ? input : input.url;

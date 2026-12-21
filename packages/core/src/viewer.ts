@@ -5,6 +5,7 @@ import { sniffContainer } from "./sniff";
 import { runParse } from "./worker/host";
 import { createAssetStore, type AssetStore } from "./render/assets";
 import { clearElement, setStyles } from "./render/dom";
+import { createLoadingIndicator, type LoadingIndicator } from "./render/loading";
 import { createAbortController } from "./util/abort";
 import { OpenLoomFileViewerError, toOpenLoomFileViewerError } from "./errors";
 import { isProbablyText } from "./text/detect";
@@ -67,6 +68,8 @@ export interface OpenLoomFileViewerOptions {
   limits?: Partial<Limits>;
   /** 懒加载插件解析器：已安装插件均不匹配时调用（Web Component 按格式动态导入） */
   resolvePlugin?: PluginResolver;
+  /** 打开文档期间是否在容器内显示加载遮罩（默认 true） */
+  loading?: boolean;
 }
 
 type AnyHandler = (payload: any) => void;
@@ -104,6 +107,9 @@ export class OpenLoomFileViewer {
   private runSeq = 0;
   private currentAbort: AbortController | null = null;
   private destroyed = false;
+  private readonly loadingEnabled: boolean;
+  private loading: LoadingIndicator | null = null;
+  private loadingVisible = false;
 
   constructor(options: OpenLoomFileViewerOptions) {
     const container =
@@ -116,6 +122,34 @@ export class OpenLoomFileViewer {
     this.useWorker = options.useWorker !== false;
     this.resolvePlugin = options.resolvePlugin;
     this.registry = new PluginRegistry(options.plugins ?? []);
+    this.loadingEnabled = options.loading !== false;
+    if (this.loadingEnabled) {
+      const computed = typeof getComputedStyle === "function" ? getComputedStyle(container) : null;
+      const position = computed && computed.position ? computed.position : container.style.position;
+      if (!position || position === "static") container.style.position = "relative";
+    }
+  }
+
+  private showLoading(label: string): void {
+    if (!this.loadingEnabled) return;
+    if (!this.loading) this.loading = createLoadingIndicator({ variant: "cover", label });
+    else this.loading.setLabel(label);
+    this.container.appendChild(this.loading.element);
+    this.loadingVisible = true;
+  }
+
+  private updateLoading(label: string): void {
+    if (!this.loadingEnabled || !this.loadingVisible || !this.loading) return;
+    this.loading.setLabel(label);
+    if (!this.loading.element.parentNode) this.container.appendChild(this.loading.element);
+  }
+
+  private hideLoading(): void {
+    this.loadingVisible = false;
+    if (this.loading) {
+      this.loading.destroy();
+      this.loading = null;
+    }
   }
 
   on<K extends keyof ViewerEvents>(type: K, handler: (payload: ViewerEvents[K]) => void): () => void {
@@ -167,6 +201,7 @@ export class OpenLoomFileViewer {
     try {
       this.disposeRenderer();
       ensureCurrent();
+      this.showLoading("正在读取…");
 
       // 1) 读取输入
       this.emit("progress", { phase: "read", ratio: 0 });
@@ -193,6 +228,7 @@ export class OpenLoomFileViewer {
       ensureCurrent();
 
       // 3) 解析（Worker 优先，不可用时自动回退主线程）
+      this.updateLoading("正在解析…");
       this.emit("progress", { phase: "parse", ratio: 0 });
       const tParse = now();
       const doc = await runParse<any>(plugin, buf, {
@@ -213,6 +249,7 @@ export class OpenLoomFileViewer {
       ensureCurrent();
 
       // 4) 主线程渲染
+      this.updateLoading("正在渲染…");
       const tRender = now();
       const root = document.createElement("div");
       root.className = "openloom-fileviewer-root";
@@ -220,6 +257,7 @@ export class OpenLoomFileViewer {
       this.root = root;
       clearElement(this.container);
       this.container.appendChild(root);
+      if (this.loadingVisible && this.loading) this.container.appendChild(this.loading.element);
       const assets = createAssetStore();
       this.assets = assets;
       const host: RenderHost = {
@@ -246,9 +284,9 @@ export class OpenLoomFileViewer {
       }
       const renderMs = now() - tRender;
       ensureCurrent();
+      this.hideLoading();
 
-      const docFormat =
-        doc && typeof doc === "object" && typeof (doc as { format?: unknown }).format === "string"
+      const docFormat =        doc && typeof doc === "object" && typeof (doc as { format?: unknown }).format === "string"
           ? (doc as { format: string }).format
           : undefined;
       const format =
@@ -264,6 +302,7 @@ export class OpenLoomFileViewer {
       return result;
     } catch (err) {
       const e = toOpenLoomFileViewerError(err);
+      if (runId === this.runSeq) this.hideLoading();
       if (runId === this.runSeq && !this.destroyed) this.emit("error", e);
       throw e;
     }
@@ -414,6 +453,7 @@ export class OpenLoomFileViewer {
     this.runSeq++;
     this.currentAbort?.abort();
     this.currentAbort = null;
+    this.hideLoading();
     this.disposeRenderer();
     this.handlers.clear();
   }
