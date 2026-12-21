@@ -139,6 +139,7 @@ describe("openloom-fileviewer 元素", () => {
 
   it("容器探测识别普通 ZIP 与压缩包魔数，7z 不列入内置格式", () => {
     expect(BUILTIN_FORMATS).toEqual(expect.arrayContaining(["zip", "rar", "tar", "gz", "tgz"]));
+    expect(BUILTIN_FORMATS).toEqual(expect.arrayContaining(["csv", "rtf"]));
     expect(BUILTIN_FORMATS.includes("7z")).toBe(false);
     expect(probeContainerFormats(toArrayBuffer(buildZip({ "a.txt": "hi" })))).toEqual(["zip"]);
     const rar = Uint8Array.from([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00]);
@@ -252,6 +253,50 @@ describe("openloom-fileviewer 元素", () => {
     el.plugins = [{ formats: ["docx"], load: async () => fakePlugin("v2", "docx") }];
     const r2 = await el.open(new ArrayBuffer(8), { name: "a.docx" });
     expect(r2.plugin).toBe("v2");
+    el.destroy();
+    el.remove();
+  });
+
+  it("超过大小上限的 Blob 在读取前立即拒绝，不读取内容", async () => {
+    const el = mount();
+    const blob = new Blob(["x"]);
+    const arrayBuffer = vi.fn(() => Promise.resolve(new ArrayBuffer(1)));
+    Object.defineProperty(blob, "size", { value: 1532897283 });
+    Object.defineProperty(blob, "arrayBuffer", { value: arrayBuffer });
+    const errors: string[] = [];
+    el.addEventListener("openloom-fileviewer-error", (ev) => {
+      errors.push((ev as CustomEvent<{ code: string }>).detail.code);
+    });
+    await expect(el.open(blob, { name: "big.rar" })).rejects.toMatchObject({ code: "LIMIT_EXCEEDED" });
+    expect(arrayBuffer).not.toHaveBeenCalled();
+    expect(errors).toEqual(["LIMIT_EXCEEDED"]);
+    el.destroy();
+    el.remove();
+  });
+
+  it("打开文件期间显示旋转加载遮罩，完成后与失败后均移除", async () => {
+    const el = mount();
+    let resolveLoad!: (plugin: OpenLoomFileViewerPlugin<FakeDoc>) => void;
+    const gate = new Promise<OpenLoomFileViewerPlugin<FakeDoc>>(r => {
+      resolveLoad = r;
+    });
+    el.plugins = [{ formats: ["docx"], load: () => gate }];
+    const opening = el.open(new ArrayBuffer(8), { name: "a.docx" });
+    // 同步阶段（读取数据前）即显示加载遮罩
+    const initial = el.querySelector(".openloom-fileviewer-loading-cover");
+    expect(initial).not.toBeNull();
+    expect(initial?.textContent).toContain("正在读取");
+    expect(initial?.querySelector(".openloom-fileviewer-spinner")).not.toBeNull();
+    await Promise.resolve();
+    expect(el.querySelector(".openloom-fileviewer-loading-cover")?.textContent).toContain("正在解析");
+    resolveLoad(fakePlugin("slow", "docx"));
+    await opening;
+    expect(el.querySelector(".openloom-fileviewer-loading")).toBeNull();
+    expect(el.querySelector(".fake-render")).not.toBeNull();
+
+    el.plugins = [{ formats: ["docx"], load: async () => fakePlugin("bad", "docx", { failParse: true }) }];
+    await expect(el.open(new ArrayBuffer(8), { name: "b.docx" })).rejects.toBeTruthy();
+    expect(el.querySelector(".openloom-fileviewer-loading")).toBeNull();
     el.destroy();
     el.remove();
   });

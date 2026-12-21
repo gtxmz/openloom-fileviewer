@@ -12,16 +12,19 @@ import {
   OpenLoomFileViewerError,
   ZipArchive,
   createAbortController,
+  createLoadingIndicator,
   extFromName,
   isCfb,
   isZipMagic,
   readSource,
+  resolveLimits,
   textPlugin,
   TEXT_PLUGIN_FORMATS,
   toOpenLoomFileViewerError,
   type DetectHint,
   type DocumentSource,
   type Limits,
+  type LoadingIndicator,
   type OpenOptions,
   type OpenResult,
   type OpenLoomFileViewerPlugin,
@@ -69,7 +72,7 @@ interface BuiltinSpec extends PluginLoaderSpec {
 const BUILTIN_SPECS: BuiltinSpec[] = [
   {
     name: "sheet",
-    formats: ["xlsx", "xls"],
+    formats: ["xlsx", "xls", "csv"],
     load: () => import("@open-loom.com/fileviewer-plugin-excel").then(m => m.sheetPlugin)
   },
   {
@@ -79,7 +82,7 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
   },
   {
     name: "word",
-    formats: ["docx", "doc"],
+    formats: ["docx", "doc", "rtf"],
     load: () => import("@open-loom.com/fileviewer-plugin-word").then(m => m.wordPlugin)
   },
   {
@@ -189,6 +192,9 @@ export class OpenLoomFileViewerElement extends HTMLElement {
   private viewer: OpenLoomFileViewer | null = null;
   private viewerKey = "";
   private mountEl: HTMLElement | null = null;
+  private contentEl: HTMLElement | null = null;
+  private loading: LoadingIndicator | null = null;
+  private loadingVisible = false;
   /** 已经就绪（用户直接传入或已懒加载完成）的插件，按 name 去重 */
   private installedPlugins = new Map<string, OpenLoomFileViewerPlugin<any>>();
   private specCache = new WeakMap<object, OpenLoomFileViewerPlugin<any>>();
@@ -298,16 +304,38 @@ export class OpenLoomFileViewerElement extends HTMLElement {
       if (seq !== this.openSeq) throw new OpenLoomFileViewerError("ABORTED", "已被新的打开操作取代");
     };
     let delegated = false;
+    const showLoading = (label: string): void => {
+      if (seq !== this.openSeq) return;
+      const mount = this.ensureMount();
+      if (!this.loading) this.loading = createLoadingIndicator({ variant: "cover", label });
+      else this.loading.setLabel(label);
+      mount.appendChild(this.loading.element);
+      this.loadingVisible = true;
+    };
+    const hideLoading = (): void => {
+      if (seq !== this.openSeq) return;
+      this.loadingVisible = false;
+      if (this.loading) {
+        this.loading.destroy();
+        this.loading = null;
+      }
+    };
     try {
-      const { buf, name } = await readSource(source, { name: nameHint, signal, request: opts.request });
+      showLoading("正在读取…");
+      const maxBytes = resolveLimits(this._limits).maxInputBytes;
+      const { buf, name } = await readSource(source, { maxBytes, name: nameHint, signal, request: opts.request });
       ensureCurrent();
+      showLoading("正在解析…");
       const ext = (extHint ?? extFromName(name))?.toLowerCase();
       await this.loadPluginsFor(buf, ext, signal);
       ensureCurrent();
       const viewer = this.ensureViewer();
       delegated = true;
-      return await viewer.open(buf, { ...opts, name: name ?? nameHint, ext });
+      const result = await viewer.open(buf, { ...opts, name: name ?? nameHint, ext });
+      hideLoading();
+      return result;
     } catch (err) {
+      hideLoading();
       const e = toOpenLoomFileViewerError(err);
       if (seq === this.openSeq && !delegated && e.code !== "ABORTED") this.emit("openloom-fileviewer-error", e);
       throw e;
@@ -319,6 +347,11 @@ export class OpenLoomFileViewerElement extends HTMLElement {
     this.openSeq++;
     this.currentAbort?.abort();
     this.currentAbort = null;
+    this.loadingVisible = false;
+    if (this.loading) {
+      this.loading.destroy();
+      this.loading = null;
+    }
     this.disposeViewer();
     this.autoOpenedSrc = null;
   }
@@ -338,10 +371,24 @@ export class OpenLoomFileViewerElement extends HTMLElement {
       mount.style.position = "relative";
       mount.style.width = "100%";
       mount.style.height = "100%";
+      const content = document.createElement("div");
+      content.className = "openloom-fileviewer-mount-content";
+      content.style.position = "relative";
+      content.style.width = "100%";
+      content.style.height = "100%";
+      content.style.minHeight = "0px";
+      content.style.boxSizing = "border-box";
+      mount.appendChild(content);
       this.appendChild(mount);
       this.mountEl = mount;
+      this.contentEl = content;
     }
     return this.mountEl;
+  }
+
+  private ensureContent(): HTMLElement {
+    this.ensureMount();
+    return this.contentEl!;
   }
 
   private emit<K extends OpenLoomFileViewerEventName>(type: K, detail: OpenLoomFileViewerEventMap[K]): void {
@@ -369,7 +416,6 @@ export class OpenLoomFileViewerElement extends HTMLElement {
   }
 
   private ensureViewer(): OpenLoomFileViewer {
-    const mount = this.ensureMount();
     const plugins = [...this.installedPlugins.values()];
     const useWorker = !this.hasAttribute("no-worker");
     const key = `${useWorker ? "worker" : "main"}|${plugins.map(p => p.name).sort().join(",")}`;
@@ -379,13 +425,19 @@ export class OpenLoomFileViewerElement extends HTMLElement {
       throw new OpenLoomFileViewerError("UNSUPPORTED_FORMAT", "没有可用插件，无法打开该文档");
     }
     const viewer = new OpenLoomFileViewer({
-      container: mount,
+      container: this.ensureContent(),
       plugins,
       useWorker,
       limits: this._limits,
+      loading: false,
       resolvePlugin: (buf, hint) => this.loadPluginForEmbedded(buf, hint)
     });
-    viewer.on("progress", p => this.emit("openloom-fileviewer-progress", p));
+    viewer.on("progress", p => {
+      this.emit("openloom-fileviewer-progress", p);
+      if (this.loadingVisible && this.loading) {
+        this.loading.setLabel(p.phase === "read" ? "正在读取…" : p.phase === "parse" ? "正在解析…" : "正在渲染…");
+      }
+    });
     viewer.on("warn", w => this.emit("openloom-fileviewer-warn", w));
     viewer.on("rendered", r => this.emit("openloom-fileviewer-rendered", r));
     viewer.on("error", e => this.emit("openloom-fileviewer-error", e));
