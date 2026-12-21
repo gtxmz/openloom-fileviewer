@@ -117,6 +117,14 @@ export { el, div, span, setStyles, clearElement } from "./render/dom";
 export type { ElementStyleMap } from "./render/dom";
 export { createScaledCanvas } from "./render/canvas";
 export type { ScaledCanvas, ScaledCanvasOptions } from "./render/canvas";
+export { openImageLightbox, pointInQuad } from "./render/imagePreview";
+export type {
+  ImageLightboxBytes,
+  ImageLightboxSource,
+  ImageLightboxOptions,
+  ImageLightboxHandle,
+  ImageQuad
+} from "./render/imagePreview";
 
 // 图表引擎（DrawingML ChartSpace 解析 + Canvas 绘制）
 export { parseChartSpace, clearChartIssue, DEFAULT_THEME_COLORS } from "./chart/parse";
