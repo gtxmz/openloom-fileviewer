@@ -408,7 +408,19 @@ describe("sheet 渲染器", () => {
       d => d.textContent === "二" && d.childElementCount === 0
     ) as HTMLDivElement[];
     expect(tabs.length).toBeGreaterThan(0);
+    const tabByName = (name: string): HTMLDivElement =>
+      Array.from(container.querySelectorAll("div")).filter(
+        d => d.textContent === name && d.childElementCount === 0
+      )[0] as HTMLDivElement;
+    const tab1 = tabByName("一");
+    const tab2 = tabByName("二");
+    // 初始仅当前页签有高亮下划线
+    expect(tab1.style.boxShadow).toContain("inset");
+    expect(tab2.style.boxShadow).not.toContain("inset");
     tabs[tabs.length - 1].click();
+    // 切换后旧页签的下划线必须被清除，仅新页签高亮
+    expect(tab1.style.boxShadow).not.toContain("inset");
+    expect(tab2.style.boxShadow).toContain("inset");
 
     const after = Array.from(container.querySelectorAll("div")).filter(
       d => d.textContent === "第二页单元格" && d.childElementCount === 0

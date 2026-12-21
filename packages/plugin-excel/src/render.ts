@@ -1521,7 +1521,7 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       fontSize: "12px",
       color: active ? "#1a6dff" : "#3c4450",
       background: active ? "#ffffff" : "transparent",
-      boxShadow: active ? "inset 0 -2px 0 #1a6dff" : undefined,
+      boxShadow: active ? "inset 0 -2px 0 #1a6dff" : "none",
       cursor: "pointer",
       borderRight: `1px solid ${HEADER_BORDER}`,
       whiteSpace: "nowrap",
