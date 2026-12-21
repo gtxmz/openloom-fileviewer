@@ -9,3 +9,5 @@ release/
 coverage/
 .npmrc
 pnpm-lock.yaml
+static-preview/
+.qoder/
