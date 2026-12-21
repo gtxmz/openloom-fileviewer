@@ -1,6 +1,6 @@
 # OpenLoom FileViewer
 
-浏览器端多格式文件**只读预览**库：支持 Office 文档（xlsx / xls / pptx / ppt / docx / doc）、PDF、常见图片格式与常见压缩包，采用一个主库 + 若干格式插件的架构。解析在 Web Worker 中完成，渲染在主线程，支持主流现代浏览器。
+浏览器端多格式文件**只读预览**库：支持 Office 文档（xlsx / xls / pptx / ppt / docx / doc）、PDF、常见图片格式、常见压缩包，以及文本/配置/源码/日志文件的识别、高亮与预览，采用一个主库 + 若干格式插件的架构。解析在 Web Worker 中完成，渲染在主线程，支持主流现代浏览器。
 
 - 许可证：Apache-2.0
 - 运行时依赖：仅 [`fflate`](https://github.com/101arrowz/fflate)（ZIP/GZIP 解压）与 [`node-unrar-js`](https://github.com/YuJianrong/node-unrar.js)（RAR 解压，仅压缩包插件使用，内联编译自官方 unRAR 6.1.7 的 WASM）；CFB（OLE2）读取、XML 解析、TAR 解析、各格式解析器、排版与渲染全部自研
@@ -18,11 +18,24 @@
 | doc（Word 97 二进制） | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（样式与字体表/9 级列表/合并与逐格边框表格/段落四边框与底纹/两端对齐拉伸/图片与 OLE 预览/脚注尾注/页眉页脚/多节与分栏，分页 DOM 渲染；PICF 支持 PNG/JPEG/GIF/BMP/TIFF/EMF/WMF） |
 | pdf | `@open-loom.com/fileviewer-plugin-pdf` | ✅ 已实现（自研 PDF 解析器 + Canvas 渲染器：交叉引用修复、对象流、内容流指令、矢量路径与填充描边、裁剪、轴向/径向渐变、图像 XObject / SMask / 内联图像、表单 XObject、字体与 ToUnicode 文本；翻页/缩放，旋转页面与透明混合） |
 | png / jpg / gif / bmp / webp / svg / ico / cur / tiff / emf / wmf / pict / avif | `@open-loom.com/fileviewer-plugin-image` | ✅ 已实现（PNG/JPEG/GIF/BMP/WebP/SVG/ICO/CUR/AVIF 经浏览器原生解码，TIFF 由 core 解码，EMF/WMF/PICT 由 core 图元引擎光栅化；缩放预设、旋转 90°、键盘 +/-/0/1/R 与双击切换） |
-| zip / rar / tar / gz / tgz | `@open-loom.com/fileviewer-plugin-archive` | ✅ 已实现（左侧目录树 + 右侧预览区，点击包内文件按需解压并交给宿主匹配插件渲染，不支持的文件显示“不支持预览”；ZIP/TAR/TGZ/GZ 自研解析，RAR 经 node-unrar-js 内联 unRAR WASM 解压；7z 暂不支持，仅显示提示） |
+| zip / rar / tar / gz / tgz | `@open-loom.com/fileviewer-plugin-archive` | ✅ 已实现（左侧目录树 + 右侧预览区，点击包内文件按需解压并交给宿主匹配插件渲染；未知类型的文本内容自动回退文本预览，其余不支持的文件显示“不支持预览”；ZIP/TAR/TGZ/GZ 自研解析，RAR 经 node-unrar-js 内联 unRAR WASM 解压；7z 暂不支持，仅显示提示） |
+| 文本 / 配置 / 源码 / 日志 | core 内置 `textPlugin` | ✅ 已实现（按内容嗅探判定文本与编码，支持 INI/JSON/SQL/日志与常见编程语言后缀及内容识别高亮；Markdown 默认渲染并可一键切换原文；JSON 自动美化后展示；日志 WARN / ERROR 不同颜色整行高亮并继承续行/堆栈级别；超大文本按限额截断 + 虚拟滚动） |
 
 图片格式统一支持 PNG / JPEG / GIF / BMP / WebP / SVG / TIFF（core 内置基线解码）、EMF / WMF（core 内置 MS-EMF / MS-WMF 解析与 Canvas 光栅化，含路径/区域/渐变/位图记录，未识别记录跳过并经 `metafile.record` 告警一次）与 PICT（core 内置 QuickDraw v1/v2 解析与 Canvas 光栅化，未识别 opcode 安全停止并经 `pict.opcode` 告警一次）；Office 内嵌图片与独立图片文件预览（`plugin-image`，额外含 ICO / CUR / AVIF）共用这套解码与光栅化能力。
 
-压缩包插件按条目按需解压（不整包解开），包内文件由宿主预览服务按格式匹配已加载或懒加载的插件渲染（如压缩包内的图片、PDF、Office 文档），无法识别的类型、加密条目与 7z 压缩包显示“不支持预览”；TAR/TGZ 支持 ustar 前缀、GNU longname 与 PAX path 长路径；未标记 UTF-8 的旧 ZIP 文件名按 GBK 回退解码。分卷 RAR、加密 RAR（头部或条目加密）、ZIP64 与加密 ZIP 条目暂不支持。
+压缩包插件按条目按需解压（不整包解开），包内文件由宿主预览服务按格式匹配已加载或懒加载的插件渲染（如压缩包内的图片、PDF、Office 文档）；未被任何插件认领但内容判定为文本的条目（如 ini / json / sql / log 与源码文件）自动回退到文本预览渲染；其余无法识别的类型、加密条目显示“不支持预览”。TAR/TGZ 支持 ustar 前缀、GNU longname 与 PAX path 长路径；未标记 UTF-8 的旧 ZIP 文件名按 GBK 回退解码。7z 暂不支持的原因见下文「文本预览与 7z 说明」。分卷 RAR、加密 RAR（头部或条目加密）、ZIP64 与加密 ZIP 条目暂不支持。
+
+### 文本预览与 7z 说明
+
+- **文本预览**：core 内置 `textPlugin`（element 与 playground 已注册，可直接打开文本文件），压缩包等内嵌预览遇到未匹配插件的内容时也会自动回退到它。
+  - **内容识别与编码**：先检查文件头魔数（PNG / JPEG / GIF / ZIP / RAR / GZIP / 7z / XZ / OLE2 / ELF / PDF / SQLite / 音频视频等）排除二进制，再检查 BOM / UTF-16、前 1KB 是否含 NUL 或异常控制字节，随后严格 UTF-8 → GBK 回退解码；空文件按 UTF-8 文本处理。确认不是文本时仍抛 `UNSUPPORTED_FORMAT`。
+  - **语言与高亮**：按特殊文件名（Dockerfile / Makefile / `.env*` / `.bashrc` 等）、后缀（ini / cfg / conf / properties / toml、json / jsonc / json5、sql、log、txt / csv 等纯文本，以及 JS / TS / Java / Kotlin / Groovy / Python / Go / Rust / C / C++ / C# / PHP / Ruby / Shell / PowerShell / Batch / VB / Swift / Dart / Scala / Lua / R / Perl / CSS / HTML / XML / YAML / Markdown 等）识别语言，未知后缀按内容嗅探（shebang、XML/HTML、JSON、日志、INI）；`txt` 等纯文本后缀仍会对明确的 JSON / 日志 / 标记内容做识别。高亮按行分词，所有内容仅以文本节点写入 DOM，不解析 HTML。
+  - **JSON 美化**：合法的 JSON（含 `.json` / `.jsonc` / `.json5` 等）以 2 空格缩进美化后高亮展示，工具栏标注“已美化”；截断、超过 4MB 或解析失败时保留原文并触发 `text.json` 告警，非法 JSON 显示降级横幅。
+  - **日志分级高亮**：参考 openloom 日志格式（头行 `LEVEL  YYYY-MM-DD HH:mm:ss.SSS #pid ...`，消息在下一行，ERROR 后接异常堆栈续行）并兼容 `[时间戳] [LEVEL]`、`时间戳 LEVEL`、行首 `LEVEL:` / `LEVEL ` 等常见格式；WARN 行橙色、ERROR 行红色，整行底色 + 左边框 + 级别词多重区分，消息续行与异常堆栈继承最近一条日志头的级别。
+  - **大文本渲染算法**：解析阶段按 `Limits.maxTextBytes`（默认 16MB，可调整）截断，UTF-16 保持偶数字节并尽量对齐行尾，触发 `text.truncated` 告警并在工具栏显示“已截断”与实际/总大小；行偏移用 `Uint32Array`、日志行级别用 `Uint8Array` 紧凑存储。行数超过 2000 或字符数超过 20 万时启用虚拟滚动，仅渲染可视区及上下 8 行缓冲，滚动经 rAF/setTimeout 节流并支持超长总高度压缩映射；单行超过 2000 字符时截断渲染并提示总字符数。
+  - **Markdown 渲染与切换**：`.md` / `.markdown` / `.mdx` 默认以渲染视图展示（标题、段落与换行、粗体 / 斜体 / 粗斜体 / 删除线、行内代码、围栏代码块（语言标签复用按行高亮）、可嵌套引用、可嵌套有序 / 无序列表、任务列表（只读复选框）、分隔线、GFM 表格、安全链接与自动链接、图片占位）；工具栏提供“原文 / 渲染”图标按钮随时切回带行号与语法高亮的原文视图，两视图各自保留滚动位置，原文大文档仍走虚拟滚动。安全边界：原始 HTML 按文本显示不执行；链接仅允许 http / https / mailto 与相对地址（拦截 `javascript:` / `data:` / `vbscript:` 等协议），外部链接带 `target="_blank"` 与 `rel="noopener noreferrer"`；图片不自动加载、仅显示占位与安全地址链接；渲染视图超过 `MARKDOWN_RENDER_MAX_CHARS`（20 万字符）时截断并提示，切换原文可查看完整内容。
+  - **作用范围**：core 顶层 `OpenLoomFileViewer.open` 对未注册格式仍按既有契约抛 `UNSUPPORTED_FORMAT`（不在 core 中隐式吞掉未知格式）；回退仅在宿主内嵌预览（压缩包内条目）与显式注册 `textPlugin` 的 element / playground 中生效。
+- **7z 暂不支持的原因**：浏览器端解压 7z 需要内联体积较大的第三方 WASM 解压库（且 7z 的 BCJ2、固实压缩、加密头等变体兼容与许可维护成本较高），会显著增大压缩包插件体积并偏离本库“轻量自研 + 少量依赖”的定位，因此暂未引入。当前仅识别 7z 魔数并显示“不支持预览”占位提示，不列入压缩包插件 `formats`；后续如引入合适的轻量解压实现再行支持。
 
 详细的元素级支持度与已知限制见 [docs/support-matrix.md](docs/support-matrix.md)。
 
@@ -30,14 +43,14 @@
 
 | 包 | 说明 |
 |---|---|
-| `@open-loom.com/fileviewer-core` | 主库：输入源读取、格式嗅探、ZIP/CFB 解包、XML 解析、公式引擎、图表引擎（2D/3D）、图元文件引擎（EMF/WMF/PICT 解析与 Canvas 绘制，导出 `isPict` / `parsePict` / `renderPictToCanvas`）、位图解码（TIFF 基线 / BMP / DIB）、Worker 调度、插件注册、单位/颜色/文本测量/Canvas/DOM 渲染原语 |
+| `@open-loom.com/fileviewer-core` | 主库：输入源读取、格式嗅探、ZIP/CFB 解包、XML 解析、公式引擎、图表引擎（2D/3D）、图元文件引擎（EMF/WMF/PICT 解析与 Canvas 绘制，导出 `isPict` / `parsePict` / `renderPictToCanvas`）、位图解码（TIFF 基线 / BMP / DIB）、文本预览（内容嗅探、语言识别、语法高亮、Markdown 默认渲染与原文切换、JSON 美化、日志级别与虚拟滚动，内置 `textPlugin`）、Worker 调度、插件注册、单位/颜色/文本测量/Canvas/DOM 渲染原语 |
 | `@open-loom.com/fileviewer-plugin-excel` | 表格插件：xlsx / xls 解析 + 虚拟滚动表格渲染器 |
 | `@open-loom.com/fileviewer-plugin-ppt` | 幻灯片插件：pptx / ppt 解析 + Canvas 渲染器 |
 | `@open-loom.com/fileviewer-plugin-word` | 文字处理插件：docx / doc 解析 + 排版引擎 + 分页 DOM 渲染器 |
 | `@open-loom.com/fileviewer-plugin-pdf` | PDF 插件：PDF 解析（交叉引用/对象流/过滤器/页面树/字体/图像/着色） + Canvas 分页渲染器 |
 | `@open-loom.com/fileviewer-plugin-image` | 图片插件：独立图片文件（png/jpg/gif/bmp/webp/svg/ico/cur/tiff/emf/wmf/pict/avif）尺寸解析与预览渲染器 |
 | `@open-loom.com/fileviewer-plugin-archive` | 压缩包插件：压缩包目录树解析（zip/rar/tar/gz/tgz）与左侧目录树 + 右侧内嵌预览渲染器 |
-| `@open-loom.com/fileviewer-element` | 推荐入口：`<openloom-fileviewer>` Web Component，按格式懒加载对应插件包 |
+| `@open-loom.com/fileviewer-element` | 推荐入口：`<openloom-fileviewer>` Web Component，按格式懒加载对应插件包（文本预览使用 core 内置 `textPlugin`，无需额外插件包） |
 
 非发布目录：`playground/`（Vite 调试与演示站）、`scripts/`（打包、交付与样本生成脚本）、`test-utils/`（合成 zip/cfb 样本的测试辅助）、`docs/`。
 
@@ -66,7 +79,7 @@ el.addEventListener("openloom-fileviewer-error", e => console.log(e.detail.code,
 ```
 
 - 属性：`src`（设置/变更自动打开）、`name`（文件名提示）、`format`（显式格式提示）、`no-worker`（关闭 Worker 解析）。
-- 懒加载：按扩展名或 ZIP/CFB 条目结构（及 RAR / GZIP / TAR 魔数）只动态导入命中的插件包（`@open-loom.com/fileviewer-plugin-excel` / `plugin-ppt` / `plugin-word` / `plugin-pdf` / `plugin-image` / `plugin-archive`），其余插件不下载；压缩包内被点击的文件也会按格式懒加载对应插件；插件包声明为可选 `peerDependencies`，用到哪个装哪个。
+- 懒加载：按扩展名或 ZIP/CFB 条目结构（及 RAR / GZIP / TAR 魔数）只动态导入命中的插件包（`@open-loom.com/fileviewer-plugin-excel` / `plugin-ppt` / `plugin-word` / `plugin-pdf` / `plugin-image` / `plugin-archive`），其余插件不下载；文本扩展名与未知后缀的文本内容直接使用 core 内置 `textPlugin`，无需额外插件包；压缩包内被点击的文件也会按格式懒加载对应插件；插件包声明为可选 `peerDependencies`，用到哪个装哪个。
 - 自定义插件：`el.plugins = [myPlugin]`，或 `[{ formats: ["docx"], load: async () => myPlugin }]`（带格式声明的懒加载器优先于内置加载器），也支持无格式信息的加载函数作为兜底。
 - 事件（`CustomEvent`，均冒泡）：`openloom-fileviewer-progress` / `openloom-fileviewer-warn` / `openloom-fileviewer-rendered` / `openloom-fileviewer-error`。
 - 方法：`open(source, opts?)`、`destroy()`。
@@ -94,6 +107,7 @@ const result = await viewer.open(fileOrBlobOrUrlOrArrayBuffer, { name: "demo.xls
 ```
 
 - 输入源支持 `File | Blob | ArrayBuffer | ArrayBufferView | Request | string`（`string` 为 URL），支持传入 `AbortSignal` 取消。
+- 需要文本预览时把 core 导出的 `textPlugin` 加入 `plugins` 即可（未注册时，未命中任何插件的格式仍按既有契约抛 `UNSUPPORTED_FORMAT`）：`new OpenLoomFileViewer({ container, plugins: [textPlugin] })`。
 - 每个插件提供 `dist/index.js` 与 `dist/worker.js` 两个入口：`createWorker()` 以 `new URL("./worker.js", import.meta.url)` 定位与 `index.js` 同目录的 `worker.js` 启动解析 Worker（源码直连调试时按 module worker 加载）；无 Worker 环境（如 jsdom/单测）或 Worker 加载失败时自动回退主线程解析。
 - 错误码：`UNSUPPORTED_FORMAT` / `ENCRYPTED` / `CORRUPT` / `LIMIT_EXCEEDED` / `ABORTED` / `PARSE_FAILED`。
 
@@ -444,7 +458,7 @@ readSource → sniffContainer（ZIP / OLE2 / 加密检测）→ PluginRegistry.r
 
 - 主库不含任何格式知识；格式识别通过插件的 `detect(buf, hint)` 返回权重（结构确认 100，扩展名兜底 1）。
 - 解析产物为纯数据对象（可结构化克隆），渲染器在主线程按虚拟视口/分页按需创建 DOM 或 Canvas 元素。
-- 安全限额（条目数、单条目与总解压大小、压缩比、XML 深度等）统一由 `Limits` 控制，超限报 `LIMIT_EXCEEDED`；压缩包目录浏览不受单条目解压大小上限影响，读取/预览超限条目时才报错。
+- 安全限额（条目数、单条目与总解压大小、压缩比、XML 深度、文本预览解码大小 `maxTextBytes` 等）统一由 `Limits` 控制，超限报 `LIMIT_EXCEEDED`（文本超限按设计截断并告警 `text.truncated`）；压缩包目录浏览不受单条目解压大小上限影响，读取/预览超限条目时才报错。
 
 ## 浏览器要求
 

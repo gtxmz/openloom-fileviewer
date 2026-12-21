@@ -28,6 +28,7 @@
 | pdf | plugin-pdf | PDF（交叉引用表与对象流、损坏后扫描重建、Flate 等流过滤器、页面树、内容流、字体/图像/着色资源） | Canvas 分页（虚拟页 + DPR 适配、旋转页面） | ✅ |
 | 图片（png/jpg/gif/bmp/webp/svg/ico/cur/tiff/emf/wmf/pict/avif） | plugin-image | 魔数与扩展名识别；PNG/JPEG/GIF/BMP/WebP/SVG/ICO/CUR/AVIF 读取尺寸头，TIFF 由 core 解码，EMF/WMF/PICT 由 core 图元引擎解析 | DOM + `<img>`（原生解码）/ `<canvas>`（core 解码与光栅化），缩放与旋转 | ✅ |
 | 压缩包（zip/rar/tar/gz/tgz） | plugin-archive | ZIP 中央目录（core `ZipArchive`）、RAR（node-unrar-js 内联 WASM）、TAR 自研解析、GZIP 解压与 TGZ 识别 | 左侧目录树 + 右侧预览区（按条目按需解压后交给宿主内嵌预览，懒加载对应格式插件） | ✅ |
+| 文本 / 配置 / 源码 / 日志 | core 内置 `textPlugin` | 内容嗅探与编码判定（魔数 / BOM / 控制字节 / UTF-8 / GBK）、特殊文件名与扩展名映射、内容嗅探语言识别、JSON 美化、日志头级别识别、Markdown 默认渲染与原文切换 | DOM 虚拟滚动行视图 + 按行语法高亮 + 日志 WARN / ERROR 整行分级高亮 + Markdown 安全 DOM 渲染视图 | ✅ |
 
 ## xlsx（plugin-excel）
 
@@ -191,16 +192,31 @@
 
 | 元素 | 支持度 | 说明 |
 |---|---|---|
-| 格式识别 | 一级 | 魔数优先（ZIP `PK\x03\x04`、RAR `Rar!\x1a\x07`、GZIP `1f 8b`、TAR ustar 魔数或首块校验和；7z 魔数权重 100 但仅返回不支持占位），含 OOXML 条目的 ZIP 返回 0 交由 Office 插件；扩展名兜底（zip / rar / tar / gz / tgz 权重 1） |
+| 格式识别 | 一级 | 魔数优先（ZIP `PK\x03\x04`、RAR `Rar!\x1a\x07`、GZIP `1f 8b`、TAR ustar 魔数或首块校验和；7z 魔数权重 100 但仅返回不支持占位，原因见「7z」行），含 OOXML 条目的 ZIP 返回 0 交由 Office 插件；扩展名兜底（zip / rar / tar / gz / tgz 权重 1） |
 | ZIP | 一级 | core `ZipArchive` 读取中央目录，按条目按需解压 stored / deflate（method 0/8）；文件名支持 UTF-8，未设置 UTF-8 标志位时先严格 UTF-8 再回退 GBK；加密条目在树中标记“加密”且点击提示不支持；ZIP64、其他压缩算法与加密 ZIP 解压不支持 |
 | RAR | 一级（解压） | `node-unrar-js`（MIT，内联由官方 unRAR 6.1.7 编译的 WASM，仅用于解压）列出条目并按名称抽取；RAR4 / RAR5 常规压缩包；分卷 RAR 抛 `UNSUPPORTED_FORMAT`，头部加密抛 `ENCRYPTED`，条目加密标记并在点击时提示不支持 |
 | TAR | 一级 | 自研解析：支持 ustar prefix（155 字节前缀）、GNU longname（`L`）与 PAX path（`x`）长路径；校验每块 checksum（有符号/无符号两种口径）；链接/设备等特殊条目仅列名不持有数据；校验失败抛 `CORRUPT` |
 | GZ / TGZ | 一级 | GZIP 解压后内容为 TAR 时按 TGZ 展示目录树；单文件 GZ 取 GZIP 头 FNAME（支持 GBK 回退）为文件名，缺失时取宿主文件名去掉 `.gz`/`.tgz` 后缀；解压前校验 ISIZE 与压缩比（防压缩炸弹） |
 | 目录树 | 一级 | 左侧概要（格式徽标、文件数、文件夹数、总大小）与树形目录：目录优先、同级按名称排序、隐式目录自动补齐、同名冲突保留先出现的条目、路径反斜杠规范化；文件条目显示大小；条目较多（>300 文件）时仅展开顶层目录，其余按需展开并懒构建子节点 DOM；节点为可聚焦按钮，支持键盘操作；移动端窄屏改为上下布局 |
-| 包内预览 | 一级 | 点击文件后按条目按需解压（不整包解开），把字节交给宿主内嵌预览服务渲染到右侧；支持懒加载对应格式插件（如包内 PDF / 图片 / Office 文档），子预览继承各自插件的缩放与翻页能力；未知类型、加密条目、无法解压显示“不支持预览”，解压异常或超限显示“预览失败”；切换文件或销毁时自动销毁上一个子预览；初始显示“点击左侧文件进行预览” |
-| 7z | — | 暂不支持（不引入 7z 解压库）：识别到 7z 魔数时仅展示“不支持预览”占位，不列入插件 `formats` |
+| 包内预览 | 一级 | 点击文件后按条目按需解压（不整包解开），把字节交给宿主内嵌预览服务渲染到右侧；支持懒加载对应格式插件（如包内 PDF / 图片 / Office 文档），子预览继承各自插件的缩放与翻页能力；未被插件认领但内容判定为文本的条目自动回退到 core `textPlugin` 文本预览（INI / JSON / SQL / 日志与源码高亮、JSON 美化、日志级别高亮、Markdown 默认渲染与原文切换、大文本虚拟滚动）；其余未知类型、二进制内容、加密条目显示“不支持预览”，无法解压显示“不支持预览”，解压异常或超限显示“预览失败”；切换文件或销毁时自动销毁上一个子预览；初始显示“点击左侧文件进行预览” |
+| 7z | — | 暂不支持：浏览器端解压 7z 需内联体积较大的第三方 WASM 库（且 BCJ2、固实压缩、加密头等 7z 变体兼容与许可维护成本较高），会显著增大插件体积并偏离本库“轻量自研 + 少量依赖”的定位，因此暂未引入。识别到 7z 魔数时仅展示“不支持预览”占位，不列入插件 `formats` |
 | 安全限额 | — | 复用 `Limits`：条目数 `maxZipEntries`、单条目 `maxZipEntryBytes`、累计解压 `maxZipTotalBytes`、GZIP 压缩比 `maxZipRatio`；超限抛 `LIMIT_EXCEEDED`。目录浏览不受单条目大小上限影响，仅解析阶段限制条目数；单条目与累计解压限额在抽取/预览时校验 |
 | 损坏与加密 | — | 损坏压缩包抛 `CORRUPT`（TAR 校验失败、RAR 目录读取失败、非法 GZIP 头等）；需密码解压的 RAR 抛出 `ENCRYPTED`，渲染阶段映射为“不支持预览” |
+
+## 文本预览（core 内置 textPlugin）
+
+| 元素 | 支持度 | 说明 |
+|---|---|---|
+| 内容识别与编码 | 一级 | 先按文件头魔数排除二进制（PNG / JPEG / GIF / ZIP / RAR / GZIP / 7z / XZ / OLE2 / ELF / PDF / SQLite / 音频视频等），再按 BOM 识别 UTF-8 / UTF-16LE / UTF-16BE，检查前 1KB 是否含 NUL 或异常控制字节，随后严格 UTF-8 解码、失败回退 GBK；空文件按 UTF-8 文本处理；确认不是文本时抛 `UNSUPPORTED_FORMAT` |
+| 语言识别 | 一级 | 特殊文件名（Dockerfile* / Makefile / GNUmakefile / `.bashrc` / `.zshrc` / `.profile` / `.env*` / `.editorconfig` / `.npmrc` / `.gitconfig` / Rakefile / Gemfile / Vagrantfile / Jenkinsfile* 等）优先；其次扩展名映射（ini / cfg / conf / properties / toml、json / jsonc / json5 / geojson、sql、log、txt / csv / tsv 等纯文本，以及常见编程语言、脚本、样式与标记后缀）；未知后缀或纯文本后缀按内容嗅探 shebang、XML/HTML、JSON、日志头与 INI 形态 |
+| 语法高亮 | 一级 | 按行分词且 token 不重叠：JavaScript / TypeScript / Java / Kotlin / Groovy / Python / Go / Rust / C / C++ / C# / PHP / Ruby / Shell / PowerShell / Batch / VB / Swift / Dart / Scala / Lua / R / Perl、SQL（大小写不敏感）、INI（节 / 键 / 值 / 行内注释）、JSON（键与字符串值区分）、日志（级别词与时间戳）、CSS、HTML/XML、YAML、Markdown、Dockerfile、Makefile；所有文本以 `textContent` / 文本节点写入 DOM，不解析 HTML；样式通过 `<style id="openloom-fileviewer-text-style">` 幂等注入 |
+| JSON 美化 | 一级 | 合法 JSON 在未截断且长度不超过 `TEXT_JSON_PRETTY_MAX_CHARS`（4MB）时以 2 空格缩进美化后高亮展示，工具栏标注“已美化”；超过 4MB、被截断或解析失败时保留原文并触发 `text.json` 告警，解析失败显示“JSON 解析失败”降级横幅；空 JSON 不报错也不美化 |
+| 日志级别高亮 | 一级 | 兼容 openloom 日志格式（头行 `LEVEL  YYYY-MM-DD HH:mm:ss.SSS #pid ...`，消息在下一行，ERROR 后接异常堆栈续行）、`[时间戳] [LEVEL]`、`时间戳 LEVEL` 与行首 `LEVEL:` / `LEVEL `；逐行预计算级别，续行与堆栈继承最近一条日志头级别；WARN 行橙色、ERROR 行红色，整行底色 + 左边框 + 文字色与级别词多重区分；内容嗅探要求级别词大写，避免把普通英文句子误判为日志 |
+| 大文本渲染 | 一级 | 解析阶段按 `Limits.maxTextBytes`（默认 16MB）截断，UTF-16 保持偶数字节并去末尾不完整字符、尽量对齐行尾，触发 `text.truncated` 告警，工具栏显示语言 / 编码 / 行数 / 已截断与实际、总大小；行偏移用 `Uint32Array`、日志行级别用 `Uint8Array`；行数 > 2000 或字符数 > 200000 时启用虚拟滚动，仅渲染可视区及上下 8 行缓冲，滚动经 rAF / setTimeout 节流，超过最大滚动高度时按比例压缩映射；单行超过 2000 字符时截断渲染并提示总字符数 |
+| Markdown 渲染 | 一级 | `.md` / `.markdown` / `.mdx` 默认显示渲染视图并可通过工具栏图标按钮切换原文，两视图各自保留滚动位置，原文大文档仍走虚拟滚动；支持 ATX / Setext 标题、段落与软 / 硬换行、粗体 / 斜体 / 粗斜体 / 删除线、行内代码、围栏代码块（反引号或波浪线围栏，可带语言标签并复用按行高亮，单行超过 2000 字符按纯文本展示）、可嵌套引用、可嵌套有序 / 无序列表、任务列表（只读复选框）、分隔线、GFM 表格（列对齐与转义竖线）、链接与自动链接、图片占位；原始 HTML 按文本显示不解析；链接仅允许 http / https / mailto 与相对地址，外部链接带 `target="_blank"` 与 `rel="noopener noreferrer"`，`javascript:` / `data:` / `vbscript:` 等协议不生成链接；图片不创建 `img` 节点也不自动加载远程资源，仅显示占位与安全地址链接；渲染字符上限 `MARKDOWN_RENDER_MAX_CHARS`（20 万字符），超出时尽量按行边界截断并提示切换原文；渲染全程使用 DOM API 与 `textContent` |
+| 渲染与状态 | — | 工具栏显示语言徽标、编码、行数、大小与“已美化 / 已截断”标记，Markdown 额外提供“原文 / 渲染”切换按钮（图标 + 文字与 `aria-label`，窄屏高度 34px、粗指针 ≥38px）；截断、Markdown 渲染裁剪与 JSON 失败显示横幅；空文件显示“空文件”；`destroy` 清理滚动监听、定时器、`ResizeObserver` 与根节点并幂等 |
+| 内嵌回退 | — | 压缩包等内嵌预览在插件未命中且内容判定为文本（`isProbablyText`）时自动以 `textPlugin` 创建子预览；已由专用插件声明但未命中的非文本后缀不抢占（如 `.svg`）；core 顶层 `OpenLoomFileViewer.open` 对未注册格式仍按既有契约抛 `UNSUPPORTED_FORMAT`，element 与 playground 已注册 `textPlugin` 可直接打开文本文件 |
+| 权限与安全 | — | 解析产物为纯字符串与 TypedArray（可结构化克隆，Worker 中执行）；渲染全程不拼接 HTML，不创建脚本或外部资源节点（Markdown 图片只渲染占位，不创建 `img`，不自动请求远程资源） |
 
 ## 不适用范围与口径边界
 
@@ -220,7 +236,8 @@
 - **PDF 字体与字形**：不解析嵌入字体的字形轮廓，简单字体与 Type3 均按系统字体近似（Type3 提示 `pdf.font`）；逐像素字距与精确字形由系统字体度量近似。缺少 ToUnicode 的复合字体文字留空但保留排版占位。
 - **PDF 图像编码与颜色管理**：JPX（JPEG 2000）、CCITT、JBIG2 等编码与平铺图案不渲染（跳过并告警）；ICC / Indexed / Separation 颜色空间近似处理，不做色彩管理。
 - **独立图片的原生解码**：AVIF / WebP / SVG 等由浏览器原生解码，支持程度取决于浏览器版本；不支持的浏览器显示解码失败文案并提示 `image.decode`。
-- **压缩包范围边界**：7z 暂不支持；不支持 ZIP64、非 stored/deflate 的 ZIP 压缩算法、分卷 RAR、加密 ZIP 解压与需密码的 RAR（仅提示不支持）；单文件 GZ 仅保留 GZIP 头部记录的文件名；`tar.gz`/`tgz` 依赖解压后 TAR 识别；压缩包只读浏览，不支持编辑、解压导出或嵌套压缩包的递归展开（包内压缩包可作为普通文件继续预览其目录）。
+- **压缩包范围边界**：7z 暂不支持（浏览器端解压需内联体积较大的第三方 WASM 库，变体兼容与许可维护成本高，仅识别魔数并提示不支持）；不支持 ZIP64、非 stored/deflate 的 ZIP 压缩算法、分卷 RAR、加密 ZIP 解压与需密码的 RAR（仅提示不支持）；单文件 GZ 仅保留 GZIP 头部记录的文件名；`tar.gz`/`tgz` 依赖解压后 TAR 识别；包内未被插件认领的文本内容自动回退文本预览，其余不支持类型显示“不支持预览”；压缩包只读浏览，不支持编辑、解压导出或嵌套压缩包的递归展开（包内压缩包可作为普通文件继续预览其目录）。
+- **文本预览边界**：超过 `maxTextBytes`（默认 16MB）的文本被截断展示并告警 `text.truncated`，不提供全文分页加载；单行超过 2000 字符截断渲染并提示总字符数；语法高亮按行独立分词，不维护跨行状态（多行块注释 / 三引号字符串内部按普通文本或行内规则近似）；JSON 超过 4MB 或被截断时不美化，仅按原文高亮；GBK 仅在 UTF-8 失败后回退，其他编码（Big5 / Shift_JIS 等）不保证正确解码；日志级别识别依赖常见头行格式，不含级别的续行沿用上一条头行级别；Markdown 渲染覆盖常见 GFM 子集，不解析原始 HTML、不执行内嵌脚本、不自动加载图片，渲染视图超过 20 万字符时仅展示前部并提示切换原文查看完整内容；Markdown 代码块语言标签映射不到已知语言时按纯文本展示。
 
 ## 浏览器兼容与移动端
 
@@ -272,3 +289,5 @@ playground 在 ≤820px 下改为纵向布局、查看区固定视口高度，�
 | `pdf.shading` | PDF 渐变的着色类型或渐变函数类型不受支持被跳过 |
 | `pdf.image` | PDF 图像不支持位深 / 编码 / 颜色空间近似或跳过、尺寸过大或总量超限跳过、解码失败，以及渲染阶段页面图像数据不完整 / 解码失败 / 无法创建地址时跳过 |
 | `image.decode` | 独立图片解码失败（原生加载失败、无可用地址或 TIFF / EMF / WMF / PICT 解码失败）时显示错误文案 |
+| `text.truncated` | 文本大小超过 `maxTextBytes`（默认 16MB）被截断展示（UTF-16 保持偶数字节并尽量对齐行边界），工具栏标注“已截断” |
+| `text.json` | JSON 解析失败（保留原文并显示降级横幅），或超过 4MB / 被截断而跳过美化 |

@@ -10,6 +10,8 @@ export interface Warning {
 /** 解析阶段上下文（在 Worker 或主线程回退时使用） */
 export interface ParseContext {
   format?: string;
+  /** 文件名（打开时提供或从 URL 推断，可用于按文件名识别语言等） */
+  name?: string;
   limits: Limits;
   warn(code: string, message: string, detail?: Record<string, unknown>): void;
   progress(ratio: number | undefined, label?: string): void;

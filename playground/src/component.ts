@@ -1,7 +1,8 @@
 import { BUILTIN_FORMATS } from "@open-loom.com/fileviewer-element";
 import type { OpenLoomFileViewerElement } from "@open-loom.com/fileviewer-element";
-import type { OpenResult, OpenLoomFileViewerError, ProgressEvent, Warning } from "@open-loom.com/fileviewer-core";
+import { TEXT_PLUGIN_FORMATS, type OpenResult, type OpenLoomFileViewerError, type ProgressEvent, type Warning } from "@open-loom.com/fileviewer-core";
 import { setChildren } from "./dom";
+import { briefFormats, IMAGE_FORMATS, IMAGE_FORMATS_BRIEF, TEXT_FORMATS_BRIEF } from "./formats";
 import "./style.css";
 
 interface SampleItem {
@@ -26,7 +27,10 @@ const errorMessage = $("wc-error-message");
 const warningsEl = $("wc-warnings");
 const warningsList = $("wc-warnings-list");
 
-$("wc-formats").textContent = BUILTIN_FORMATS.join(" / ");
+$("wc-formats").textContent = briefFormats(BUILTIN_FORMATS, [
+  { formats: IMAGE_FORMATS, brief: IMAGE_FORMATS_BRIEF },
+  { formats: TEXT_PLUGIN_FORMATS, brief: TEXT_FORMATS_BRIEF }
+]).join(" / ");
 
 let warnings: Warning[] = [];
 

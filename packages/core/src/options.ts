@@ -20,6 +20,8 @@ export interface Limits {
   maxCfbStreamBytes: number;
   /** 单次解析超时（毫秒） */
   parseTimeoutMs: number;
+  /** 文本预览最大解码字节数（超出时截断并提示） */
+  maxTextBytes: number;
 }
 
 export const DEFAULT_LIMITS: Limits = {
@@ -32,7 +34,8 @@ export const DEFAULT_LIMITS: Limits = {
   maxXmlBytes: 96 * 1024 * 1024,
   maxCfbEntries: 8_192,
   maxCfbStreamBytes: 200 * 1024 * 1024,
-  parseTimeoutMs: 120_000
+  parseTimeoutMs: 120_000,
+  maxTextBytes: 16 * 1024 * 1024
 };
 
 export function resolveLimits(partial?: Partial<Limits>): Limits {

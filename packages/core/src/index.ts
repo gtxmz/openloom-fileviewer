@@ -123,6 +123,39 @@ export type {
   CustomPathInput
 } from "./geometry/presets";
 
+// 文本预览
+export { textPlugin, TEXT_PLUGIN_FORMATS } from "./text/index";
+export { detectTextEncoding, isProbablyText, decodeTextBytes } from "./text/detect";
+export type { TextEncoding, TextDetection } from "./text/detect";
+export { detectTextLanguage, EXT_LANGUAGE_MAP, TEXT_EXTENSIONS, TEXT_LANGUAGE_LABELS } from "./text/language";
+export type { TextLanguage } from "./text/language";
+export {
+  LOG_LEVEL_NONE,
+  LOG_LEVEL_TRACE,
+  LOG_LEVEL_DEBUG,
+  LOG_LEVEL_INFO,
+  LOG_LEVEL_WARN,
+  LOG_LEVEL_ERROR,
+  logLevelFromWord,
+  detectLogHeader,
+  looksLikeLogHeader
+} from "./text/log";
+export type { LogLevel, LogHeaderMatch } from "./text/log";
+export { parseText, getTextLine, buildLineStarts, TEXT_JSON_PRETTY_MAX_CHARS } from "./text/parse";
+export type { TextDoc } from "./text/parse";
+export {
+  createTextRenderer,
+  TEXT_LINE_HEIGHT,
+  TEXT_OVERSCAN,
+  TEXT_VIRTUAL_LINE_THRESHOLD,
+  TEXT_VIRTUAL_CHAR_THRESHOLD,
+  TEXT_MAX_LINE_RENDER_CHARS
+} from "./text/render";
+export { renderMarkdownToElement, MARKDOWN_RENDER_MAX_CHARS } from "./text/markdown";
+export type { MarkdownRenderResult } from "./text/markdown";
+export { tokenizeTextLine } from "./text/syntax";
+export type { TextToken, TokenType } from "./text/syntax";
+
 // 渲染原语
 export { createAssetStore, sniffImageMime } from "./render/assets";
 export { el, div, span, setStyles, clearElement } from "./render/dom";

@@ -7,6 +7,8 @@ import { createAssetStore, type AssetStore } from "./render/assets";
 import { clearElement, setStyles } from "./render/dom";
 import { createAbortController } from "./util/abort";
 import { OpenLoomFileViewerError, toOpenLoomFileViewerError } from "./errors";
+import { isProbablyText } from "./text/detect";
+import { TEXT_PLUGIN_FORMATS, textPlugin } from "./text/index";
 import type {
   DetectHint,
   EmbeddedPreviewHandle,
@@ -195,6 +197,7 @@ export class OpenLoomFileViewer {
       const tParse = now();
       const doc = await runParse<any>(plugin, buf, {
         format: ext,
+        name,
         limits: this.limits,
         useWorker: this.useWorker,
         signal,
@@ -327,18 +330,34 @@ export class OpenLoomFileViewer {
 
     const result = (async (): Promise<void> => {
       if (childAbort.signal.aborted) throw new OpenLoomFileViewerError("ABORTED", "操作已取消");
-      await this.resolvePluginForOpen(buf, { ext });
+      let textFallback = false;
+      let openExt = ext;
+      try {
+        await this.resolvePluginForOpen(buf, { ext });
+      } catch (err) {
+        if (
+          err instanceof OpenLoomFileViewerError &&
+          err.code === "UNSUPPORTED_FORMAT" &&
+          isProbablyText(new Uint8Array(buf))
+        ) {
+          textFallback = true;
+          // 仅保留文本插件声明的后缀提示；未知后缀交给内容嗅探，svg 等专用后缀不传以免抢占
+          if (!ext || TEXT_PLUGIN_FORMATS.indexOf(ext) < 0) openExt = undefined;
+        } else {
+          throw err;
+        }
+      }
       if (destroyed || childAbort.signal.aborted) throw new OpenLoomFileViewerError("ABORTED", "操作已取消");
       const viewer = new OpenLoomFileViewer({
         container: childContainer,
-        plugins: [...this.registry.list()],
+        plugins: textFallback ? [textPlugin] : [...this.registry.list()],
         useWorker: this.useWorker,
         // 内嵌数据由宿主按已解压字节传入，不再受外层输入大小上限拦截
         limits: { ...this.limits, maxInputBytes: Math.max(this.limits.maxInputBytes, buf.byteLength) },
-        resolvePlugin: this.resolvePlugin
+        resolvePlugin: textFallback ? undefined : this.resolvePlugin
       });
       child = viewer;
-      await viewer.open(buf, { ext, name: options.name, signal: childAbort.signal });
+      await viewer.open(buf, { ext: openExt, name: options.name, signal: childAbort.signal });
     })();
     // 调用方可能不订阅 result（如预览切换时直接被销毁），避免未处理的 rejection 告警
     result.catch(() => undefined);

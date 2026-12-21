@@ -5,6 +5,7 @@ import type { HostToWorkerMessage, WorkerToHostMessage } from "./protocol";
 
 export interface RunParseOptions {
   format?: string;
+  name?: string;
   limits: Limits;
   useWorker: boolean;
   signal?: AbortSignal;
@@ -76,6 +77,7 @@ function parseInWorker<T>(plugin: OpenLoomFileViewerPlugin<T>, buf: ArrayBuffer,
         jobId,
         buf: buf.slice(0),
         format: opts.format,
+        name: opts.name,
         limits: opts.limits
       };
       worker.postMessage(payload, [payload.buf]);
@@ -88,6 +90,7 @@ function parseInWorker<T>(plugin: OpenLoomFileViewerPlugin<T>, buf: ArrayBuffer,
 async function parseInline<T>(plugin: OpenLoomFileViewerPlugin<T>, buf: ArrayBuffer, opts: RunParseOptions): Promise<T> {
   const ctx: ParseContext = {
     format: opts.format,
+    name: opts.name,
     limits: opts.limits,
     warn: (code, message, detail) => opts.onWarn?.({ code, message, detail }),
     progress: (ratio, label) => opts.onProgress?.(ratio, label),

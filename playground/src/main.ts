@@ -1,4 +1,4 @@
-import { OpenLoomFileViewer, type OpenResult, type OpenLoomFileViewerError, type ProgressEvent, type Warning } from "@open-loom.com/fileviewer-core";
+import { OpenLoomFileViewer, textPlugin, type OpenResult, type OpenLoomFileViewerError, type ProgressEvent, type Warning } from "@open-loom.com/fileviewer-core";
 import { sheetPlugin } from "@open-loom.com/fileviewer-plugin-excel";
 import { slidePlugin } from "@open-loom.com/fileviewer-plugin-ppt";
 import { wordPlugin } from "@open-loom.com/fileviewer-plugin-word";
@@ -6,6 +6,7 @@ import { pdfPlugin } from "@open-loom.com/fileviewer-plugin-pdf";
 import { imagePlugin } from "@open-loom.com/fileviewer-plugin-image";
 import { archivePlugin } from "@open-loom.com/fileviewer-plugin-archive";
 import { setChildren } from "./dom";
+import { briefFormats, IMAGE_FORMATS_BRIEF, TEXT_FORMATS_BRIEF } from "./formats";
 import "./style.css";
 
 interface SampleItem {
@@ -36,10 +37,13 @@ const warningsEl = $("warnings");
 const warningsCount = $("warnings-count");
 const warningsList = $("warnings-list");
 
-const plugins = [sheetPlugin, slidePlugin, wordPlugin, pdfPlugin, imagePlugin, archivePlugin];
+const plugins = [sheetPlugin, slidePlugin, wordPlugin, pdfPlugin, imagePlugin, archivePlugin, textPlugin];
 const supportedFormats = [...new Set(plugins.flatMap(p => p.formats))];
 fileInput.accept = supportedFormats.map(f => `.${f}`).join(",");
-const formatsText = supportedFormats.join(" / ");
+const formatsText = briefFormats(supportedFormats, [
+  { formats: imagePlugin.formats, brief: IMAGE_FORMATS_BRIEF },
+  { formats: textPlugin.formats, brief: TEXT_FORMATS_BRIEF }
+]).join(" / ");
 $("supported-formats").textContent = formatsText;
 $("drop-formats").textContent = formatsText;
 

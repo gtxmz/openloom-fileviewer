@@ -3,7 +3,7 @@ import type { Limits } from "../options";
 
 /** 主线程 → Worker 消息 */
 export type HostToWorkerMessage =
-  | { kind: "parse"; jobId: number; buf: ArrayBuffer; format?: string; limits: Limits }
+  | { kind: "parse"; jobId: number; buf: ArrayBuffer; format?: string; name?: string; limits: Limits }
   | { kind: "cancel"; jobId: number };
 
 /** Worker → 主线程消息 */

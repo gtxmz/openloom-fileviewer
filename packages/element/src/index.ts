@@ -16,6 +16,8 @@ import {
   isCfb,
   isZipMagic,
   readSource,
+  textPlugin,
+  TEXT_PLUGIN_FORMATS,
   toOpenLoomFileViewerError,
   type DetectHint,
   type DocumentSource,
@@ -97,6 +99,11 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
     name: "archive",
     formats: ["zip", "rar", "tar", "gz", "tgz"],
     load: () => import("@open-loom.com/fileviewer-plugin-archive").then(m => m.archivePlugin)
+  },
+  {
+    name: "text",
+    formats: [...TEXT_PLUGIN_FORMATS],
+    load: () => Promise.resolve(textPlugin)
   }
 ];
 

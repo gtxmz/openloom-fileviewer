@@ -40,6 +40,7 @@ export function serveWorker(handler: WorkerHandler): void {
     const limits = resolveLimits(msg.limits);
     const ctx: ParseContext = {
       format: msg.format,
+      name: msg.name,
       limits,
       warn(code, message, detail) {
         post({ kind: "warn", jobId, warning: { code, message, detail } });
