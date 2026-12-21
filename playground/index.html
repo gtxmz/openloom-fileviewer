@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="zh-CN">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OpenLoom FileViewer 预览演示</title>
+  </head>
+  <body>
+    <div id="app">
+      <header class="topbar">
+        <div class="brand">
+          <span class="brand-mark">O</span>
+          <div class="brand-text">
+            <strong>OpenLoom FileViewer</strong>
+            <span>浏览器端多格式文件只读预览（<span id="supported-formats"></span>）</span>
+          </div>
+        </div>
+        <div class="actions">
+          <a class="btn" href="./component.html">组件模式</a>
+          <label class="btn btn-primary">
+            选择文件
+            <input id="file-input" type="file" multiple hidden />
+          </label>
+        </div>
+      </header>
+
+      <section class="samples" id="samples-section">
+        <span class="samples-label">内置样本</span>
+        <div class="samples-list" id="samples-list"></div>
+      </section>
+
+      <main class="workspace">
+        <div class="viewer-shell" id="viewer-shell">
+          <div id="viewer" class="viewer"></div>
+          <div class="drop-hint" id="drop-hint">
+            <div class="drop-card">
+              <div class="drop-title">把文件拖到这里</div>
+              <div class="drop-sub">或点击右上角「选择文件」，支持 <span id="drop-formats"></span></div>
+            </div>
+          </div>
+          <div class="error-panel" id="error-panel" hidden>
+            <div class="error-code" id="error-code"></div>
+            <div class="error-message" id="error-message"></div>
+          </div>
+        </div>
+
+        <aside class="info-panel">
+          <div class="info-title">打开状态</div>
+          <div class="info-empty" id="info-empty">尚未打开文件</div>
+          <dl class="info-grid" id="info-grid" hidden>
+            <dt>文件</dt>
+            <dd id="info-name">—</dd>
+            <dt>格式</dt>
+            <dd><span class="badge" id="info-format">—</span></dd>
+            <dt>插件</dt>
+            <dd id="info-plugin">—</dd>
+            <dt>读取</dt>
+            <dd id="info-read">—</dd>
+            <dt>解析</dt>
+            <dd id="info-parse">—</dd>
+            <dt>渲染</dt>
+            <dd id="info-render">—</dd>
+            <dt>总计</dt>
+            <dd id="info-total">—</dd>
+          </dl>
+          <div class="progress" id="progress" hidden>
+            <div class="progress-bar" id="progress-bar"></div>
+            <div class="progress-label" id="progress-label"></div>
+          </div>
+          <div class="warnings" id="warnings" hidden>
+            <div class="warnings-title">告警提示 <span id="warnings-count">0</span></div>
+            <ul id="warnings-list"></ul>
+          </div>
+        </aside>
+      </main>
+    </div>
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

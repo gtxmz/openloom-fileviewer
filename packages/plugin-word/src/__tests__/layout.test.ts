@@ -1,0 +1,801 @@
+import { describe, expect, it } from "vitest";
+import { ptToPx } from "@open-loom.com/fileviewer-core";
+import {
+  layoutDocument,
+  type LayoutImageItem,
+  type LayoutLineItem,
+  type LayoutRectItem,
+  type LayoutTextBoxItem,
+  type LayoutTextItem,
+  type PageLayout
+} from "../layout";
+import type { DocBlock, DocDocument, DocParagraph, DocSection, DocTable, DocTableCell, DocTextBox } from "../model";
+
+const SIZE = 10.5;
+const LINE_H = ptToPx(SIZE) * 1.2; // 14 * 1.2 = 16.8
+
+function run(text: string) {
+  return { text, sizePt: SIZE, color: "#000000" };
+}
+
+function P(over: Partial<DocParagraph> = {}): DocParagraph {
+  return { kind: "paragraph", runs: [run("文字")], ...over };
+}
+
+function cellOf(text: string, over: Partial<DocTableCell> = {}): DocTableCell {
+  return {
+    colSpan: 1,
+    rowSpan: 1,
+    widthPx: 100,
+    blocks: [{ kind: "paragraph", runs: [run(text)] }],
+    ...over
+  };
+}
+
+function makeDoc(blocks: DocBlock[], over: Partial<DocDocument> = {}): DocDocument {
+  return {
+    format: "docx",
+    pageWidthPx: 400,
+    pageHeightPx: 300,
+    marginTopPx: 40,
+    marginBottomPx: 40,
+    marginLeftPx: 40,
+    marginRightPx: 40,
+    blocks,
+    assets: {},
+    ...over
+  };
+}
+
+function textItems(page: PageLayout): LayoutTextItem[] {
+  return page.items.filter((it): it is LayoutTextItem => it.kind === "text");
+}
+function rectItems(page: PageLayout): LayoutRectItem[] {
+  return page.items.filter((it): it is LayoutRectItem => it.kind === "rect");
+}
+function imageItems(page: PageLayout): LayoutImageItem[] {
+  return page.items.filter((it): it is LayoutImageItem => it.kind === "image");
+}
+
+describe("layoutDocument：基础流式排版", () => {
+  it("空文档产生 1 个空页", () => {
+    const res = layoutDocument(makeDoc([]));
+    expect(res.pages).toHaveLength(1);
+    expect(res.pages[0].items).toHaveLength(0);
+    expect(res.pageWidthPx).toBe(400);
+    expect(res.pageHeightPx).toBe(300);
+  });
+
+  it("单段落：从版心左上角开始，行高 = 字号px * 1.2", () => {
+    const res = layoutDocument(makeDoc([P()]));
+    const items = textItems(res.pages[0]);
+    expect(items).toHaveLength(1);
+    expect(items[0].x).toBeCloseTo(40, 1);
+    expect(items[0].y).toBeCloseTo(40, 1);
+    expect(items[0].h).toBeCloseTo(LINE_H, 1);
+    expect(items[0].sizePx).toBeCloseTo(14, 1);
+    expect(items[0].text).toBe("文字");
+  });
+
+  it("超宽文本折行，行数正确", () => {
+    const text = "字".repeat(60); // 每字 14px → 320px 宽约 22 字/行
+    const res = layoutDocument(makeDoc([P({ runs: [run(text)] })]));
+    const items = textItems(res.pages[0]);
+    expect(items.length).toBeGreaterThanOrEqual(3);
+    expect(items.map(it => it.text).join("")).toBe(text);
+    for (const it of items) expect(it.x).toBeCloseTo(40, 1);
+  });
+
+  it("居中 / 右对齐偏移", () => {
+    const center = layoutDocument(makeDoc([P({ align: "center", runs: [run("标题")] })]));
+    const cx = textItems(center.pages[0])[0].x;
+    expect(cx).toBeGreaterThan(40);
+    const right = layoutDocument(makeDoc([P({ align: "right", runs: [run("标题")] })]));
+    const rItem = textItems(right.pages[0])[0];
+    expect(rItem.x + rItem.w).toBeCloseTo(40 + 320, 0);
+  });
+
+  it("显式分页块开启新页", () => {
+    const res = layoutDocument(
+      makeDoc([P(), { kind: "pageBreak" }, P({ runs: [run("第二页")] })])
+    );
+    expect(res.pages).toHaveLength(2);
+    const second = textItems(res.pages[1]).find(it => it.text === "第二页");
+    expect(second).toBeDefined();
+    expect(second!.y).toBeCloseTo(40, 1);
+  });
+
+  it("pageBreakBefore 另起一页", () => {
+    const res = layoutDocument(makeDoc([P(), P({ pageBreakBefore: true, runs: [run("新页")] })]));
+    expect(res.pages).toHaveLength(2);
+    expect(textItems(res.pages[1]).some(it => it.text === "新页")).toBe(true);
+  });
+
+  it("内容溢出自动分页", () => {
+    const blocks: DocBlock[] = [];
+    for (let i = 0; i < 20; i++) blocks.push(P({ runs: [run(`第${i}段`)] }));
+    const res = layoutDocument(makeDoc(blocks));
+    expect(res.pages).toHaveLength(2);
+    // 每页 13 行（13 * 16.8 = 218.4 ≤ 220）
+    const p0 = textItems(res.pages[0]);
+    const p1 = textItems(res.pages[1]);
+    expect(p0.length).toBe(13);
+    expect(p1.length).toBe(7);
+    expect(p1[0].y).toBeCloseTo(40, 1);
+  });
+
+  it("段内 \\f 分页符另起一页", () => {
+    const res = layoutDocument(
+      makeDoc([P({ runs: [run("前半"), run("\f"), run("后半")] })])
+    );
+    expect(res.pages).toHaveLength(2);
+    expect(textItems(res.pages[0]).map(it => it.text).join("")).toContain("前半");
+    expect(textItems(res.pages[1]).map(it => it.text).join("")).toContain("后半");
+  });
+
+  it("列表符号绘制在正文左侧", () => {
+    const res = layoutDocument(
+      makeDoc([
+        P({
+          list: { char: "•", level: 0 },
+          marginLeftPx: 28,
+          firstLinePx: -24,
+          runs: [run("列表项")]
+        })
+      ])
+    );
+    const items = textItems(res.pages[0]);
+    const bullet = items.find(it => it.text === "•");
+    const body = items.find(it => it.text === "列表项");
+    expect(bullet).toBeDefined();
+    expect(body).toBeDefined();
+    expect(bullet!.x).toBeLessThan(body!.x);
+    expect(body!.x).toBeCloseTo(40 + 28, 0);
+  });
+
+  it("底纹与段落下边框", () => {
+    const res = layoutDocument(
+      makeDoc([
+        P({
+          runs: [run("带底纹与边框")],
+          shading: "#ffeeaa",
+          borderBottom: { color: "#ff0000", widthPx: 2 }
+        })
+      ])
+    );
+    const page = res.pages[0];
+    const bg = page.bg.find(r => r.fill === "#ffeeaa");
+    expect(bg).toBeDefined();
+    expect(bg!.h).toBeCloseTo(LINE_H, 1);
+    const border = rectItems(page).find(r => r.fill === "#ff0000");
+    expect(border).toBeDefined();
+    expect(border!.h).toBe(2);
+    expect(border!.y).toBeCloseTo(40 + LINE_H - 2, 1);
+  });
+
+  it("内联图片生成 image item", () => {
+    const res = layoutDocument(
+      makeDoc([
+        P({
+          runs: [{ text: "", image: { asset: "img1", w: 100, h: 50 } }, run("图注")]
+        })
+      ])
+    );
+    const imgs = imageItems(res.pages[0]);
+    expect(imgs).toHaveLength(1);
+    expect(imgs[0].asset).toBe("img1");
+    expect(imgs[0].w).toBe(100);
+    expect(imgs[0].h).toBe(50);
+    expect(imgs[0].x).toBeCloseTo(40, 1);
+  });
+});
+
+describe("layoutDocument：页眉页脚", () => {
+  it("每页叠加页眉与页脚", () => {
+    const res = layoutDocument(
+      makeDoc([P(), { kind: "pageBreak" }, P()], {
+        header: { blocks: [P({ runs: [run("页眉文字")] })], distancePx: 20 },
+        footer: { blocks: [P({ runs: [run("页脚文字")] })], distancePx: 25 }
+      })
+    );
+    expect(res.pages).toHaveLength(2);
+    for (const page of res.pages) {
+      const h = textItems(page).find(it => it.text === "页眉文字");
+      const f = textItems(page).find(it => it.text === "页脚文字");
+      expect(h).toBeDefined();
+      expect(f).toBeDefined();
+      expect(h!.y).toBeCloseTo(20, 1);
+      expect(h!.x).toBeCloseTo(40, 1);
+      expect(f!.y).toBeCloseTo(300 - 25 - LINE_H, 1);
+    }
+  });
+});
+
+describe("layoutDocument：表格", () => {
+  it("单元格文本位置、列宽归一化、填充与边框", () => {
+    const table: DocTable = {
+      kind: "table",
+      colWidthsPx: [400, 400], // 超过版心 320 → 等比缩到 160/160
+      cellMarginPx: 7.2,
+      borders: {
+        top: { color: "#000000", widthPx: 1 },
+        bottom: { color: "#000000", widthPx: 1 },
+        insideH: { color: "#333333", widthPx: 1 },
+        insideV: { color: "#444444", widthPx: 1 }
+      },
+      rows: [
+        { heightPx: 30, cells: [cellOf("A1", { fill: "#eeeeff" }), cellOf("B1")] },
+        { heightPx: 30, cells: [cellOf("A2"), cellOf("B2")] }
+      ]
+    };
+    const res = layoutDocument(makeDoc([table]));
+    const page = res.pages[0];
+    const items = textItems(page);
+    const a1 = items.find(it => it.text === "A1")!;
+    const b1 = items.find(it => it.text === "B1")!;
+    expect(a1.x).toBeCloseTo(40 + 7.2, 1);
+    expect(a1.y).toBeCloseTo(40 + 7.2, 1);
+    expect(b1.x).toBeCloseTo(40 + 160 + 7.2, 1);
+    // 单元格填充
+    const fill = page.bg.find(r => r.fill === "#eeeeff");
+    expect(fill).toBeDefined();
+    expect(fill!.x).toBeCloseTo(40, 1);
+    expect(fill!.w).toBeCloseTo(160, 1);
+    expect(fill!.h).toBeCloseTo(7.2 + LINE_H + 7.2, 1);
+    // 边框：上/下/行间横线/竖线
+    const rects = rectItems(page);
+    expect(rects.some(r => r.fill === "#000000")).toBe(true);
+    expect(rects.some(r => r.fill === "#333333")).toBe(true);
+    expect(rects.some(r => r.fill === "#444444")).toBe(true);
+  });
+
+  it("合并单元格：covered 跳过，colSpan 覆盖多列", () => {
+    const table: DocTable = {
+      kind: "table",
+      colWidthsPx: [100, 100, 100],
+      rows: [
+        {
+          cells: [
+            cellOf("合并表头", { colSpan: 3 }),
+            cellOf("不应出现", { covered: true, blocks: [P({ runs: [run("不应出现")] })] })
+          ]
+        }
+      ]
+    };
+    // 注意：真实解析结果中 covered 占位紧跟在合并单元格后；这里额外放一个 covered 验证其被跳过
+    const res = layoutDocument(makeDoc([table]));
+    const texts = textItems(res.pages[0]).map(it => it.text);
+    expect(texts).toContain("合并表头");
+    expect(texts).not.toContain("不应出现");
+  });
+
+  it("多行表格整行分页，行不跨页拆分", () => {
+    const rows: DocTable["rows"] = [];
+    for (let i = 0; i < 10; i++) {
+      rows.push({ heightPx: 40, cells: [cellOf(`A${i}`), cellOf(`B${i}`)] });
+    }
+    const table: DocTable = { kind: "table", colWidthsPx: [160, 160], rows };
+    const res = layoutDocument(makeDoc([P(), table]));
+    expect(res.pages.length).toBe(2);
+    const findRowPage = (text: string): number => {
+      for (let pi = 0; pi < res.pages.length; pi++) {
+        if (textItems(res.pages[pi]).some(it => it.text === text)) return pi;
+      }
+      return -1;
+    };
+    // 同一行的两个单元格同页
+    for (let i = 0; i < 10; i++) {
+      expect(findRowPage(`A${i}`)).toBe(findRowPage(`B${i}`));
+      expect(findRowPage(`A${i}`)).toBeGreaterThanOrEqual(0);
+    }
+    // 存在跨页的行
+    expect(findRowPage("A0")).toBe(0);
+    expect(findRowPage("A9")).toBe(1);
+  });
+});
+
+const A4: DocSection = {
+  pageWidthPx: 400,
+  pageHeightPx: 300,
+  marginTopPx: 40,
+  marginBottomPx: 40,
+  marginLeftPx: 40,
+  marginRightPx: 40
+};
+
+describe("layoutDocument：多节", () => {
+  it("节尺寸切换、nextPage 换页、continuous 不换页", () => {
+    const secB: DocSection = { ...A4, pageWidthPx: 500, pageHeightPx: 320 };
+    const secC: DocSection = { ...A4, type: "continuous" };
+    const res = layoutDocument(
+      makeDoc(
+        [
+          P({ runs: [run("第一节")] }),
+          P({ sectionIndex: 1, runs: [run("第二节")] }),
+          P({ sectionIndex: 2, runs: [run("第三节")] })
+        ],
+        { sections: [A4, secB, secC] }
+      )
+    );
+    expect(res.pages).toHaveLength(2);
+    expect(res.pages[0].widthPx).toBe(400);
+    expect(res.pages[1].widthPx).toBe(500);
+    expect(res.pages[1].heightPx).toBe(320);
+    const s2 = textItems(res.pages[1]).find(it => it.text === "第二节")!;
+    const s3 = textItems(res.pages[1]).find(it => it.text === "第三节")!;
+    expect(s2).toBeDefined();
+    expect(s3).toBeDefined();
+    expect(s2.y).toBeCloseTo(40, 1);
+    expect(s3.y).toBeCloseTo(40 + LINE_H, 1); // continuous 紧跟在同一页
+    expect(s3.x).toBeCloseTo(40, 1);
+  });
+
+  it("evenPage 奇偶不符时补空白页（oddPage 不补）", () => {
+    const secEven: DocSection = { ...A4, type: "evenPage" };
+    const evenBlocks: DocBlock[] = [
+      P({ runs: [run("A页")] }),
+      { kind: "pageBreak" },
+      P({ runs: [run("B页")] }),
+      P({ sectionIndex: 1, runs: [run("偶数节")] })
+    ];
+    const even = layoutDocument(makeDoc(evenBlocks, { sections: [A4, secEven] }));
+    expect(even.pages).toHaveLength(4);
+    expect(textItems(even.pages[2])).toHaveLength(0); // 补充的空白页
+    const evenText = textItems(even.pages[3]).find(it => it.text === "偶数节");
+    expect(evenText).toBeDefined();
+    expect(evenText!.y).toBeCloseTo(40, 1);
+
+    const secOdd: DocSection = { ...A4, type: "oddPage" };
+    const oddBlocks: DocBlock[] = [
+      P({ runs: [run("A页")] }),
+      { kind: "pageBreak" },
+      P({ runs: [run("B页")] }),
+      P({ sectionIndex: 1, runs: [run("奇数节")] })
+    ];
+    const odd = layoutDocument(makeDoc(oddBlocks, { sections: [A4, secOdd] }));
+    expect(odd.pages).toHaveLength(3);
+    expect(textItems(odd.pages[2]).some(it => it.text === "奇数节")).toBe(true);
+  });
+});
+
+describe("layoutDocument：分栏", () => {
+  const colSec: DocSection = { ...A4, columns: { num: 2, spacePx: 20 } };
+  // contentWidth = 320；两栏各 (320 - 20) / 2 = 150：col0 x=40、col1 x=210
+
+  it("满栏自动换栏并按栏宽折行，超出版心再换页", () => {
+    const res = layoutDocument(
+      makeDoc([P({ runs: [run("字".repeat(300))] })], { sections: [colSec] })
+    );
+    expect(res.pages).toHaveLength(2);
+    const p0 = textItems(res.pages[0]);
+    // 栏宽 150 → 每行 10 字；栏高 220 → 每栏 13 行
+    expect(p0).toHaveLength(26);
+    expect(p0[0].x).toBeCloseTo(40, 1);
+    expect(p0[0].y).toBeCloseTo(40, 1);
+    expect(p0[12].x).toBeCloseTo(40, 1);
+    expect(p0[13].x).toBeCloseTo(210, 1);
+    expect(p0[13].y).toBeCloseTo(40, 1);
+    expect(p0[12].text.length).toBe(10);
+    const p1 = textItems(res.pages[1]);
+    expect(p1).toHaveLength(4);
+    expect(p1[0].x).toBeCloseTo(40, 1);
+    expect(p1[0].y).toBeCloseTo(40, 1);
+  });
+
+  it("分栏分隔线 sep 绘制在栏间隙中点", () => {
+    const res = layoutDocument(
+      makeDoc([P({ runs: [run("左栏")] })], {
+        sections: [{ ...A4, columns: { num: 2, spacePx: 20, sep: true } }]
+      })
+    );
+    const sepLine = rectItems(res.pages[0]).find(r => r.w === 0.75);
+    expect(sepLine).toBeDefined();
+    expect(sepLine!.x).toBeCloseTo(210 - 10, 1);
+    expect(sepLine!.y).toBeCloseTo(40, 1);
+    expect(sepLine!.h).toBeCloseTo(260 - 40, 1);
+  });
+
+  it("分栏符 \\u000b 强制换栏；末栏分栏符换页", () => {
+    const res = layoutDocument(
+      makeDoc(
+        [
+          P({
+            runs: [run("左栏文字"), run("\u000b"), run("右栏文字"), run("\u000b"), run("第二页文字")]
+          })
+        ],
+        { sections: [colSec] }
+      )
+    );
+    expect(res.pages).toHaveLength(2);
+    const left = textItems(res.pages[0]).find(it => it.text === "左栏文字")!;
+    const right = textItems(res.pages[0]).find(it => it.text === "右栏文字")!;
+    expect(left.x).toBeCloseTo(40, 1);
+    expect(left.y).toBeCloseTo(40, 1);
+    expect(right.x).toBeCloseTo(210, 1);
+    expect(right.y).toBeCloseTo(40, 1);
+    const next = textItems(res.pages[1]).find(it => it.text === "第二页文字")!;
+    expect(next.x).toBeCloseTo(40, 1);
+    expect(next.y).toBeCloseTo(40, 1);
+  });
+});
+
+describe("layoutDocument：浮动与绕排", () => {
+  it("方块绕排：首行从浮动图右侧开始，图下方的行回到版心左侧", () => {
+    const floatImg = {
+      text: "",
+      image: {
+        asset: "img1",
+        w: 120,
+        h: 60,
+        float: { xPx: 0, yPx: 0, relativeH: "margin" as const, relativeV: "paragraph" as const, wrap: "square" as const, wrapRightPx: 10 }
+      }
+    };
+    const res = layoutDocument(makeDoc([P({ runs: [floatImg, run("字".repeat(80))] })]));
+    const page = res.pages[0];
+    const imgs = imageItems(page);
+    expect(imgs).toHaveLength(1);
+    expect(imgs[0].x).toBeCloseTo(40, 1);
+    expect(imgs[0].y).toBeCloseTo(40, 1);
+    expect(imgs[0].w).toBe(120);
+    expect(imgs[0].z).toBe(2);
+
+    const lines = textItems(page);
+    const firstLine = lines.find(it => Math.abs(it.y - 40) < 0.5)!;
+    expect(firstLine).toBeDefined();
+    expect(firstLine.x).toBeCloseTo(40 + 120 + 10, 1); // 避让图及右侧间距
+    expect(firstLine.text.length).toBe(13); // 可用 190px → 13 字 * 14 = 182
+    const below = lines.filter(it => it.y > 105);
+    expect(below.length).toBeGreaterThan(0);
+    expect(below[0].x).toBeCloseTo(40, 1);
+    // 文本总和完整（无丢字）
+    expect(lines.map(it => it.text).join("")).toBe("字".repeat(80));
+  });
+
+  it("衬于文字下方（behindDoc）：无 z-index 并排在最前", () => {
+    const behind = {
+      text: "",
+      image: {
+        asset: "img2",
+        w: 60,
+        h: 30,
+        float: { xPx: 10, yPx: 5, wrap: "none" as const, behindDoc: true }
+      }
+    };
+    const res = layoutDocument(makeDoc([P({ runs: [run("文字在浮动之上"), behind] })]));
+    const page = res.pages[0];
+    expect(page.items[0].kind).toBe("image");
+    const img = page.items[0] as LayoutImageItem;
+    expect(img.x).toBeCloseTo(50, 1);
+    expect(img.y).toBeCloseTo(45, 1);
+    expect(img.z).toBeUndefined();
+    expect(textItems(page).some(it => it.text === "文字在浮动之上")).toBe(true);
+  });
+});
+
+describe("layoutDocument：文本框", () => {
+  it("行内文本框生成嵌套 item（盒位置、填充/边框、内边距与垂直居中）", () => {
+    const tb: DocTextBox = {
+      w: 200,
+      h: 80,
+      blocks: [P({ runs: [run("框内文字")] })],
+      fill: "#fff2cc",
+      line: { color: "#ff0000", widthPx: 1.5 },
+      vAlign: "center",
+      paddingPx: [4, 8, 4, 8]
+    };
+    const res = layoutDocument(
+      makeDoc([P({ runs: [{ text: "", textbox: tb }, run("后续")] })])
+    );
+    const page = res.pages[0];
+    const box = page.items.find(it => it.kind === "textbox") as LayoutTextBoxItem | undefined;
+    expect(box).toBeDefined();
+    expect(box!.x).toBeCloseTo(40, 1);
+    expect(box!.y).toBeCloseTo(40, 1);
+    expect(box!.w).toBe(200);
+    expect(box!.h).toBe(80);
+    expect(box!.fill).toBe("#fff2cc");
+    expect(box!.line?.color).toBe("#ff0000");
+    expect(box!.line?.widthPx).toBe(1.5);
+    const inner = box!.items.filter((it): it is LayoutTextItem => it.kind === "text");
+    expect(inner).toHaveLength(1);
+    expect(inner[0].text).toBe("框内文字");
+    expect(inner[0].x).toBeCloseTo(8, 1);
+    // innerH = 80 - 4 - 4 = 72；内容高 16.8 → top = 4 + (72 - 16.8) / 2 = 31.6
+    expect(inner[0].y).toBeCloseTo(4 + (72 - LINE_H) / 2, 1);
+    // 框内文字不重复出现在页面顶层；后续文字紧随文本框之后
+    const topTexts = textItems(page);
+    expect(topTexts.some(it => it.text === "框内文字")).toBe(false);
+    const after = topTexts.find(it => it.text === "后续")!;
+    expect(after.x).toBeCloseTo(40 + 200, 1);
+  });
+});
+
+describe("layoutDocument：脚注区", () => {
+  it("按页收集引用并排到页底，含分隔线与编号前缀", () => {
+    const res = layoutDocument(
+      makeDoc(
+        [
+          P({
+            runs: [
+              run("第一页正文"),
+              { text: "1", sizePt: 7, color: "#000000", baseline: "super", note: { kind: "footnote", id: "1" } }
+            ]
+          }),
+          { kind: "pageBreak" },
+          P({
+            runs: [
+              run("第二页正文"),
+              { text: "2", sizePt: 7, color: "#000000", baseline: "super", note: { kind: "footnote", id: "2" } }
+            ]
+          })
+        ],
+        {
+          footnotes: {
+            "1": { blocks: [P({ runs: [run("脚注一内容")] })] },
+            "2": { blocks: [P({ runs: [run("脚注二内容")] })] }
+          }
+        }
+      )
+    );
+    expect(res.pages).toHaveLength(2);
+    for (const [pi, needle, other] of [
+      [0, "脚注一内容", "脚注二内容"],
+      [1, "脚注二内容", "脚注一内容"]
+    ] as const) {
+      const page = res.pages[pi];
+      const texts = textItems(page);
+      const noteItem = texts.find(it => it.text.includes(needle));
+      expect(noteItem).toBeDefined();
+      expect(noteItem!.text).toContain(`${pi + 1}. `); // 编号前缀与正文引用编号一致
+      expect(texts.some(it => it.text.includes(other))).toBe(false); // 脚注只留在引用所在页
+      // 脚注文字在页面下半部分，且字号被限制为 9pt（12px）
+      expect(noteItem!.y).toBeGreaterThan(200);
+      expect(noteItem!.y).toBeLessThan(260);
+      expect(noteItem!.sizePx).toBeCloseTo(12, 1);
+      // 脚注区分隔线
+      const sep = rectItems(page).find(r => r.fill === "#7f7f7f");
+      expect(sep).toBeDefined();
+      expect(sep!.x).toBeCloseTo(40, 1);
+      expect(sep!.w).toBeCloseTo(320 * 0.33, 1);
+      expect(sep!.h).toBe(0.75);
+      expect(noteItem!.y).toBeGreaterThan(sep!.y);
+      // 正文仍在页顶
+      const body = texts.find(it => it.text.startsWith("第") && it.text.includes("页正文"));
+      expect(body).toBeDefined();
+      expect(body!.y).toBeCloseTo(40, 1);
+    }
+  });
+
+  it("脚注与尾注同 id 不串内容，编号前缀取引用编号", () => {
+    const res = layoutDocument(
+      makeDoc(
+        [
+          P({
+            runs: [
+              run("正文"),
+              { text: "i", sizePt: 7, color: "#000000", baseline: "super", note: { kind: "footnote", id: "1" } },
+              { text: "A", sizePt: 7, color: "#000000", baseline: "super", note: { kind: "endnote", id: "1" } }
+            ]
+          })
+        ],
+        {
+          footnotes: { "1": { blocks: [P({ runs: [run("脚注同号内容")] })] } },
+          endnotes: { "1": { blocks: [P({ runs: [run("尾注同号内容")] })] } }
+        }
+      )
+    );
+    const texts = textItems(res.pages[0]);
+    const fn = texts.find(t => t.text.includes("脚注同号内容"));
+    const en = texts.find(t => t.text.includes("尾注同号内容"));
+    expect(fn).toBeDefined();
+    expect(en).toBeDefined();
+    expect(fn!.text).toContain("i. ");
+    expect(en!.text).toContain("A. ");
+    expect(en!.y).toBeGreaterThan(fn!.y);
+  });
+});
+
+describe("layoutDocument：单元格边框与对角线", () => {
+  it("tcBorders 逐格绘制，相邻同边合并取较粗者，对角线生成 line item", () => {
+    const table: DocTable = {
+      kind: "table",
+      colWidthsPx: [160, 160],
+      cellMarginPx: 7.2,
+      rows: [
+        {
+          cells: [
+            cellOf("A1", {
+              borders: {
+                top: { color: "#ff0000", widthPx: 2 },
+                bottom: { color: "#00ff00", widthPx: 1 },
+                left: { color: "#0000ff", widthPx: 1 },
+                right: { color: "#111111", widthPx: 1 },
+                tl2br: { color: "#ff00ff", widthPx: 1 }
+              }
+            }),
+            cellOf("B1", {
+              borders: {
+                top: { color: "#ff0000", widthPx: 2 },
+                left: { color: "#222222", widthPx: 2 }
+              }
+            })
+          ]
+        }
+      ]
+    };
+    const res = layoutDocument(makeDoc([table]));
+    const page = res.pages[0];
+    const rects = rectItems(page);
+    const cellH = 7.2 + LINE_H + 7.2;
+
+    const topA = rects.find(r => r.fill === "#ff0000" && Math.abs(r.x - 40) < 0.5)!;
+    expect(topA).toBeDefined();
+    expect(topA.y).toBeCloseTo(40 - 1, 1);
+    expect(topA.w).toBe(160);
+    expect(topA.h).toBe(2);
+    const topB = rects.find(r => r.fill === "#ff0000" && Math.abs(r.x - 200) < 0.5)!;
+    expect(topB).toBeDefined();
+
+    const bottomA = rects.find(r => r.fill === "#00ff00")!;
+    expect(bottomA).toBeDefined();
+    expect(bottomA.y).toBeCloseTo(40 + cellH - 0.5, 1);
+    expect(bottomA.h).toBe(1);
+
+    const leftA = rects.find(r => r.fill === "#0000ff")!;
+    expect(leftA).toBeDefined();
+    expect(leftA.x).toBeCloseTo(40 - 0.5, 1);
+    expect(leftA.h).toBeCloseTo(cellH, 1);
+
+    // 中缝：A 的 right(1px #111111) 与 B 的 left(2px #222222) 同位置合并取较粗者
+    const seam = rects.find(r => r.fill === "#222222")!;
+    expect(seam).toBeDefined();
+    expect(seam.x).toBeCloseTo(200 - 1, 1);
+    expect(seam.w).toBe(2);
+    expect(seam.h).toBeCloseTo(cellH, 1);
+    expect(rects.some(r => r.fill === "#111111")).toBe(false);
+
+    // 对角线
+    const diag = page.items.filter((it): it is LayoutLineItem => it.kind === "line");
+    expect(diag).toHaveLength(1);
+    expect(diag[0].color).toBe("#ff00ff");
+    expect(diag[0].width).toBe(1);
+    expect(diag[0].x1).toBeCloseTo(40, 1);
+    expect(diag[0].y1).toBeCloseTo(40, 1);
+    expect(diag[0].x2).toBeCloseTo(200, 1);
+    expect(diag[0].y2).toBeCloseTo(40 + cellH, 1);
+  });
+});
+
+describe("layoutDocument：两端对齐（justify）", () => {
+  // 版心宽 320、左边界 40；10.5pt = 14px。估算字宽：CJK 每字 14px、小写字母 7.28px、空格 3.92px
+
+  it("CJK 段落：非末行逐字均分拉伸填满行宽，末行保持左对齐", () => {
+    const text = "汉".repeat(30); // 每行 22 字：320 / 14 → 首行 22 字，次行 8 字
+    const left = layoutDocument(makeDoc([P({ align: "left", runs: [run(text)] })]));
+    const just = layoutDocument(makeDoc([P({ align: "justify", runs: [run(text)] })]));
+
+    const items = textItems(just.pages[0]);
+    const firstLine = items.filter(it => Math.abs(it.y - 40) < 0.5);
+    const lastLine = items.filter(it => it.y > 40 + 1);
+    // 非末行 22 字各自成项（间隙被拉开后不再合并）
+    expect(firstLine).toHaveLength(22);
+    const remaining = 320 - 22 * 14; // 12
+    const share = remaining / 21;
+    for (let i = 0; i < 22; i++) {
+      expect(firstLine[i].x).toBeCloseTo(40 + i * (14 + share), 2);
+      expect(firstLine[i].w).toBeCloseTo(14, 2);
+    }
+    expect(firstLine[21].x + firstLine[21].w).toBeCloseTo(360, 1); // 行右端填满版心
+
+    // 对比左对齐：左对齐整行合并为一项，字距没有被拉开
+    const leftFirst = textItems(left.pages[0]).filter(it => Math.abs(it.y - 40) < 0.5);
+    expect(leftFirst).toHaveLength(1);
+    expect(leftFirst[0].x).toBeCloseTo(40, 1);
+    expect(leftFirst[0].w).toBeCloseTo(308, 1);
+    expect(firstLine[1].x).toBeGreaterThan(40 + 14);
+
+    // 末行 8 字保持左对齐（合并为一项，不拉伸）
+    expect(lastLine).toHaveLength(1);
+    expect(lastLine[0].text).toBe("汉".repeat(8));
+    expect(lastLine[0].x).toBeCloseTo(40, 1);
+    expect(lastLine[0].w).toBeCloseTo(8 * 14, 1);
+    // 文本完整无丢字
+    expect(items.map(it => it.text).join("")).toBe(text);
+  });
+
+  it("拉丁段落：非末行按词间空白拉伸，末行保持左对齐", () => {
+    const text = `${"aaaa ".repeat(11)}aaaa`; // 12 个词
+    const res = layoutDocument(makeDoc([P({ align: "justify", runs: [run(text)] })]));
+    const items = textItems(res.pages[0]);
+    const firstLine = items.filter(it => Math.abs(it.y - 40) < 0.5);
+    const lastLine = items.filter(it => it.y > 40 + 1);
+
+    const wordW = 4 * 7.28; // 29.12
+    const spaceW = 3.92;
+    // 首行 9 词 + 8 个词间空白 = 293.44，剩余 26.56 均分到 8 个词间隙
+    const share = (320 - (9 * wordW + 8 * spaceW)) / 8;
+    expect(share).toBeCloseTo(3.32, 2);
+    expect(firstLine).toHaveLength(9);
+    for (let i = 0; i < 9; i++) {
+      expect(firstLine[i].x).toBeCloseTo(40 + i * (wordW + spaceW + share), 2);
+      expect(firstLine[i].text.trim()).toBe("aaaa");
+    }
+    // 第二词起点比自然相邻时（40 + 33.04）右移了一个 share，即词间距被拉开
+    expect(firstLine[1].x).toBeCloseTo(40 + wordW + spaceW + share, 2);
+    expect(firstLine[1].x).toBeGreaterThan(40 + wordW + spaceW);
+    // 首行末词内容右端填满版心（行尾空白不参与拉伸）
+    expect(firstLine[8].x + wordW).toBeCloseTo(360, 1);
+
+    // 末行 3 词不拉伸，合并为一个文本项并保持左对齐
+    expect(lastLine).toHaveLength(1);
+    expect(lastLine[0].text).toBe("aaaa aaaa aaaa");
+    expect(lastLine[0].x).toBeCloseTo(40, 2);
+    expect(lastLine[0].w).toBeCloseTo(3 * wordW + 2 * spaceW, 2);
+    // 文本完整无丢字
+    expect(items.map(it => it.text).join("").trim()).toBe(text);
+  });
+
+  it("手动换行 \\n 前的行可拉伸，仅单个不可分 token 的行不拉伸", () => {
+    const res = layoutDocument(
+      makeDoc([P({ align: "justify", runs: [run("aaaa aaaa aaaa\nbbbb")] })])
+    );
+    const items = textItems(res.pages[0]);
+    const firstLine = items.filter(it => Math.abs(it.y - 40) < 0.5);
+    const lastLine = items.filter(it => it.y > 40 + 1);
+
+    const wordW = 4 * 7.28;
+    const spaceW = 3.92;
+    // 首行 3 词 2 空格宽 95.2，剩余 224.8 均分到 2 个词间隙
+    const share = (320 - (3 * wordW + 2 * spaceW)) / 2;
+    expect(share).toBeCloseTo(112.4, 2);
+    expect(firstLine).toHaveLength(3);
+    expect(firstLine[0].x).toBeCloseTo(40, 2);
+    expect(firstLine[1].x).toBeCloseTo(40 + wordW + spaceW + share, 2);
+    expect(firstLine[2].x).toBeCloseTo(40 + 2 * (wordW + spaceW + share), 2);
+    expect(firstLine[2].x + wordW).toBeCloseTo(360, 1);
+
+    // 第二行仅一个词：没有可拉伸间隙，保持左对齐
+    expect(lastLine).toHaveLength(1);
+    expect(lastLine[0].text).toBe("bbbb");
+    expect(lastLine[0].x).toBeCloseTo(40, 2);
+    expect(lastLine[0].w).toBeCloseTo(wordW, 2);
+  });
+
+  it("表格单元格内段落同样支持两端对齐", () => {
+    const cellText = "字".repeat(15); // 内容宽 145.6 → 首行 10 字，余 5.6
+    const table: DocTable = {
+      kind: "table",
+      colWidthsPx: [160], // 单元格宽 160，扣左右边距 7.2*2 → 内容宽 145.6
+      rows: [
+        {
+          heightPx: 40,
+          cells: [
+            {
+              colSpan: 1,
+              rowSpan: 1,
+              widthPx: 160,
+              blocks: [{ kind: "paragraph", align: "justify", runs: [run(cellText)] }]
+            }
+          ]
+        }
+      ]
+    };
+    const res = layoutDocument(makeDoc([table]));
+    const items = textItems(res.pages[0]);
+    const innerLeft = 40 + 7.2;
+    const firstLine = items.filter(it => Math.abs(it.y - (40 + 7.2)) < 0.5);
+    const lastLine = items.filter(it => it.y > 40 + 7.2 + 1);
+
+    const share = (145.6 - 10 * 14) / 9;
+    expect(firstLine).toHaveLength(10);
+    for (let i = 0; i < 10; i++) {
+      expect(firstLine[i].x).toBeCloseTo(innerLeft + i * (14 + share), 2);
+    }
+    // 首行右端填满单元格内容区
+    expect(firstLine[9].x + 14).toBeCloseTo(innerLeft + 145.6, 1);
+    // 末行 5 字保持左对齐
+    expect(lastLine).toHaveLength(1);
+    expect(lastLine[0].text).toBe("字".repeat(5));
+    expect(lastLine[0].x).toBeCloseTo(innerLeft, 2);
+  });
+});

@@ -1,0 +1,286 @@
+/** OpenLoom FileViewer 文档插件模型：docx / doc 统一为流式块模型（纯对象 + TypedArray，可结构化克隆） */
+
+import type { ChartSpec } from "@open-loom.com/fileviewer-core";
+
+export type DocFormat = "docx" | "doc";
+
+export interface DocAsset {
+  data: Uint8Array;
+  mime: string;
+}
+
+export type DocAlign = "left" | "center" | "right" | "justify";
+
+/** 浮动锚定信息（docx wp:anchor；坐标为相对 relativeH/V 基准的像素偏移或对齐方式） */
+export interface DocFloat {
+  /** 横向/纵向偏移（px） */
+  xPx?: number;
+  yPx?: number;
+  /** 对齐方式（存在时优先于偏移） */
+  alignH?: "left" | "center" | "right";
+  alignV?: "top" | "center" | "bottom";
+  relativeH?: "page" | "margin" | "column" | "character" | "line" | "paragraph" | "leftMargin" | "rightMargin" | "insideMargin" | "outsideMargin";
+  relativeV?: "page" | "margin" | "paragraph" | "line" | "topMargin" | "bottomMargin" | "insideMargin" | "outsideMargin";
+  /** 绕排方式：none 浮于文字（下方为 behindDoc）；square/tight/through 按矩形绕排；topAndBottom 上下避开 */
+  wrap?: "none" | "square" | "tight" | "through" | "topAndBottom";
+  wrapTopPx?: number;
+  wrapBottomPx?: number;
+  wrapLeftPx?: number;
+  wrapRightPx?: number;
+  /** 衬于文字下方 */
+  behindDoc?: boolean;
+  /** 层叠顺序（越大越靠上） */
+  z?: number;
+}
+
+/** 文本框（内联或浮动）：盒内为可再次排版的块列表 */
+export interface DocTextBox {
+  /** 盒尺寸（px） */
+  w: number;
+  h: number;
+  blocks: DocBlock[];
+  fill?: string;
+  line?: DocBorder;
+  vAlign?: "top" | "center" | "bottom";
+  /** 内边距 [上, 右, 下, 左]（px） */
+  paddingPx?: [number, number, number, number];
+  /** 浮动时存在；内联文本框缺省 */
+  float?: DocFloat;
+}
+
+/** 内嵌图表：规格、尺寸与可选浮动定位（内联缺省，浮动由 float 承载） */
+export interface DocChart {
+  spec: ChartSpec;
+  w: number;
+  h: number;
+  float?: DocFloat;
+}
+
+/** SmartArt 形状（坐标位于图框局部空间，px） */
+export interface DocDiagramShape {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  fill?: string;
+  stroke?: string;
+  text?: string;
+  fontSizePx?: number;
+  textColor?: string;
+}
+
+/** 内嵌 SmartArt：形状列表与尺寸（drawing part 缺失时由数据节点文本生成网格布局） */
+export interface DocDiagram {
+  w: number;
+  h: number;
+  shapes: DocDiagramShape[];
+  float?: DocFloat;
+  label?: string;
+}
+
+export interface DocRun {
+  text: string;
+  bold?: boolean;
+  italic?: boolean;
+  underline?: boolean;
+  strike?: boolean;
+  /** 字号（pt） */
+  sizePt?: number;
+  color?: string;
+  highlight?: string;
+  /** 西文字体名 */
+  font?: string;
+  /** 东亚字体名 */
+  fontCjk?: string;
+  baseline?: "super" | "sub";
+  link?: string;
+  /** run 级内联图片：asset 缺省时按 label 占位显示（或按 externalSrc 外链加载） */
+  image?: { asset?: string; w: number; h: number; label?: string; externalSrc?: string; float?: DocFloat };
+  /** 内嵌图表（word/charts/chartN.xml 解析为 ChartSpec） */
+  chart?: DocChart;
+  /** 内嵌 SmartArt（word/diagrams 的 drawing/data 解析为形状列表） */
+  diagram?: DocDiagram;
+  /** 脚注/尾注引用：text 为显示的上标编号文本 */
+  note?: { kind: "footnote" | "endnote"; id: string };
+  /** 内联/浮动文本框：存在时 text 为空 */
+  textbox?: DocTextBox;
+}
+
+export interface DocBorder {
+  color: string;
+  widthPx: number;
+}
+
+/** 单元格四边与对角线边框 */
+export interface DocCellBorders {
+  top?: DocBorder;
+  bottom?: DocBorder;
+  left?: DocBorder;
+  right?: DocBorder;
+  /** 左上到右下对角线 */
+  tl2br?: DocBorder;
+  /** 右上到左下对角线 */
+  tr2bl?: DocBorder;
+}
+
+export interface DocListInfo {
+  /** 项目符号字符（无序列表） */
+  char?: string;
+  /** 编号文本（有序列表，如 "1."） */
+  number?: string;
+  level: number;
+}
+
+export interface DocParagraph {
+  kind: "paragraph";
+  runs: DocRun[];
+  align?: DocAlign;
+  styleId?: string;
+  /** 左缩进（px） */
+  marginLeftPx?: number;
+  /** 右缩进（px） */
+  marginRightPx?: number;
+  /** 首行缩进（px）：正为首行缩进，负为悬挂缩进 */
+  firstLinePx?: number;
+  spaceBeforePt?: number;
+  spaceAfterPt?: number;
+  /** 行距倍数（1 = 单倍） */
+  lineSpacing?: number;
+  /** 固定行距（pt） */
+  lineSpacingPt?: number;
+  list?: DocListInfo;
+  borderTop?: DocBorder;
+  borderBottom?: DocBorder;
+  borderLeft?: DocBorder;
+  borderRight?: DocBorder;
+  shading?: string;
+  pageBreakBefore?: boolean;
+  /** 默认字号（pt，段落内未显式指定时使用） */
+  defaultSizePt?: number;
+  defaultColor?: string;
+  /** 所属节序号（缺省 0） */
+  sectionIndex?: number;
+}
+
+export interface DocTableBorders {
+  top?: DocBorder;
+  bottom?: DocBorder;
+  left?: DocBorder;
+  right?: DocBorder;
+  insideH?: DocBorder;
+  insideV?: DocBorder;
+}
+
+export interface DocTableCell {
+  colSpan: number;
+  rowSpan: number;
+  covered?: boolean;
+  widthPx: number;
+  fill?: string;
+  vAlign?: "top" | "center" | "bottom";
+  marginTopPx?: number;
+  marginRightPx?: number;
+  marginBottomPx?: number;
+  marginLeftPx?: number;
+  borders?: DocCellBorders;
+  blocks: DocBlock[];
+}
+
+export interface DocTableRow {
+  heightPx?: number;
+  cells: DocTableCell[];
+}
+
+export interface DocTable {
+  kind: "table";
+  colWidthsPx: number[];
+  rows: DocTableRow[];
+  align?: DocAlign;
+  borders?: DocTableBorders;
+  cellMarginPx?: number;
+  /** 所属节序号（缺省 0） */
+  sectionIndex?: number;
+}
+
+export interface DocPageBreak {
+  kind: "pageBreak";
+  sectionIndex?: number;
+}
+
+/** 脚注 / 尾注内容 */
+export interface DocNote {
+  blocks: DocBlock[];
+}
+
+export type DocBlock = DocParagraph | DocTable | DocPageBreak;
+
+export interface DocHeaderFooter {
+  blocks: DocBlock[];
+  /** 距页边界的距离（px） */
+  distancePx?: number;
+}
+
+/** 分栏设置 */
+export interface DocColumns {
+  /** 栏数（1 为不分栏） */
+  num: number;
+  /** 栏间距（px） */
+  spacePx?: number;
+  /** 栏间分隔线 */
+  sep?: boolean;
+  /** 不等宽时各栏宽（px，按内容区总宽的比例/绝对值由 layout 归一化） */
+  widthsPx?: number[];
+}
+
+/** 文档节：页面尺寸、边距、分节方式、分栏与分节页眉页脚 */
+export interface DocSection {
+  pageWidthPx: number;
+  pageHeightPx: number;
+  marginTopPx: number;
+  marginRightPx: number;
+  marginBottomPx: number;
+  marginLeftPx: number;
+  /** 该节的起始方式（缺省 nextPage） */
+  type?: "nextPage" | "continuous" | "evenPage" | "oddPage";
+  /** 首页使用独立的首页页眉页脚 */
+  titlePg?: boolean;
+  /** 奇偶页不同 */
+  facingPages?: boolean;
+  columns?: DocColumns;
+  headerDistancePx?: number;
+  footerDistancePx?: number;
+  headerDefault?: DocHeaderFooter;
+  headerFirst?: DocHeaderFooter;
+  headerEven?: DocHeaderFooter;
+  footerDefault?: DocHeaderFooter;
+  footerFirst?: DocHeaderFooter;
+  footerEven?: DocHeaderFooter;
+}
+
+export interface DocDocument {
+  format: DocFormat;
+  pageWidthPx: number;
+  pageHeightPx: number;
+  marginTopPx: number;
+  marginRightPx: number;
+  marginBottomPx: number;
+  marginLeftPx: number;
+  blocks: DocBlock[];
+  /** 单节/兼容字段：整篇页眉页脚（存在 sections 时以各节的 header 与 footer 字段为准） */
+  header?: DocHeaderFooter;
+  footer?: DocHeaderFooter;
+  /** 多节集合（按 sectionIndex 索引）；缺省视为单节且沿用顶层页面设置 */
+  sections?: DocSection[];
+  /** 脚注内容（id → 备注块） */
+  footnotes?: Record<string, DocNote>;
+  /** 尾注内容（id → 备注块） */
+  endnotes?: Record<string, DocNote>;
+  assets: Record<string, DocAsset>;
+}
+
+/** 默认页面（A4、四周 1 英寸边距），单位 px（96dpi） */
+export const DEFAULT_PAGE: { widthPx: number; heightPx: number; marginPx: number } = {
+  widthPx: 793.7,
+  heightPx: 1122.5,
+  marginPx: 96
+};

@@ -1,0 +1,11 @@
+node_modules/
+dist/
+release/
+*.tgz
+*.log
+.DS_Store
+.idea/
+.vite/
+coverage/
+.npmrc
+pnpm-lock.yaml

@@ -1,0 +1,35 @@
+{
+  "name": "@open-loom.com/fileviewer-core",
+  "version": "0.0.1",
+  "description": "OpenLoom FileViewer 主库：输入读取、格式嗅探、ZIP/CFB 解包、XML 解析、Worker 调度、排版与渲染原语、插件注册",
+  "type": "module",
+  "license": "Apache-2.0",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "build": "vite build && tsc -p tsconfig.build.json",
+    "test": "pnpm -C ../.. exec vitest run packages/core"
+  },
+  "dependencies": {
+    "fflate": "^0.8.4"
+  },
+  "devDependencies": {
+    "typescript": "^6.0.3",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  }
+}

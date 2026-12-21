@@ -1,0 +1,234 @@
+// @vitest-environment jsdom
+import { describe, expect, it, vi } from "vitest";
+import type { OpenLoomFileViewerPlugin } from "@open-loom.com/fileviewer-core";
+import { buildCfb } from "../../../../test-utils/cfb-writer";
+import { buildZip } from "../../../../test-utils/zip-builder";
+import {
+  OPEN_LOOM_FILEVIEWER_TAG,
+  OpenLoomFileViewerElement,
+  defineOpenLoomFileViewer,
+  probeContainerFormats
+} from "../index";
+
+interface FakeDoc {
+  format: string;
+}
+
+function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
+  return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
+}
+
+function fakePlugin(
+  name: string,
+  format: string,
+  opts: { log?: string[]; failParse?: boolean; warnCode?: string } = {}
+): OpenLoomFileViewerPlugin<FakeDoc> {
+  const log = opts.log;
+  return {
+    name,
+    formats: [format],
+    detect: () => 100,
+    parse: async (_buf, ctx) => {
+      log?.push(`parse:${name}`);
+      if (opts.warnCode) ctx.warn(opts.warnCode, "测试降级提示");
+      if (opts.failParse) throw new Error("坏文档");
+      return { format };
+    },
+    createRenderer: (doc, host) => {
+      log?.push(`render:${name}`);
+      return {
+        render() {
+          const p = document.createElement("p");
+          p.className = "fake-render";
+          p.textContent = `rendered:${doc.format}`;
+          host.container.appendChild(p);
+        }
+      };
+    }
+  };
+}
+
+function mount(tag = OPEN_LOOM_FILEVIEWER_TAG): OpenLoomFileViewerElement {
+  const el = document.createElement(tag) as OpenLoomFileViewerElement;
+  document.body.appendChild(el);
+  return el;
+}
+
+describe("openloom-fileviewer 元素", () => {
+  it("导入即注册默认标签，define 幂等", () => {
+    expect(OPEN_LOOM_FILEVIEWER_TAG).toBe("openloom-fileviewer");
+    expect(customElements.get("openloom-fileviewer")).toBe(OpenLoomFileViewerElement);
+    expect(defineOpenLoomFileViewer()).toBe(OpenLoomFileViewerElement);
+  });
+
+  it("按扩展名懒加载：只加载命中的插件包并缓存", async () => {
+    const el = mount();
+    const log: string[] = [];
+    const loaded: string[] = [];
+    const events: string[] = [];
+    el.plugins = [
+      {
+        formats: ["docx"],
+        load: async () => {
+          loaded.push("word");
+          return fakePlugin("fake-word", "docx", { log });
+        }
+      },
+      {
+        formats: ["xlsx"],
+        load: async () => {
+          loaded.push("sheet");
+          return fakePlugin("fake-sheet", "xlsx", { log });
+        }
+      }
+    ];
+    el.addEventListener("openloom-fileviewer-rendered", () => events.push("rendered"));
+    el.addEventListener("openloom-fileviewer-progress", () => events.push("progress"));
+    const result = await el.open(new ArrayBuffer(16), { name: "a.docx" });
+    expect(result.plugin).toBe("fake-word");
+    expect(loaded).toEqual(["word"]);
+    expect(events).toContain("rendered");
+    expect(events).toContain("progress");
+    expect(el.querySelector(".openloom-fileviewer-mount .fake-render")?.textContent).toBe("rendered:docx");
+    // 第二次同格式：命中缓存，不再调用加载器
+    await el.open(new ArrayBuffer(16), { name: "b.docx" });
+    expect(loaded).toEqual(["word"]);
+    el.destroy();
+    el.remove();
+  });
+
+  it("无文件名时按容器结构探测（ZIP / CFB）并懒加载", async () => {
+    expect(
+      probeContainerFormats(toArrayBuffer(buildZip({ "word/document.xml": "<w:document/>" })))
+    ).toEqual(["docx"]);
+    expect(
+      probeContainerFormats(toArrayBuffer(buildZip({ "xl/workbook.xml": "<workbook/>" })))
+    ).toEqual(["xlsx"]);
+    expect(
+      probeContainerFormats(toArrayBuffer(buildZip({ "ppt/presentation.xml": "<presentation/>" })))
+    ).toEqual(["pptx"]);
+    expect(probeContainerFormats(toArrayBuffer(buildCfb([{ name: "WordDocument", data: new Uint8Array([1, 2, 3, 4]) }])))).toEqual(["doc"]);
+    expect(probeContainerFormats(toArrayBuffer(buildCfb([{ name: "Workbook", data: new Uint8Array([1, 2, 3, 4]) }])))).toEqual(["xls"]);
+    expect(probeContainerFormats(new ArrayBuffer(8))).toEqual([]);
+
+    const el = mount();
+    const loaded: string[] = [];
+    el.plugins = [
+      {
+        formats: ["docx"],
+        load: async () => {
+          loaded.push("word");
+          return fakePlugin("w", "docx");
+        }
+      },
+      {
+        formats: ["xlsx"],
+        load: async () => {
+          loaded.push("sheet");
+          return fakePlugin("s", "xlsx");
+        }
+      }
+    ];
+    const result = await el.open(toArrayBuffer(buildZip({ "word/document.xml": "<w:document/>" })));
+    expect(result.plugin).toBe("w");
+    expect(loaded).toEqual(["word"]);
+    el.destroy();
+    el.remove();
+  });
+
+  it("已构造的插件对象直接参与匹配，并可转发 warn 事件", async () => {
+    const el = mount();
+    const warns: string[] = [];
+    el.addEventListener("openloom-fileviewer-warn", e => warns.push((e as CustomEvent).detail.code));
+    el.plugins = [fakePlugin("obj-word", "docx", { warnCode: "test.warn" })];
+    await el.open(new ArrayBuffer(8), { name: "x.docx" });
+    expect(warns).toEqual(["test.warn"]);
+    expect(el.querySelector(".fake-render")).not.toBeNull();
+    el.destroy();
+    // destroy 后重新 open 仍可渲染
+    expect(el.querySelector(".fake-render")).toBeNull();
+    await el.open(new ArrayBuffer(8), { name: "y.docx" });
+    expect(el.querySelector(".fake-render")).not.toBeNull();
+    el.remove();
+  });
+
+  it("解析失败只触发一次 openloom-fileviewer-error，且 open 拒绝", async () => {
+    const el = mount();
+    el.plugins = [
+      {
+        formats: ["docx"],
+        load: async () => fakePlugin("bad", "docx", { failParse: true })
+      }
+    ];
+    const errors: Array<{ code: string }> = [];
+    el.addEventListener("openloom-fileviewer-error", e => errors.push((e as CustomEvent).detail));
+    await expect(el.open(new ArrayBuffer(8), { name: "bad.docx" })).rejects.toMatchObject({
+      code: "PARSE_FAILED"
+    });
+    expect(errors).toHaveLength(1);
+    expect(errors[0].code).toBe("PARSE_FAILED");
+    el.destroy();
+    el.remove();
+  });
+
+  it("没有可用插件时拒绝并广播 UNSUPPORTED_FORMAT", async () => {
+    const el = mount();
+    el.plugins = [];
+    const errors: string[] = [];
+    el.addEventListener("openloom-fileviewer-error", e => errors.push((e as CustomEvent).detail.code));
+    // 无任何用户插件时：ext=docx 会命中内置 word 加载器动态 import；
+    // 这里用不含内置格式的扩展名触发兜底加载，再让解析阶段报不支持
+    const buf = new ArrayBuffer(8);
+    await expect(el.open(buf, { name: "unknown.bin" })).rejects.toBeTruthy();
+    expect(errors.length).toBeGreaterThan(0);
+    el.destroy();
+    el.remove();
+  });
+
+  it("plugins 变更会重建底层查看器", async () => {
+    const el = mount();
+    el.plugins = [{ formats: ["docx"], load: async () => fakePlugin("v1", "docx") }];
+    const r1 = await el.open(new ArrayBuffer(8), { name: "a.docx" });
+    expect(r1.plugin).toBe("v1");
+    el.plugins = [{ formats: ["docx"], load: async () => fakePlugin("v2", "docx") }];
+    const r2 = await el.open(new ArrayBuffer(8), { name: "a.docx" });
+    expect(r2.plugin).toBe("v2");
+    el.destroy();
+    el.remove();
+  });
+
+  it("open(url, { request }) 将自定义请求参数透传给 fetch", async () => {
+    const calls: Array<{ input: unknown; init: RequestInit }> = [];
+    vi.stubGlobal("fetch", async (input: RequestInfo | URL, init?: RequestInit) => {
+      calls.push({ input, init: init ?? {} });
+      return new Response(new ArrayBuffer(16), { status: 200 });
+    });
+    try {
+      const el = mount();
+      el.plugins = [fakePlugin("fake-word", "docx")];
+      const result = await el.open("https://example.com/api/attachment?id=1", {
+        name: "a.docx",
+        request: {
+          method: "POST",
+          headers: { Authorization: "Bearer token" },
+          credentials: "include",
+          body: "{}"
+        }
+      });
+      expect(result.plugin).toBe("fake-word");
+      expect(calls).toHaveLength(1);
+      expect(calls[0].input).toBe("https://example.com/api/attachment?id=1");
+      expect(calls[0].init).toMatchObject({
+        method: "POST",
+        headers: { Authorization: "Bearer token" },
+        credentials: "include",
+        body: "{}"
+      });
+      expect(el.querySelector(".fake-render")?.textContent).toBe("rendered:docx");
+      el.destroy();
+      el.remove();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+});

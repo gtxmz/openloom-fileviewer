@@ -1,0 +1,1883 @@
+import {
+  cssFontFamily,
+  decodeBmp,
+  decodeTiff,
+  paintChart,
+  rasterToCanvas,
+  renderMetafileToCanvas,
+  renderPictToCanvas,
+  setStyles,
+  wrapText,
+  type ChartSpec,
+  type ElementStyleMap,
+  type RenderHost,
+  type Renderer
+} from "@open-loom.com/fileviewer-core";
+import type {
+  SheetBorderSide,
+  SheetCell,
+  SheetChart,
+  SheetComment,
+  SheetData,
+  SheetDataValidation,
+  SheetFill,
+  SheetImage,
+  SheetMerge,
+  SheetStyle,
+  WorkbookDoc
+} from "./model";
+import { evaluateConditionalFormatting, iconShapes, ICON_SVG_SIZE, SVG_NS, type CfIcon, type CfResult } from "./conditional";
+import { resolveDvList } from "./formula";
+import { detectImageMime } from "./imageMime";
+
+const HEADER_W = 46;
+const HEADER_H = 22;
+const TABS_H = 38;
+const GRID_LINE = "#e1e4e8";
+const HEADER_BG = "#f5f6f8";
+const HEADER_BORDER = "#d5d9df";
+const HEADER_TEXT = "#5b6470";
+const DEFAULT_FONT_PX = 14;
+/** 单元格内边距：水平 3px 贴近 Excel（列宽像素已含 5px padding），垂直 1px */
+const CELL_PAD_X = 3;
+const CELL_PAD_Y = 1;
+/** 自动换行时的行高倍数（与 createCellNode 的 lineHeight 一致） */
+const WRAP_LINE_HEIGHT = 1.3;
+const MIN_COLS = 10;
+const MIN_ROWS = 20;
+const MAX_COLS = 16384;
+const MAX_ROWS = 200000;
+const SLACK_PX = 80;
+const COL_KEY_STRIDE = 16384;
+
+/** 清空子节点（不依赖 Element.replaceChildren，兼容 Safari 13 及更老内核） */
+function clearChildren(el: Element): void {
+  while (el.firstChild) el.removeChild(el.firstChild);
+}
+
+/** 以给定节点替换全部子节点（DocumentFragment 会展开为多个子节点） */
+function replaceChildrenWith(el: Element, ...nodes: Node[]): void {
+  clearChildren(el);
+  for (let i = 0; i < nodes.length; i++) el.appendChild(nodes[i]);
+}
+
+interface SheetLayout {
+  sheet: SheetData;
+  cols: number;
+  rows: number;
+  colWidths: Float64Array;
+  colX: Float64Array;
+  rowHeights: Float64Array;
+  rowY: Float64Array;
+  totalW: number;
+  totalH: number;
+}
+
+function colName(index: number): string {
+  let n = index + 1;
+  let s = "";
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    s = String.fromCharCode(65 + rem) + s;
+    n = Math.floor((n - 1) / 26);
+  }
+  return s;
+}
+
+/** 在单调不减的前缀和数组中，找第一个「覆盖 value」的索引（可能等于 count） */
+function findFirstIndex(prefix: Float64Array, value: number, count: number): number {
+  let lo = 0;
+  let hi = count;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (prefix[mid + 1] <= value) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
+const BORDER_STYLE_MAP: Record<string, [string, number]> = {
+  thin: ["solid", 1],
+  medium: ["solid", 2],
+  thick: ["solid", 3],
+  hair: ["solid", 1],
+  dashed: ["dashed", 1],
+  dotted: ["dotted", 1],
+  double: ["double", 3],
+  dashDot: ["dashed", 1],
+  dashDotDot: ["dotted", 1],
+  slantDashDot: ["dashed", 1],
+  mediumDashed: ["dashed", 2],
+  mediumDashDot: ["dashed", 2],
+  mediumDashDotDot: ["dotted", 2]
+};
+
+function borderSideCss(side: SheetBorderSide): string {
+  const [line, width] = BORDER_STYLE_MAP[side.style] ?? ["solid", 1];
+  return `${width}px ${line} ${side.color ?? "#1f2329"}`;
+}
+
+/** 相邻单元格共享边框线的优先级：粗线/特殊线型优先于细实线；同款取左侧/上侧 */
+const BORDER_RANK: Record<string, number> = {
+  hair: 1,
+  thin: 2,
+  dotted: 3,
+  dashed: 4,
+  dashDot: 5,
+  dashDotDot: 6,
+  medium: 7,
+  mediumDashed: 8,
+  mediumDashDot: 9,
+  mediumDashDotDot: 10,
+  double: 11,
+  thick: 12
+};
+
+/**
+ * 单元格四边的最终边框覆盖：
+ * SheetBorderSide 表示绘制该边框；null 表示强制不画（同时清掉默认网格线）；undefined 表示保持原有默认行为。
+ */
+export interface EffectiveBorders {
+  top?: SheetBorderSide | null;
+  right?: SheetBorderSide | null;
+  bottom?: SheetBorderSide | null;
+  left?: SheetBorderSide | null;
+}
+
+/** 两条相邻边取共享胜者（同款取 a） */
+function pickBorderSide(
+  a: SheetBorderSide | undefined,
+  b: SheetBorderSide | undefined
+): { side?: SheetBorderSide; from: 0 | 1 } {
+  if (!a && !b) return { from: 0 };
+  if (!a) return { side: b, from: 1 };
+  if (!b) return { side: a, from: 0 };
+  return (BORDER_RANK[a.style] ?? 0) >= (BORDER_RANK[b.style] ?? 0) ? { side: a, from: 0 } : { side: b, from: 1 };
+}
+
+/**
+ * OOXML patternFill 的 8×8 位图蒙版（'#' 前景、'.' 背景，行=y、列=x）。
+ * 图案按 Excel/BIFF FillPattern 语义构造：
+ * - 点阵灰阶：gray0625=6.25%（4/64）、gray125=12.5%（8/64）、lightGray=25%、mediumGray=50%、darkGray=75%
+ * - 水平/垂直：light=1px/4px（25% 覆盖）、dark=隔 2px（50% 覆盖）
+ * - 斜线：light=1px/8px（12.5%）、dark=1px/4px（25%）；Down 左上→右下、Up 左下→右上
+ * - 网格/对角网格：light 周期 4、dark 周期 2（对角网格 dark 周期 4、light 周期 8，避免周期 2 时两向斜线退化为同一对角线）
+ */
+export const PATTERN_MASKS: Record<string, readonly string[]> = {
+  gray125: [
+    "#...#...",
+    "........",
+    "#...#...",
+    "........",
+    "#...#...",
+    "........",
+    "#...#...",
+    "........"
+  ],
+  gray0625: [
+    "#...#...",
+    "........",
+    "........",
+    "........",
+    "#...#...",
+    "........",
+    "........",
+    "........"
+  ],
+  lightGray: [
+    "#.#.#.#.",
+    "........",
+    "#.#.#.#.",
+    "........",
+    "#.#.#.#.",
+    "........",
+    "#.#.#.#.",
+    "........"
+  ],
+  mediumGray: [
+    "#.#.#.#.",
+    ".#.#.#.#",
+    "#.#.#.#.",
+    ".#.#.#.#",
+    "#.#.#.#.",
+    ".#.#.#.#",
+    "#.#.#.#.",
+    ".#.#.#.#"
+  ],
+  darkGray: [
+    ".#.#.#.#",
+    "########",
+    ".#.#.#.#",
+    "########",
+    ".#.#.#.#",
+    "########",
+    ".#.#.#.#",
+    "########"
+  ],
+  lightHorizontal: [
+    "########",
+    "........",
+    "........",
+    "........",
+    "########",
+    "........",
+    "........",
+    "........"
+  ],
+  darkHorizontal: [
+    "########",
+    "........",
+    "########",
+    "........",
+    "########",
+    "........",
+    "########",
+    "........"
+  ],
+  lightVertical: [
+    "#...#...",
+    "#...#...",
+    "#...#...",
+    "#...#...",
+    "#...#...",
+    "#...#...",
+    "#...#...",
+    "#...#..."
+  ],
+  darkVertical: [
+    "#.#.#.#.",
+    "#.#.#.#.",
+    "#.#.#.#.",
+    "#.#.#.#.",
+    "#.#.#.#.",
+    "#.#.#.#.",
+    "#.#.#.#.",
+    "#.#.#.#."
+  ],
+  lightDown: [
+    "#.......",
+    ".#......",
+    "..#.....",
+    "...#....",
+    "....#...",
+    ".....#..",
+    "......#.",
+    ".......#"
+  ],
+  darkDown: [
+    "#...#...",
+    ".#...#..",
+    "..#..#..",
+    "...#...#",
+    "#...#...",
+    ".#...#..",
+    "..#..#..",
+    "...#...#"
+  ],
+  lightUp: [
+    "#.......",
+    ".......#",
+    "......#.",
+    ".....#..",
+    "....#...",
+    "...#....",
+    "..#.....",
+    ".#......"
+  ],
+  darkUp: [
+    "#...#...",
+    "...#...#",
+    "..#..#..",
+    ".#...#..",
+    "#...#...",
+    "...#...#",
+    "..#..#..",
+    ".#...#.."
+  ],
+  lightGrid: [
+    "########",
+    "#...#...",
+    "#...#...",
+    "#...#...",
+    "########",
+    "#...#...",
+    "#...#...",
+    "#...#..."
+  ],
+  darkGrid: [
+    "########",
+    "#.#.#.#.",
+    "########",
+    "#.#.#.#.",
+    "########",
+    "#.#.#.#.",
+    "########",
+    "#.#.#.#."
+  ],
+  lightTrellis: [
+    "#.......",
+    ".#.....#",
+    "..#...#.",
+    "...#.#..",
+    "....#...",
+    "...#.#..",
+    "..#...#.",
+    ".#.....#"
+  ],
+  darkTrellis: [
+    "#...#...",
+    ".#.#.#.#",
+    "..#..#..",
+    ".#.#.#.#",
+    "#...#...",
+    ".#.#.#.#",
+    "..#..#..",
+    ".#.#.#.#"
+  ]
+};
+
+/** 取某 patternType 的 8×8 蒙版；未知/无图案返回 null */
+export function patternMask(pattern: string): readonly string[] | null {
+  if (Object.prototype.hasOwnProperty.call(PATTERN_MASKS, pattern)) return PATTERN_MASKS[pattern];
+  return null;
+}
+
+/** 把 8×8 蒙版绘制为 8px 平铺的 SVG data URI（'#' 处画前景色矩形，其余为背景色） */
+function patternTileUrl(fg: string, bg: string, rows: readonly string[]): string {
+  let rects = "";
+  for (let y = 0; y < rows.length; y++) {
+    const row = rows[y];
+    for (let x = 0; x < row.length; x++) {
+      if (row[x] === "#") rects += `<rect x="${x}" y="${y}" width="1" height="1" fill="${fg}"/>`;
+    }
+  }
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="8" height="8" shape-rendering="crispEdges"><rect width="8" height="8" fill="${bg}"/>${rects}</svg>`;
+  return `url("data:image/svg+xml,${encodeURIComponent(svg)}")`;
+}
+
+/** 把模型填充（纯色 / 渐变 / 图案）转换为 CSS background 值 */
+export function fillToCss(fill: string | SheetFill | undefined): string | undefined {
+  if (!fill) return undefined;
+  if (typeof fill === "string") return fill;
+  if (fill.kind === "solid") return fill.color;
+  if (fill.kind === "gradient") {
+    if (fill.stops.length === 0) return undefined;
+    const stops = [...fill.stops]
+      .sort((a, b) => a.pos - b.pos)
+      .map(s => `${s.color} ${Math.round(s.pos * 1000) / 10}%`)
+      .join(", ");
+    if (fill.gradientType === "path") return `radial-gradient(ellipse at center, ${stops})`;
+    // OOXML degree 0 表示从左到右；CSS 0deg 表示从下到上 → 加 90°
+    const cssAngle = (((fill.degree % 360) + 360 + 90) % 360);
+    return `linear-gradient(${cssAngle}deg, ${stops})`;
+  }
+  // 图案：按 8×8 蒙版平铺前景/背景（darkGray 已在蒙版中按 75% 前景表达，无需反转）
+  const fg = fill.fg ?? "#000000";
+  const bg = fill.bg ?? "#ffffff";
+  if (fill.pattern === "solid") return fg;
+  const mask = patternMask(fill.pattern);
+  if (!mask) return fg;
+  return `${bg} ${patternTileUrl(fg, bg, mask)} 0 0 / 8px 8px repeat`;
+}
+
+interface CellDecor {
+  cf?: CfResult;
+  comment?: SheetComment;
+  dv?: SheetDataValidation;
+}
+
+// Excel 错误检查「以文本形式存储的数字或日期」：文本型单元格内容可解析为数字/日期时，左上角显示绿色三角
+const TEXT_NUMBER_RE = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?%?$/;
+const TEXT_THOUSANDS_NUMBER_RE = /^[+-]?\d{1,3}(?:,\d{3})+(?:\.\d+)?%?$/;
+const TEXT_DATE_RE = /^(?:\d{4}[-/]\d{1,2}[-/]\d{1,2}|\d{4}年\d{1,2}月\d{1,2}日|\d{1,2}:\d{2}(?::\d{2})?)$/;
+
+function isTextStoredNumberOrDate(cell: SheetCell | undefined): boolean {
+  if (!cell || cell.type !== "s") return false;
+  const v = cell.v.trim();
+  if (v.length === 0 || v.length > 32) return false;
+  return TEXT_NUMBER_RE.test(v) || TEXT_THOUSANDS_NUMBER_RE.test(v) || TEXT_DATE_RE.test(v);
+}
+
+/** 条件格式图标集：按图元描述用 createElementNS 构造内联 14×14 SVG（不依赖字体近似符号与异步加载） */
+/** 条件格式图标集（iconset）图标：按 iconShapes(set, index, color) 用 createElementNS 构造内联 SVG 节点 */
+function createIconNode(icon: CfIcon): SVGSVGElement {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", `0 0 ${ICON_SVG_SIZE} ${ICON_SVG_SIZE}`);
+  svg.setAttribute("width", String(ICON_SVG_SIZE));
+  svg.setAttribute("height", String(ICON_SVG_SIZE));
+  svg.setAttribute("role", "img");
+  svg.setAttribute("aria-label", icon.glyph);
+  svg.setAttribute("data-icon-set", icon.set);
+  svg.setAttribute("data-icon-index", String(icon.index));
+  setStyles(svg, {
+    position: "relative",
+    zIndex: "1",
+    display: "inline-block",
+    verticalAlign: "middle",
+    flexShrink: "0",
+    marginRight: "3px"
+  });
+  for (const shape of iconShapes(icon.set, icon.index, icon.color)) {
+    const node = document.createElementNS(SVG_NS, shape.tag);
+    for (const key of Object.keys(shape.attrs)) {
+      const v = shape.attrs[key];
+      if (v === undefined || v === null) continue;
+      node.setAttribute(key, String(v));
+    }
+    svg.appendChild(node);
+  }
+  return svg;
+}
+
+function createCellNode(
+  cell: SheetCell | undefined,
+  style: SheetStyle | undefined,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  decor?: CellDecor,
+  borderOverride?: EffectiveBorders
+): HTMLDivElement {
+  const cf = decor?.cf;
+  const node = document.createElement("div");
+  const css: ElementStyleMap = {
+    position: "absolute",
+    left: `${x}px`,
+    top: `${y}px`,
+    width: `${w}px`,
+    height: `${h}px`,
+    boxSizing: "border-box",
+    display: "flex",
+    overflow: "hidden",
+    padding: "1px 3px",
+    borderRight: `1px solid ${GRID_LINE}`,
+    borderBottom: `1px solid ${GRID_LINE}`,
+    fontSize: `${DEFAULT_FONT_PX}px`,
+    lineHeight: "1.25",
+    color: "#1f2329",
+    background: "#ffffff",
+    alignItems: "center",
+    justifyContent: "flex-start",
+    whiteSpace: "nowrap"
+  };
+
+  let alignH: SheetStyle["alignH"] | undefined;
+  let alignV: SheetStyle["alignV"] | undefined;
+  let wrap = false;
+  let rotation = 0;
+
+  if (style) {
+    const bg = fillToCss(style.fill);
+    if (bg) css.background = bg;
+    if (style.font) {
+      const f = style.font;
+      if (f.name) css.fontFamily = cssFontFamily(f.name);
+      if (f.sizePt && f.sizePt > 0) css.fontSize = `${Math.round(f.sizePt * (4 / 3) * 100) / 100}px`;
+      if (f.bold) css.fontWeight = "700";
+      if (f.italic) css.fontStyle = "italic";
+      if (f.underline && f.strike) css.textDecoration = "underline line-through";
+      else if (f.underline) css.textDecoration = "underline";
+      else if (f.strike) css.textDecoration = "line-through";
+      if (f.color) css.color = f.color;
+    }
+    if (style.border) {
+      const b = style.border;
+      if (b.top) css.borderTop = borderSideCss(b.top);
+      if (b.right) css.borderRight = borderSideCss(b.right);
+      if (b.bottom) css.borderBottom = borderSideCss(b.bottom);
+      if (b.left) css.borderLeft = borderSideCss(b.left);
+    }
+    // Excel 约定：单元格应用填充（含白色）后不显示默认网格线
+    if (bg) {
+      if (!style.border?.right) css.borderRight = "none";
+      if (!style.border?.bottom) css.borderBottom = "none";
+    }
+    alignH = style.alignH;
+    alignV = style.alignV;
+    wrap = !!style.wrap;
+    if (style.indent) css.paddingLeft = `${CELL_PAD_X + style.indent * 9}px`;
+    if (style.rotation) rotation = style.rotation;
+  }
+
+  // 共享边框合并结果：null 清掉默认网格线，样式对象覆盖原有四边；无样式单元格也需处理（清掉让出的默认网格线）
+  if (borderOverride) {
+    if (borderOverride.top !== undefined) css.borderTop = borderOverride.top ? borderSideCss(borderOverride.top) : "none";
+    if (borderOverride.right !== undefined) css.borderRight = borderOverride.right ? borderSideCss(borderOverride.right) : "none";
+    if (borderOverride.bottom !== undefined) css.borderBottom = borderOverride.bottom ? borderSideCss(borderOverride.bottom) : "none";
+    if (borderOverride.left !== undefined) css.borderLeft = borderOverride.left ? borderSideCss(borderOverride.left) : "none";
+  }
+
+  // 条件格式（dxf / 色阶 / 数据条）覆盖
+  if (cf) {
+    if (cf.colorScale) css.background = cf.colorScale;
+    const d = cf.dxf;
+    if (d) {
+      if (d.fill) css.background = d.fill;
+      if (d.fontColor) css.color = d.fontColor;
+      if (d.bold) css.fontWeight = "700";
+      if (d.italic) css.fontStyle = "italic";
+      if (d.underline && d.strike) css.textDecoration = "underline line-through";
+      else if (d.underline && !css.textDecoration) css.textDecoration = "underline";
+      else if (d.strike && !css.textDecoration) css.textDecoration = "line-through";
+      if (d.border) {
+        if (d.border.top) css.borderTop = borderSideCss(d.border.top);
+        if (d.border.right) css.borderRight = borderSideCss(d.border.right);
+        if (d.border.bottom) css.borderBottom = borderSideCss(d.border.bottom);
+        if (d.border.left) css.borderLeft = borderSideCss(d.border.left);
+      }
+    }
+  }
+
+  // 未显式指定对齐时按 Excel 约定：数字右对齐，布尔/错误居中，文本左对齐
+  if (!alignH) {
+    if (cell && cell.type === "n") alignH = "right";
+    else if (cell && (cell.type === "b" || cell.type === "e")) alignH = "center";
+  }
+  css.justifyContent = alignH === "center" ? "center" : alignH === "right" ? "flex-end" : "flex-start";
+  css.textAlign = alignH === "center" ? "center" : alignH === "right" ? "right" : alignH === "justify" ? "justify" : "left";
+  css.alignItems = alignV === "top" ? "flex-start" : alignV === "bottom" ? "flex-end" : "center";
+  if (wrap) {
+    css.whiteSpace = "pre-wrap";
+    css.wordBreak = "break-word";
+    css.lineHeight = String(WRAP_LINE_HEIGHT);
+  }
+  if (rotation !== 0) {
+    // 旋转文本会溢出边界，必须裁剪
+    css.overflow = "hidden";
+  }
+  setStyles(node, css);
+
+  // 数据条（背景层）
+  if (cf?.dataBar) {
+    const bar = document.createElement("div");
+    setStyles(bar, {
+      position: "absolute",
+      left: "0px",
+      top: "1px",
+      bottom: "1px",
+      width: `${Math.round(cf.dataBar.ratio * 100)}%`,
+      background: cf.dataBar.color,
+      opacity: "0.55",
+      pointerEvents: "none"
+    });
+    node.appendChild(bar);
+  }
+
+  // 图标集（前缀矢量 SVG 图标；glyph 仅作 aria-label 无障碍文本）
+  if (cf?.icon) {
+    node.appendChild(createIconNode(cf.icon));
+  }
+
+  if (cell && cell.v !== "") {
+    const needWrap = rotation !== 0 || !!cf?.dataBar || !!cf?.icon;
+    const runs = cell.runs && cell.runs.length > 0 ? cell.runs : undefined;
+    if (!runs) {
+      if (!needWrap) {
+        node.textContent = cell.v;
+      } else {
+        const span = document.createElement("span");
+        span.textContent = cell.v;
+        const scss: ElementStyleMap = {
+          position: "relative",
+          zIndex: "1",
+          whiteSpace: wrap ? "pre-wrap" : "nowrap"
+        };
+        if (rotation !== 0) {
+          scss.display = "inline-block";
+          scss.transform = `rotate(${-rotation}deg)`;
+          scss.transformOrigin = "center center";
+          scss.whiteSpace = "nowrap";
+        }
+        setStyles(span, scss);
+        node.appendChild(span);
+      }
+    } else {
+      // 富文本：按 run 片段渲染局部样式；外层包一个 span 保持单一 flex 项与换行语义
+      const holder = document.createElement("span");
+      const hcss: ElementStyleMap = { whiteSpace: wrap ? "pre-wrap" : "nowrap" };
+      if (needWrap) {
+        hcss.position = "relative";
+        hcss.zIndex = "1";
+      }
+      if (rotation !== 0) {
+        hcss.display = "inline-block";
+        hcss.transform = `rotate(${-rotation}deg)`;
+        hcss.transformOrigin = "center center";
+        hcss.whiteSpace = "nowrap";
+      }
+      for (let i = 0; i < runs.length; i++) {
+        const run = runs[i];
+        if (!run.t) continue;
+        const rspan = document.createElement("span");
+        rspan.textContent = run.t;
+        const rcss: ElementStyleMap = {};
+        if (run.color) rcss.color = run.color;
+        if (run.bold) rcss.fontWeight = "700";
+        if (run.italic) rcss.fontStyle = "italic";
+        if (run.underline && run.strike) rcss.textDecoration = "underline line-through";
+        else if (run.underline) rcss.textDecoration = "underline";
+        else if (run.strike) rcss.textDecoration = "line-through";
+        if (run.font) rcss.fontFamily = cssFontFamily(run.font);
+        if (run.sizePt && run.sizePt > 0) rcss.fontSize = `${Math.round(run.sizePt * (4 / 3) * 100) / 100}px`;
+        if (Object.keys(rcss).length > 0) setStyles(rspan, rcss);
+        holder.appendChild(rspan);
+      }
+      setStyles(holder, hcss);
+      node.appendChild(holder);
+    }
+  }
+
+  // 批注角标 + 悬停提示
+  const comment = decor?.comment;
+  if (comment) {
+    const mark = document.createElement("div");
+    setStyles(mark, {
+      position: "absolute",
+      right: "0px",
+      top: "0px",
+      width: "0px",
+      height: "0px",
+      borderTop: "6px solid #e5484d",
+      borderLeft: "6px solid transparent",
+      pointerEvents: "none"
+    });
+    node.appendChild(mark);
+    node.title = comment.author ? `${comment.author}:\n${comment.text}` : comment.text;
+  }
+  // 数据验证提示（含列表型验证的可选值，listRef 区域引用经公式求值展开）；数据验证本身不显示三角标记
+  const dv = decor?.dv;
+  if (dv) {
+    const tipParts = [dv.promptTitle, dv.prompt].filter(Boolean) as string[];
+    if (dv.listItems && dv.listItems.length > 0) tipParts.push("可选值：" + dv.listItems.join("、"));
+    const tip = tipParts.join("\n");
+    if (tip && !node.title) node.title = tip;
+  }
+  // 错误检查标记：文本形式存储的数字/日期（Excel 默认在左上角显示绿色三角）
+  if (isTextStoredNumberOrDate(cell)) {
+    const errMark = document.createElement("div");
+    setStyles(errMark, {
+      position: "absolute",
+      left: "0px",
+      top: "0px",
+      width: "0px",
+      height: "0px",
+      borderTop: "5px solid #2f9e44",
+      borderRight: "5px solid transparent",
+      pointerEvents: "none"
+    });
+    node.appendChild(errMark);
+  }
+  return node;
+}
+
+export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Renderer {
+  let outer: HTMLDivElement | null = null;
+  let gridArea: HTMLDivElement | null = null;
+  let scrollEl: HTMLDivElement | null = null;
+  let contentEl: HTMLDivElement | null = null;
+  let cellsLayer: HTMLDivElement | null = null;
+  let overlayEl: HTMLDivElement | null = null;
+  let chartSheetEl: HTMLDivElement | null = null;
+  let colHeaderInner: HTMLDivElement | null = null;
+  let rowHeaderInner: HTMLDivElement | null = null;
+  let tabsEl: HTMLDivElement | null = null;
+  // 冻结窗格层
+  let frozenTopLayer: HTMLDivElement | null = null;
+  let frozenTopInner: HTMLDivElement | null = null;
+  let frozenLeftLayer: HTMLDivElement | null = null;
+  let frozenLeftInner: HTMLDivElement | null = null;
+  let frozenCornerLayer: HTMLDivElement | null = null;
+  let frozenCornerInner: HTMLDivElement | null = null;
+  let frozenColHeaderLayer: HTMLDivElement | null = null;
+  let frozenColHeaderInner: HTMLDivElement | null = null;
+  let frozenRowHeaderLayer: HTMLDivElement | null = null;
+  let frozenRowHeaderInner: HTMLDivElement | null = null;
+  const tabEls: HTMLDivElement[] = [];
+
+  let layout: SheetLayout | null = null;
+  let activeIdx = 0;
+  let destroyed = false;
+  let rafId = 0;
+  let truncatedWarned = false;
+  // 渲染阶段告警按 code 去重（如元文件降级提示 metafile.record）
+  const reportedRenderWarns = new Set<string>();
+  let resizeObserver: ResizeObserver | null = null;
+  let onScrollHandler: (() => void) | null = null;
+  let onTouchStartHandler: ((e: TouchEvent) => void) | null = null;
+  let onTouchMoveHandler: ((e: TouchEvent) => void) | null = null;
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let onResizeHandler: (() => void) | null = null;
+  let commentMap: Map<number, SheetComment> | null = null;
+
+  const raf = (cb: () => void): number => {
+    if (typeof requestAnimationFrame === "function") return requestAnimationFrame(cb);
+    return setTimeout(cb, 16) as unknown as number;
+  };
+  const cancelRaf = (id: number): void => {
+    if (typeof cancelAnimationFrame === "function") cancelAnimationFrame(id);
+    else clearTimeout(id);
+  };
+
+  /**
+   * 自动行高行（xlsx 未设 customHeight）按换行文本在当前渲染环境的实际折行数校正行高。
+   * 文件里的 ht 只是 Excel 字体度量下的缓存值，浏览器字体或列宽换算略有差异时可能不足，导致 overflow:hidden 裁字。
+   * 只增不减：显式行高（customHeight）与更大的缓存行高保持原样。
+   */
+  function fitAutoRowHeights(
+    sheet: SheetData,
+    colWidths: Float64Array,
+    rowHeights: Float64Array,
+    cols: number,
+    hiddenCols: Set<number> | null
+  ): void {
+    const autoRows = sheet.autoRows;
+    if (!autoRows || autoRows.length === 0) return;
+    const merges = sheet.merges;
+    for (let ai = 0; ai < autoRows.length; ai++) {
+      const r = autoRows[ai];
+      if (r < 0 || r >= rowHeights.length || rowHeights[r] <= 0) continue;
+      const row = sheet.rows[r];
+      if (!row) continue;
+      let need = 0;
+      for (const key in row) {
+        const c = Number(key);
+        if (c < 0 || c >= cols || hiddenCols?.has(c)) continue;
+        const cell = row[c];
+        if (!cell || !cell.v) continue;
+        const st = styleFor(cell);
+        if (!st || !st.wrap) continue;
+        // 合并区域内单元格不参与自动行高（与 Excel 一致）
+        if (merges && merges.length > 0 && merges.some(m => r >= m.r1 && r <= m.r2 && c >= m.c1 && c <= m.c2)) continue;
+        const f = st.font;
+        const sizePx = f?.sizePt && f.sizePt > 0 ? Math.round(f.sizePt * (4 / 3) * 100) / 100 : DEFAULT_FONT_PX;
+        const innerW = Math.max(1, colWidths[c] - CELL_PAD_X * 2 - 1);
+        const lines = wrapText(cell.v, innerW, {
+          fontFamily: cssFontFamily(f?.name),
+          fontSizePx: sizePx,
+          bold: !!f?.bold,
+          italic: !!f?.italic
+        }).length;
+        // 内容盒 = 行高 - 上下 padding - 底边框 1px；末尾 +1px 吸收子像素舍入
+        const h = Math.ceil(lines * sizePx * WRAP_LINE_HEIGHT) + CELL_PAD_Y * 2 + 1 + 1;
+        if (h > need) need = h;
+      }
+      if (need > rowHeights[r]) rowHeights[r] = need;
+    }
+  }
+
+  function buildLayout(sheet: SheetData): SheetLayout {
+    const cols = Math.min(MAX_COLS, Math.max(sheet.maxCol + 1, MIN_COLS));
+    const rows = Math.min(MAX_ROWS, Math.max(sheet.maxRow + 1, MIN_ROWS));
+    if (sheet.maxRow + 1 > MAX_ROWS && !truncatedWarned) {
+      truncatedWarned = true;
+      host.warn("sheet.truncated", `工作表行数超过预览上限（${MAX_ROWS} 行），超出部分不显示`);
+    }
+    const hiddenCols = sheet.hiddenCols ? new Set(sheet.hiddenCols) : null;
+    const hiddenRows = sheet.hiddenRows ? new Set(sheet.hiddenRows) : null;
+
+    const colWidths = new Float64Array(cols);
+    const colX = new Float64Array(cols + 1);
+    for (let c = 0; c < cols; c++) {
+      let w = sheet.colWidths ? sheet.colWidths[c] : undefined;
+      if (w === undefined || w <= 0) w = sheet.defaultColWidthPx || 64;
+      if (hiddenCols?.has(c)) w = 0;
+      colWidths[c] = w;
+      colX[c + 1] = colX[c] + w;
+    }
+    const rowHeights = new Float64Array(rows);
+    for (let r = 0; r < rows; r++) {
+      let h = sheet.rowHeights ? sheet.rowHeights[r] : undefined;
+      if (h === undefined || h <= 0) h = sheet.defaultRowHeightPx || 20;
+      if (hiddenRows?.has(r)) h = 0;
+      rowHeights[r] = h;
+    }
+    fitAutoRowHeights(sheet, colWidths, rowHeights, cols, hiddenCols);
+    const rowY = new Float64Array(rows + 1);
+    for (let r = 0; r < rows; r++) rowY[r + 1] = rowY[r] + rowHeights[r];
+    return {
+      sheet,
+      cols,
+      rows,
+      colWidths,
+      colX,
+      rowHeights,
+      rowY,
+      totalW: colX[cols],
+      totalH: rowY[rows]
+    };
+  }
+
+  function styleFor(cell: SheetCell | undefined | null): SheetStyle | undefined {
+    if (!cell) return undefined;
+    const idx = cell.s ?? 0;
+    return doc.styles[idx];
+  }
+
+  /** 指定坐标（合并区域内取主格）是否有可见填充：Excel 中有填充的单元格不显示默认网格线 */
+  function hasCellFill(L: SheetLayout, r: number, c: number): boolean {
+    const sheet = L.sheet;
+    if (r < 0 || c < 0 || r >= L.rows || c >= L.cols) return false;
+    if (L.rowHeights[r] <= 0 || L.colWidths[c] <= 0) return false;
+    let rr = r;
+    let cc = c;
+    const merges = sheet.merges;
+    if (merges && merges.length > 0) {
+      for (let i = 0; i < merges.length; i++) {
+        const m = merges[i];
+        if (r >= m.r1 && r <= m.r2 && c >= m.c1 && c <= m.c2) {
+          rr = m.r1;
+          cc = m.c1;
+          break;
+        }
+      }
+    }
+    const cell = sheet.rows[rr] ? sheet.rows[rr][cc] : undefined;
+    const st = styleFor(cell);
+    return !!st && fillToCss(st.fill) !== undefined;
+  }
+
+  function dvFor(r: number, c: number): SheetDataValidation | undefined {
+    const list = layout?.sheet.dataValidations;
+    if (!list || list.length === 0) return undefined;
+    for (const dv of list) {
+      for (const m of dv.ranges) {
+        if (r >= m.r1 && r <= m.r2 && c >= m.c1 && c <= m.c2) return dv;
+      }
+    }
+    return undefined;
+  }
+
+  /**
+   * 合并相邻单元格共享边框：同一条边界只绘制一次（取相邻两侧中更强的边框），
+   * 避免两格各画一条 1px 边框并排成 2px 粗线、以及区域外缘只有 1px 的粗细不均。
+   * 合并单元格由其主格的完整矩形自行绘制四边，相邻普通格让出对应边。
+   */
+  function computeEffectiveBorder(
+    L: SheetLayout,
+    r: number,
+    c: number,
+    cc1: number,
+    cc2: number,
+    rr1: number,
+    rr2: number,
+    layer: { r1: number; r2: number; c1: number; c2: number }
+  ): EffectiveBorders {
+    const sheet = L.sheet;
+    const merges = sheet.merges;
+    const selfCell = sheet.rows[r] ? sheet.rows[r][c] : undefined;
+    const selfBorder = styleFor(selfCell)?.border;
+    const colVisible = (col: number): boolean => col >= 0 && col < L.cols && L.colWidths[col] > 0;
+    const rowVisible = (row: number): boolean => row >= 0 && row < L.rows && L.rowHeights[row] > 0;
+    const sideAt = (row: number, col: number, side: "top" | "right" | "bottom" | "left"): SheetBorderSide | undefined => {
+      const cell = sheet.rows[row] ? sheet.rows[row][col] : undefined;
+      return styleFor(cell)?.border?.[side];
+    };
+    const mergeAt = (row: number, col: number): SheetMerge | undefined => {
+      if (!merges || merges.length === 0) return undefined;
+      for (let i = 0; i < merges.length; i++) {
+        const m = merges[i];
+        if (row >= m.r1 && row <= m.r2 && col >= m.c1 && col <= m.c2) return m;
+      }
+      return undefined;
+    };
+    const mergeSide = (m: SheetMerge, side: "top" | "right" | "bottom" | "left"): SheetBorderSide | undefined =>
+      sideAt(m.r1, m.c1, side);
+
+    const eb: EffectiveBorders = {};
+
+    // ---- 上边（与上邻的 bottom 共享） ----
+    {
+      const selfTop = selfBorder?.top;
+      const prevVisible = rowVisible(r - 1);
+      if (r === rr1 && r === layer.r1 && layer.r1 > 0) {
+        // 跨层拼接边：由冻结上层最下行的 bottom 负责
+        eb.top = null;
+      } else if (!prevVisible) {
+        eb.top = selfTop ?? null;
+      } else {
+        const m = mergeAt(r - 1, c);
+        if (m && m.r2 === r - 1) {
+          eb.top = mergeSide(m, "bottom") ? null : selfTop ?? null;
+        } else {
+          const w = pickBorderSide(sideAt(r - 1, c, "bottom"), selfTop);
+          if (w.side === undefined) eb.top = null;
+          else if (r === rr1) eb.top = w.side;
+          else eb.top = w.from === 1 ? w.side : null;
+        }
+      }
+    }
+
+    // ---- 下边（与下邻的 top 共享） ----
+    {
+      const selfBottom = selfBorder?.bottom;
+      const nextVisible = rowVisible(r + 1);
+      if (!nextVisible) {
+        eb.bottom = selfBottom; // undefined 时保持默认网格线
+      } else {
+        const m = mergeAt(r + 1, c);
+        if (m && m.r1 === r + 1) {
+          eb.bottom = mergeSide(m, "top") ? null : selfBottom;
+        } else {
+          const w = pickBorderSide(selfBottom, sideAt(r + 1, c, "top"));
+          if (w.side === undefined) eb.bottom = undefined;
+          else if (r === rr2 || r === layer.r2) eb.bottom = w.side;
+          else eb.bottom = w.from === 0 ? w.side : null;
+        }
+      }
+    }
+
+    // ---- 左边（与左邻的 right 共享，固定以左邻为优先方） ----
+    {
+      const selfLeft = selfBorder?.left;
+      const prevVisible = colVisible(c - 1);
+      if (c === cc1 && c === layer.c1 && layer.c1 > 0) {
+        // 跨层拼接边：由左侧层（冻结列 / 左上角）最右列的 right 负责
+        eb.left = null;
+      } else if (!prevVisible) {
+        eb.left = selfLeft ?? null;
+      } else {
+        const m = mergeAt(r, c - 1);
+        if (m && m.c2 === c - 1) {
+          eb.left = mergeSide(m, "right") ? null : selfLeft ?? null;
+        } else {
+          const w = pickBorderSide(sideAt(r, c - 1, "right"), selfLeft);
+          if (w.side === undefined) eb.left = null;
+          else if (w.from === 1) eb.left = w.side;
+          else if (c === cc1) eb.left = w.side;
+          else eb.left = null;
+        }
+      }
+    }
+
+    // ---- 右边（与右邻的 left 共享，固定以本格为优先方） ----
+    {
+      const selfRight = selfBorder?.right;
+      const nextVisible = colVisible(c + 1);
+      if (!nextVisible) {
+        eb.right = selfRight; // undefined 时保持默认网格线
+      } else {
+        const m = mergeAt(r, c + 1);
+        if (m && m.c1 === c + 1) {
+          eb.right = mergeSide(m, "left") ? null : selfRight;
+        } else {
+          const w = pickBorderSide(selfRight, sideAt(r, c + 1, "left"));
+          if (w.side === undefined) eb.right = undefined;
+          else if (c === cc2 || c === layer.c2) eb.right = w.side;
+          else eb.right = w.from === 0 ? w.side : null;
+        }
+      }
+    }
+
+    // ---- 默认网格线受填充影响：共享边任一侧有填充（含白色）时该网格线不显示 ----
+    if (eb.bottom === undefined && hasCellFill(L, r + 1, c)) eb.bottom = null;
+    if (eb.right === undefined && hasCellFill(L, r, c + 1)) eb.right = null;
+
+    return eb;
+  }
+
+  function cellNodeFor(
+    L: SheetLayout,
+    r: number,
+    c: number,
+    x: number,
+    y: number,
+    w: number,
+    h: number,
+    borderOverride?: EffectiveBorders
+  ): HTMLDivElement {
+    const sheet = L.sheet;
+    const cell = sheet.rows[r] ? sheet.rows[r][c] : undefined;
+    const decor: CellDecor = {};
+    if (sheet.conditionalFormats && sheet.conditionalFormats.length > 0) {
+      decor.cf = evaluateConditionalFormatting(sheet, sheet.conditionalFormats, doc.dxfs, r, c, cell, doc);
+    }
+    if (commentMap) {
+      const cm = commentMap.get(r * COL_KEY_STRIDE + c);
+      if (cm) decor.comment = cm;
+    }
+    if (sheet.dataValidations && sheet.dataValidations.length > 0) {
+      const dv = dvFor(r, c);
+      if (dv) {
+        const items = resolveDvList(doc, sheet, dv);
+        decor.dv = items && items.length > 0 ? { ...dv, listItems: items } : dv;
+      }
+    }
+    return createCellNode(cell, styleFor(cell), x, y, w, h, decor, borderOverride);
+  }
+
+  function syncHeaders(): void {
+    if (!scrollEl || !colHeaderInner || !rowHeaderInner) return;
+    colHeaderInner.style.transform = `translateX(${-scrollEl.scrollLeft}px)`;
+    rowHeaderInner.style.transform = `translateY(${-scrollEl.scrollTop}px)`;
+  }
+
+  /**
+   * 把 [r1,r2]×[c1,c2] 视口范围内的单元格与合并区域渲染入文档片段。
+   * layer 为该层负责的行列边界（主区 / 冻结行 / 冻结列 / 左上角），普通单元格只画落在层内的部分；
+   * 合并单元格跨冻结边界时在每一相交层按完整合并矩形绘制，由层自身裁剪，从而首屏拼接完整、滚动时按层固定或滚动。
+   */
+  function renderRegion(
+    frag: DocumentFragment,
+    L: SheetLayout,
+    r1: number,
+    r2: number,
+    c1: number,
+    c2: number,
+    dx: number,
+    dy: number,
+    layer: { r1: number; r2: number; c1: number; c2: number }
+  ): void {
+    const sheet = L.sheet;
+    const rr1 = Math.max(0, r1, layer.r1);
+    const rr2 = Math.min(L.rows - 1, r2, layer.r2);
+    const cc1 = Math.max(0, c1, layer.c1);
+    const cc2 = Math.min(L.cols - 1, c2, layer.c2);
+    if (rr1 > rr2 || cc1 > cc2) return;
+
+    // 合并区域：与本层边界相交且与视口相交的合并，在其相交层按完整矩形绘制
+    const visibleMerges: SheetMerge[] = [];
+    let mergedKeys: Set<number> | null = null;
+    if (sheet.merges && sheet.merges.length > 0) {
+      mergedKeys = new Set<number>();
+      for (const m of sheet.merges) {
+        const ir1 = Math.max(m.r1, layer.r1);
+        const ir2 = Math.min(m.r2, layer.r2);
+        const ic1 = Math.max(m.c1, layer.c1);
+        const ic2 = Math.min(m.c2, layer.c2);
+        if (ir1 > ir2 || ic1 > ic2) continue;
+        if (m.r2 < rr1 || m.r1 > rr2 || m.c2 < cc1 || m.c1 > cc2) continue;
+        visibleMerges.push(m);
+        const mr1 = Math.max(ir1, rr1);
+        const mr2 = Math.min(ir2, rr2);
+        const mc1 = Math.max(ic1, cc1);
+        const mc2 = Math.min(ic2, cc2);
+        for (let r = mr1; r <= mr2; r++) {
+          const base = r * COL_KEY_STRIDE;
+          for (let c = mc1; c <= mc2; c++) mergedKeys.add(base + c);
+        }
+      }
+    }
+
+    for (let r = rr1; r <= rr2; r++) {
+      const rh = L.rowHeights[r];
+      if (rh <= 0) continue;
+      const y = L.rowY[r] + dy;
+      const rowKey = r * COL_KEY_STRIDE;
+      for (let c = cc1; c <= cc2; c++) {
+        const cw = L.colWidths[c];
+        if (cw <= 0) continue;
+        if (mergedKeys && mergedKeys.has(rowKey + c)) continue;
+        const eb = computeEffectiveBorder(L, r, c, cc1, cc2, rr1, rr2, layer);
+        frag.appendChild(cellNodeFor(L, r, c, L.colX[c] + dx, y, cw, rh, eb));
+      }
+    }
+    for (const m of visibleMerges) {
+      const x = L.colX[m.c1] + dx;
+      const y = L.rowY[m.r1] + dy;
+      const w = L.colX[m.c2 + 1] - L.colX[m.c1];
+      const h = L.rowY[m.r2 + 1] - L.rowY[m.r1];
+      if (w <= 0 || h <= 0) continue;
+      // 合并外缘的默认网格线：邻接单元格有填充时同样隐藏（自身填充在 createCellNode 中处理）
+      const eb: EffectiveBorders = {};
+      if (hasCellFill(L, m.r1, m.c2 + 1)) eb.right = null;
+      if (hasCellFill(L, m.r2 + 1, m.c1)) eb.bottom = null;
+      frag.appendChild(cellNodeFor(L, m.r1, m.c1, x, y, w, h, eb.right === null || eb.bottom === null ? eb : undefined));
+    }
+  }
+
+  function renderImages(L: SheetLayout): void {
+    if (!overlayEl) return;
+    const images = L.sheet.images;
+    const charts = L.sheet.charts;
+    const hasImages = !!images && images.length > 0;
+    const hasCharts = !!charts && charts.length > 0;
+    if (!hasImages && !hasCharts) {
+      if (overlayEl.childElementCount > 0) clearChildren(overlayEl);
+      return;
+    }
+    const frag = document.createDocumentFragment();
+    if (images) for (const img of images) frag.appendChild(createImageNode(img));
+    if (charts) for (const chart of charts) frag.appendChild(createChartNode(chart));
+    replaceChildrenWith(overlayEl, frag);
+  }
+
+  /** 浮动图表：按锚点尺寸创建 canvas 并用 core 的 paintChart 绘制 */
+  function createChartNode(chart: SheetChart): HTMLElement {
+    const wrapper = document.createElement("div");
+    wrapper.setAttribute("data-openloom-fileviewer-chart", chart.spec.kind);
+    setStyles(wrapper, {
+      position: "absolute",
+      left: `${chart.x}px`,
+      top: `${chart.y}px`,
+      width: `${Math.max(1, chart.w)}px`,
+      height: `${Math.max(1, chart.h)}px`,
+      overflow: "hidden",
+      pointerEvents: "none",
+      background: "#ffffff"
+    });
+    const cw = Math.max(1, chart.w);
+    const ch = Math.max(1, chart.h);
+    const dpr = typeof window !== "undefined" ? Math.max(1, Math.min(2, window.devicePixelRatio || 1)) : 1;
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(cw * dpr));
+    canvas.height = Math.max(1, Math.round(ch * dpr));
+    setStyles(canvas, { display: "block", width: "100%", height: "100%" });
+    let ctx: CanvasRenderingContext2D | null = null;
+    try {
+      ctx = canvas.getContext("2d");
+    } catch {
+      ctx = null;
+    }
+    if (ctx) {
+      ctx.scale(dpr, dpr);
+      paintChart(ctx, chart.spec, cw, ch);
+      wrapper.appendChild(canvas);
+    } else {
+      const fallback = document.createElement("div");
+      fallback.textContent = chart.spec.title ? `[图表] ${chart.spec.title}` : "[图表]";
+      setStyles(fallback, {
+        display: "flex",
+        alignItems: "center",
+        justifyContent: "center",
+        width: "100%",
+        height: "100%",
+        boxSizing: "border-box",
+        border: "1px dashed #98a2b3",
+        background: "#f2f4f7",
+        color: "#667085",
+        fontSize: "11px",
+        overflow: "hidden"
+      });
+      wrapper.appendChild(fallback);
+    }
+    return wrapper;
+  }
+
+  /** 图片/预览占位（元文件或位图无法绘制时的优雅降级，不新增告警码） */
+  function createImagePlaceholder(): HTMLDivElement {
+    const fallback = document.createElement("div");
+    fallback.textContent = "[图片无法预览]";
+    setStyles(fallback, {
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      width: "100%",
+      height: "100%",
+      boxSizing: "border-box",
+      border: "1px dashed #98a2b3",
+      background: "#f2f4f7",
+      color: "#667085",
+      fontSize: "11px",
+      overflow: "hidden"
+    });
+    return fallback;
+  }
+
+  /** 按源裁剪比例对内容层（img / canvas）做负偏移与百分比放大（与既有 <img> 裁剪样式一致） */
+  function applyImageCrop(el: HTMLElement, crop: SheetImage["crop"]): void {
+    const l = crop?.left ?? 0;
+    const tp = crop?.top ?? 0;
+    const r = crop?.right ?? 0;
+    const b = crop?.bottom ?? 0;
+    const vw = Math.max(0.01, 1 - l - r);
+    const vh = Math.max(0.01, 1 - tp - b);
+    setStyles(el, {
+      position: "absolute",
+      left: `${(-l / vw) * 100}%`,
+      top: `${(-tp / vh) * 100}%`,
+      width: `${100 / vw}%`,
+      height: `${100 / vh}%`,
+      maxWidth: "none",
+      display: "block"
+    });
+  }
+
+  /** 元文件/光栅重绘的画布逻辑尺寸：按锚点像素尺寸夹在 1..2048，缺失时退回 256 */
+  function imageCanvasSize(v: number, fallback = 256): number {
+    if (!Number.isFinite(v) || v <= 0) return fallback;
+    return Math.max(1, Math.min(2048, Math.round(v)));
+  }
+
+  /** 把重绘得到的 canvas 放入图片 wrapper（保留裁剪与旋转/翻转） */
+  function appendImageCanvas(wrapper: HTMLDivElement, canvas: HTMLCanvasElement, img: SheetImage): void {
+    canvas.setAttribute("role", "img");
+    if (img.alt) canvas.setAttribute("aria-label", img.alt);
+    applyImageCrop(canvas, img.crop);
+    wrapper.appendChild(canvas);
+  }
+
+  function createImageNode(img: SheetImage): HTMLElement {
+    const wrapper = document.createElement("div");
+    setStyles(wrapper, {
+      position: "absolute",
+      left: `${img.x}px`,
+      top: `${img.y}px`,
+      width: `${img.w}px`,
+      height: `${img.h}px`,
+      overflow: "hidden",
+      pointerEvents: "none"
+    });
+    const transforms: string[] = [];
+    if (img.rotation) transforms.push(`rotate(${img.rotation}deg)`);
+    if (img.flipH) transforms.push("scaleX(-1)");
+    if (img.flipV) transforms.push("scaleY(-1)");
+    if (transforms.length > 0) {
+      wrapper.style.transform = transforms.join(" ");
+      wrapper.style.transformOrigin = "center center";
+    }
+    // 旧数据可能缺 mime：按魔数兜底嗅探；仍未知时保留原 image/png 行为
+    const mime = img.mime ?? detectImageMime(img.data) ?? "image/png";
+
+    // EMF / WMF 矢量元文件与 PICT 矢量图：core 重绘到 canvas，失败（解析失败或环境无 canvas）时显示占位
+    if (mime === "image/x-emf" || mime === "image/x-wmf" || mime === "image/x-pict") {
+      const painter = mime === "image/x-pict" ? renderPictToCanvas : renderMetafileToCanvas;
+      let canvas: HTMLCanvasElement | null = null;
+      if (typeof painter === "function") {
+        try {
+          const dpr = typeof window !== "undefined" ? Math.max(1, Math.min(2, window.devicePixelRatio || 1)) : 1;
+          canvas = painter(img.data, imageCanvasSize(img.w), imageCanvasSize(img.h), {
+            scale: dpr,
+            onWarn: (code, message) => {
+              if (reportedRenderWarns.has(code)) return;
+              reportedRenderWarns.add(code);
+              host.warn(code, message);
+            }
+          });
+        } catch {
+          canvas = null;
+        }
+      }
+      if (canvas) {
+        appendImageCanvas(wrapper, canvas, img);
+        return wrapper;
+      }
+      wrapper.appendChild(createImagePlaceholder());
+      return wrapper;
+    }
+
+    // TIFF / 裸 DIB：解码为光栅再画到 canvas；失败时显示占位
+    if (mime === "image/tiff" || mime === "image/x-dib") {
+      let canvas: HTMLCanvasElement | null = null;
+      if (typeof decodeTiff === "function" && typeof decodeBmp === "function" && typeof rasterToCanvas === "function") {
+        try {
+          const raster = mime === "image/tiff" ? decodeTiff(img.data) : decodeBmp(img.data);
+          if (raster) {
+            const w = imageCanvasSize(img.w > 0 ? img.w : raster.width, imageCanvasSize(raster.width));
+            const h = imageCanvasSize(img.h > 0 ? img.h : raster.height, imageCanvasSize(raster.height));
+            canvas = rasterToCanvas(raster, w, h);
+          }
+        } catch {
+          canvas = null;
+        }
+      }
+      if (canvas) {
+        appendImageCanvas(wrapper, canvas, img);
+        return wrapper;
+      }
+      wrapper.appendChild(createImagePlaceholder());
+      return wrapper;
+    }
+
+    // SVG 与常见位图：沿用 <img> + blob URL
+    const url = host.assets.resolve(img.data, mime);
+    if (!url) return wrapper;
+    const im = document.createElement("img");
+    applyImageCrop(im, img.crop);
+    setStyles(im, { border: "0px" });
+    im.src = url;
+    im.alt = img.alt ?? "";
+    wrapper.appendChild(im);
+    return wrapper;
+  }
+
+  function buildHeaderNode(text: string, left: number, top: number, w: number, h: number): HTMLDivElement {
+    const node = document.createElement("div");
+    setStyles(node, {
+      position: "absolute",
+      left: `${left}px`,
+      top: `${top}px`,
+      width: `${w}px`,
+      height: `${h}px`,
+      boxSizing: "border-box",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center",
+      fontSize: "11px",
+      color: HEADER_TEXT,
+      borderRight: `1px solid ${HEADER_BORDER}`,
+      borderBottom: `1px solid ${HEADER_BORDER}`,
+      overflow: "hidden",
+      whiteSpace: "nowrap"
+    });
+    node.textContent = text;
+    return node;
+  }
+
+  /** 图表工作表：整页绘制单个图表，覆盖网格区域（标签栏仍在外层） */
+  function renderChartSheet(spec: ChartSpec): void {
+    if (!chartSheetEl || !gridArea) return;
+    const W = Math.max(200, gridArea.clientWidth || 800);
+    const H = Math.max(160, gridArea.clientHeight || 480);
+    chartSheetEl.style.display = "block";
+    const node = createChartNode({ x: 0, y: 0, w: W, h: H, spec });
+    replaceChildrenWith(chartSheetEl, node);
+  }
+
+  function renderVisible(): void {
+    if (destroyed || !layout || !scrollEl || !cellsLayer || !colHeaderInner || !rowHeaderInner) return;
+    const L = layout;
+    const sheet = L.sheet;
+    if (sheet.chartSheet) {
+      renderChartSheet(sheet.chartSheet);
+      return;
+    }
+    if (chartSheetEl && chartSheetEl.style.display !== "none") {
+      chartSheetEl.style.display = "none";
+      clearChildren(chartSheetEl);
+    }
+    const viewW = scrollEl.clientWidth || 800;
+    const viewH = scrollEl.clientHeight || 400;
+    const sl = scrollEl.scrollLeft;
+    const st = scrollEl.scrollTop;
+
+    const cStart = Math.min(L.cols - 1, findFirstIndex(L.colX, Math.max(0, sl - SLACK_PX), L.cols));
+    const rStart = Math.min(L.rows - 1, findFirstIndex(L.rowY, Math.max(0, st - SLACK_PX), L.rows));
+    const cEnd = Math.min(L.cols - 1, findFirstIndex(L.colX, sl + viewW + SLACK_PX, L.cols));
+    const rEnd = Math.min(L.rows - 1, findFirstIndex(L.rowY, st + viewH + SLACK_PX, L.rows));
+
+    const fr = Math.max(0, Math.min(sheet.freeze?.rows ?? 0, L.rows));
+    const fc = Math.max(0, Math.min(sheet.freeze?.cols ?? 0, L.cols));
+    const frozenH = fr > 0 ? L.rowY[fr] : 0;
+    const frozenW = fc > 0 ? L.colX[fc] : 0;
+
+    // 1) 主区（非冻结区）
+    const frag = document.createDocumentFragment();
+    renderRegion(frag, L, rStart, rEnd, cStart, cEnd, 0, 0, {
+      r1: fr,
+      r2: L.rows - 1,
+      c1: fc,
+      c2: L.cols - 1
+    });
+    replaceChildrenWith(cellsLayer, frag);
+
+    // 2) 冻结层（层内坐标 = 完整表坐标 - 滚动量，由层 overflow 裁剪）
+    // 冻结行层自表头右侧起覆盖整行宽度：非冻结列随横向滚动左移，冻结列位置由左上角层（zIndex 更高）覆盖
+    if (frozenTopLayer && frozenTopInner) {
+      if (fr > 0) {
+        frozenTopLayer.style.display = "";
+        frozenTopLayer.style.height = `${frozenH}px`;
+        const tf = document.createDocumentFragment();
+        renderRegion(tf, L, 0, fr - 1, cStart, cEnd, -sl, 0, {
+          r1: 0,
+          r2: fr - 1,
+          c1: fc,
+          c2: L.cols - 1
+        });
+        replaceChildrenWith(frozenTopInner, tf);
+      } else {
+        frozenTopLayer.style.display = "none";
+        clearChildren(frozenTopInner);
+      }
+    }
+    if (frozenLeftLayer && frozenLeftInner) {
+      if (fc > 0) {
+        frozenLeftLayer.style.display = "";
+        frozenLeftLayer.style.width = `${frozenW}px`;
+        frozenLeftLayer.style.top = `${HEADER_H + frozenH}px`;
+        frozenLeftLayer.style.height = `calc(100% - ${HEADER_H + frozenH}px)`;
+        const lf = document.createDocumentFragment();
+        renderRegion(lf, L, rStart, rEnd, 0, fc - 1, 0, -frozenH - st, {
+          r1: fr,
+          r2: L.rows - 1,
+          c1: 0,
+          c2: fc - 1
+        });
+        replaceChildrenWith(frozenLeftInner, lf);
+      } else {
+        frozenLeftLayer.style.display = "none";
+        clearChildren(frozenLeftInner);
+      }
+    }
+    if (frozenCornerLayer && frozenCornerInner) {
+      if (fr > 0 && fc > 0) {
+        frozenCornerLayer.style.display = "";
+        frozenCornerLayer.style.width = `${frozenW}px`;
+        frozenCornerLayer.style.height = `${frozenH}px`;
+        const cf = document.createDocumentFragment();
+        renderRegion(cf, L, 0, fr - 1, 0, fc - 1, 0, 0, {
+          r1: 0,
+          r2: fr - 1,
+          c1: 0,
+          c2: fc - 1
+        });
+        replaceChildrenWith(frozenCornerInner, cf);
+      } else {
+        frozenCornerLayer.style.display = "none";
+        clearChildren(frozenCornerInner);
+      }
+    }
+    // 冻结表头
+    if (frozenColHeaderLayer && frozenColHeaderInner) {
+      if (fc > 0) {
+        frozenColHeaderLayer.style.display = "";
+        frozenColHeaderLayer.style.width = `${frozenW}px`;
+        const hf = document.createDocumentFragment();
+        for (let c = 0; c < fc; c++) {
+          const cw = L.colWidths[c];
+          if (cw <= 0) continue;
+          hf.appendChild(buildHeaderNode(colName(c), L.colX[c], 0, cw, HEADER_H));
+        }
+        replaceChildrenWith(frozenColHeaderInner, hf);
+      } else {
+        frozenColHeaderLayer.style.display = "none";
+        clearChildren(frozenColHeaderInner);
+      }
+    }
+    if (frozenRowHeaderLayer && frozenRowHeaderInner) {
+      if (fr > 0) {
+        frozenRowHeaderLayer.style.display = "";
+        frozenRowHeaderLayer.style.height = `${frozenH}px`;
+        const hf = document.createDocumentFragment();
+        for (let r = 0; r < fr; r++) {
+          const rh = L.rowHeights[r];
+          if (rh <= 0) continue;
+          const node = buildHeaderNode(String(r + 1), 0, L.rowY[r], HEADER_W, rh);
+          node.style.borderRight = "none";
+          hf.appendChild(node);
+        }
+        replaceChildrenWith(frozenRowHeaderInner, hf);
+      } else {
+        frozenRowHeaderLayer.style.display = "none";
+        clearChildren(frozenRowHeaderInner);
+      }
+    }
+
+    // 3) 列标与行号（主层）
+    const colFrag = document.createDocumentFragment();
+    for (let c = cStart; c <= cEnd; c++) {
+      const cw = L.colWidths[c];
+      if (cw <= 0) continue;
+      const node = buildHeaderNode(colName(c), L.colX[c], 0, cw, HEADER_H);
+      node.style.borderBottom = "none";
+      colFrag.appendChild(node);
+    }
+    replaceChildrenWith(colHeaderInner, colFrag);
+
+    const rowFrag = document.createDocumentFragment();
+    for (let r = rStart; r <= rEnd; r++) {
+      const rh = L.rowHeights[r];
+      if (rh <= 0) continue;
+      const node = buildHeaderNode(String(r + 1), 0, L.rowY[r], HEADER_W, rh);
+      node.style.borderRight = "none";
+      rowFrag.appendChild(node);
+    }
+    replaceChildrenWith(rowHeaderInner, rowFrag);
+
+    // 4) 浮动图片
+    renderImages(L);
+
+    syncHeaders();
+  }
+
+  function scheduleRender(): void {
+    if (rafId || destroyed) return;
+    rafId = raf(() => {
+      rafId = 0;
+      renderVisible();
+    });
+  }
+
+  function applyTabStyle(tab: HTMLDivElement, active: boolean): void {
+    setStyles(tab, {
+      padding: "0 16px",
+      display: "flex",
+      alignItems: "center",
+      fontSize: "12px",
+      color: active ? "#1a6dff" : "#3c4450",
+      background: active ? "#ffffff" : "transparent",
+      boxShadow: active ? "inset 0 -2px 0 #1a6dff" : undefined,
+      cursor: "pointer",
+      borderRight: `1px solid ${HEADER_BORDER}`,
+      whiteSpace: "nowrap",
+      userSelect: "none",
+      fontWeight: active ? "600" : "400"
+    });
+  }
+
+  function selectSheet(idx: number): void {
+    if (doc.sheets.length === 0) return;
+    activeIdx = Math.max(0, Math.min(doc.sheets.length - 1, idx));
+    const sheet = doc.sheets[activeIdx];
+    layout = buildLayout(sheet);
+    commentMap = null;
+    if (sheet.comments && sheet.comments.length > 0) {
+      commentMap = new Map<number, SheetComment>();
+      for (const cm of sheet.comments) commentMap.set(cm.r * COL_KEY_STRIDE + cm.c, cm);
+    }
+    for (let i = 0; i < tabEls.length; i++) applyTabStyle(tabEls[i], i === activeIdx);
+    if (!scrollEl || !contentEl || !colHeaderInner || !rowHeaderInner || !layout) return;
+    scrollEl.scrollLeft = 0;
+    scrollEl.scrollTop = 0;
+    contentEl.style.width = `${HEADER_W + layout.totalW}px`;
+    contentEl.style.height = `${HEADER_H + layout.totalH}px`;
+    colHeaderInner.style.transform = "translateX(0px)";
+    rowHeaderInner.style.transform = "translateY(0px)";
+    renderVisible();
+  }
+
+  function destroy(): void {
+    if (destroyed) return;
+    destroyed = true;
+    if (rafId) {
+      cancelRaf(rafId);
+      rafId = 0;
+    }
+    if (resizeObserver) {
+      try {
+        resizeObserver.disconnect();
+      } catch {
+        /* ignore */
+      }
+      resizeObserver = null;
+    }
+    if (scrollEl && onScrollHandler) scrollEl.removeEventListener("scroll", onScrollHandler);
+    if (scrollEl && onTouchStartHandler) scrollEl.removeEventListener("touchstart", onTouchStartHandler);
+    if (scrollEl && onTouchMoveHandler) scrollEl.removeEventListener("touchmove", onTouchMoveHandler);
+    if (typeof window !== "undefined" && onResizeHandler) window.removeEventListener("resize", onResizeHandler);
+    if (outer) {
+      outer.remove();
+      outer = null;
+    }
+    gridArea = null;
+    scrollEl = null;
+    contentEl = null;
+    cellsLayer = null;
+    overlayEl = null;
+    chartSheetEl = null;
+    colHeaderInner = null;
+    rowHeaderInner = null;
+    tabsEl = null;
+    tabEls.length = 0;
+    frozenTopLayer = frozenTopInner = null;
+    frozenLeftLayer = frozenLeftInner = null;
+    frozenCornerLayer = frozenCornerInner = null;
+    frozenColHeaderLayer = frozenColHeaderInner = null;
+    frozenRowHeaderLayer = frozenRowHeaderInner = null;
+    layout = null;
+    commentMap = null;
+  }
+
+  return {
+    render(): void {
+      if (destroyed) return;
+      const root = host.container;
+      if (doc.sheets.length === 0) {
+        const empty = document.createElement("div");
+        empty.textContent = "工作簿中没有可显示的工作表";
+        setStyles(empty, { padding: "16px", color: "#5b6470", fontSize: "13px" });
+        root.appendChild(empty);
+        outer = empty as unknown as HTMLDivElement;
+        return;
+      }
+
+      const availH = root.clientHeight;
+      const height = availH >= 160 ? availH : 520;
+      outer = document.createElement("div");
+      setStyles(outer, {
+        position: "relative",
+        width: "100%",
+        height: `${height}px`,
+        display: "flex",
+        flexDirection: "column",
+        border: `1px solid ${HEADER_BORDER}`,
+        borderRadius: "4px",
+        overflow: "hidden",
+        background: "#ffffff",
+        boxSizing: "border-box",
+        fontFamily: cssFontFamily("Calibri"),
+        fontSize: "13px",
+        color: "#1f2329"
+      });
+
+      gridArea = document.createElement("div");
+      setStyles(gridArea, { position: "relative", flex: "1 1 auto", minHeight: "0px", overflow: "hidden", background: "#ffffff" });
+      outer.appendChild(gridArea);
+
+      scrollEl = document.createElement("div");
+      setStyles(scrollEl, {
+        position: "absolute",
+        left: "0px",
+        top: "0px",
+        right: "0px",
+        bottom: "0px",
+        overflow: "auto",
+        boxSizing: "border-box",
+        "-webkit-overflow-scrolling": "touch",
+        "overscroll-behavior-x": "none"
+      });
+      gridArea.appendChild(scrollEl);
+
+      contentEl = document.createElement("div");
+      setStyles(contentEl, { position: "relative", width: "0px", height: "0px" });
+      scrollEl.appendChild(contentEl);
+
+      cellsLayer = document.createElement("div");
+      setStyles(cellsLayer, { position: "absolute", left: `${HEADER_W}px`, top: `${HEADER_H}px` });
+      contentEl.appendChild(cellsLayer);
+
+      overlayEl = document.createElement("div");
+      setStyles(overlayEl, {
+        position: "absolute",
+        left: `${HEADER_W}px`,
+        top: `${HEADER_H}px`,
+        pointerEvents: "none",
+        zIndex: "2"
+      });
+      contentEl.appendChild(overlayEl);
+
+      // 冻结层（默认隐藏，按工作表的 freeze 打开）
+      const makeFrozenLayer = (
+        layerStyle: ElementStyleMap
+      ): { layer: HTMLDivElement; inner: HTMLDivElement } => {
+        const layer = document.createElement("div");
+        setStyles(layer, { position: "absolute", overflow: "hidden", pointerEvents: "none", display: "none", ...layerStyle });
+        layer.setAttribute("data-openloom-fileviewer-freeze", "1");
+        const inner = document.createElement("div");
+        setStyles(inner, { position: "relative", width: "100%", height: "100%" });
+        layer.appendChild(inner);
+        gridArea!.appendChild(layer);
+        return { layer, inner };
+      };
+      {
+        const t = makeFrozenLayer({
+          left: `${HEADER_W}px`,
+          top: `${HEADER_H}px`,
+          right: "0px",
+          height: "0px",
+          zIndex: "2",
+          background: "#ffffff"
+        });
+        frozenTopLayer = t.layer;
+        frozenTopInner = t.inner;
+      }
+      {
+        const l = makeFrozenLayer({
+          left: `${HEADER_W}px`,
+          top: `${HEADER_H}px`,
+          bottom: "0px",
+          width: "0px",
+          zIndex: "2",
+          background: "#ffffff"
+        });
+        frozenLeftLayer = l.layer;
+        frozenLeftInner = l.inner;
+      }
+      {
+        const c = makeFrozenLayer({
+          left: `${HEADER_W}px`,
+          top: `${HEADER_H}px`,
+          width: "0px",
+          height: "0px",
+          zIndex: "3",
+          background: "#ffffff",
+          borderRight: `1px solid ${HEADER_BORDER}`,
+          borderBottom: `1px solid ${HEADER_BORDER}`,
+          boxSizing: "border-box"
+        });
+        frozenCornerLayer = c.layer;
+        frozenCornerInner = c.inner;
+      }
+
+      colHeaderInner = document.createElement("div");
+      setStyles(colHeaderInner, { position: "relative", height: "100%", willChange: "transform" });
+      const colHeaderLayer = document.createElement("div");
+      setStyles(colHeaderLayer, {
+        position: "absolute",
+        left: `${HEADER_W}px`,
+        top: "0px",
+        right: "0px",
+        height: `${HEADER_H}px`,
+        overflow: "hidden",
+        background: HEADER_BG,
+        borderBottom: `1px solid ${HEADER_BORDER}`,
+        zIndex: "4",
+        pointerEvents: "none"
+      });
+      colHeaderLayer.appendChild(colHeaderInner);
+      gridArea.appendChild(colHeaderLayer);
+
+      rowHeaderInner = document.createElement("div");
+      setStyles(rowHeaderInner, { position: "relative", width: "100%", height: "100%", willChange: "transform" });
+      const rowHeaderLayer = document.createElement("div");
+      setStyles(rowHeaderLayer, {
+        position: "absolute",
+        left: "0px",
+        top: `${HEADER_H}px`,
+        bottom: "0px",
+        width: `${HEADER_W}px`,
+        overflow: "hidden",
+        background: HEADER_BG,
+        borderRight: `1px solid ${HEADER_BORDER}`,
+        zIndex: "4",
+        pointerEvents: "none"
+      });
+      rowHeaderLayer.appendChild(rowHeaderInner);
+      gridArea.appendChild(rowHeaderLayer);
+
+      // 冻结表头（覆盖主表头对应部分）
+      {
+        const l = document.createElement("div");
+        setStyles(l, {
+          position: "absolute",
+          left: `${HEADER_W}px`,
+          top: "0px",
+          width: "0px",
+          height: `${HEADER_H}px`,
+          overflow: "hidden",
+          background: HEADER_BG,
+          borderBottom: `1px solid ${HEADER_BORDER}`,
+          zIndex: "5",
+          pointerEvents: "none",
+          display: "none"
+        });
+        const inner = document.createElement("div");
+        setStyles(inner, { position: "relative", width: "100%", height: "100%" });
+        l.appendChild(inner);
+        gridArea.appendChild(l);
+        frozenColHeaderLayer = l;
+        frozenColHeaderInner = inner;
+      }
+      {
+        const l = document.createElement("div");
+        setStyles(l, {
+          position: "absolute",
+          left: "0px",
+          top: `${HEADER_H}px`,
+          width: `${HEADER_W}px`,
+          height: "0px",
+          overflow: "hidden",
+          background: HEADER_BG,
+          borderRight: `1px solid ${HEADER_BORDER}`,
+          zIndex: "5",
+          pointerEvents: "none",
+          display: "none"
+        });
+        const inner = document.createElement("div");
+        setStyles(inner, { position: "relative", width: "100%", height: "100%" });
+        l.appendChild(inner);
+        gridArea.appendChild(l);
+        frozenRowHeaderLayer = l;
+        frozenRowHeaderInner = inner;
+      }
+
+      const corner = document.createElement("div");
+      setStyles(corner, {
+        position: "absolute",
+        left: "0px",
+        top: "0px",
+        width: `${HEADER_W}px`,
+        height: `${HEADER_H}px`,
+        background: "#eceef1",
+        borderRight: `1px solid ${HEADER_BORDER}`,
+        borderBottom: `1px solid ${HEADER_BORDER}`,
+        zIndex: "6",
+        boxSizing: "border-box"
+      });
+      gridArea.appendChild(corner);
+
+      // 图表工作表整页容器（默认隐藏，仅在选中 chartSheet 时覆盖网格）
+      chartSheetEl = document.createElement("div");
+      setStyles(chartSheetEl, {
+        position: "absolute",
+        left: "0px",
+        top: "0px",
+        right: "0px",
+        bottom: "0px",
+        background: "#ffffff",
+        zIndex: "8",
+        display: "none",
+        boxSizing: "border-box"
+      });
+      gridArea.appendChild(chartSheetEl);
+
+      // 工作表标签栏
+      tabsEl = document.createElement("div");
+      setStyles(tabsEl, {
+        display: "flex",
+        flexShrink: "0",
+        height: `${TABS_H}px`,
+        alignItems: "stretch",
+        borderTop: `1px solid ${HEADER_BORDER}`,
+        background: "#f3f4f6",
+        overflowX: "auto",
+        overflowY: "hidden"
+      });
+      for (let i = 0; i < doc.sheets.length; i++) {
+        const tab = document.createElement("div");
+        tab.textContent = doc.sheets[i].name;
+        tab.title = doc.sheets[i].name;
+        applyTabStyle(tab, i === 0);
+        tab.addEventListener("click", () => {
+          if (!destroyed) selectSheet(i);
+        });
+        tabEls.push(tab);
+        tabsEl.appendChild(tab);
+      }
+      outer.appendChild(tabsEl);
+      root.appendChild(outer);
+
+      onScrollHandler = (): void => {
+        syncHeaders();
+        scheduleRender();
+      };
+      scrollEl.addEventListener("scroll", onScrollHandler, { passive: true });
+      // 防止 Android Chrome 等浏览器在表格横向滚到边缘继续滑动时触发「右滑返回上一页」：
+      // 横向主导且已到对应边缘（或无横向滚动空间）时拦截浏览器默认手势，不影响纵横向正常滚动。
+      onTouchStartHandler = (e: TouchEvent): void => {
+        if (destroyed || !e.touches || e.touches.length !== 1) return;
+        touchStartX = e.touches[0].clientX;
+        touchStartY = e.touches[0].clientY;
+      };
+      onTouchMoveHandler = (e: TouchEvent): void => {
+        if (destroyed || !scrollEl || !e.touches || e.touches.length !== 1) return;
+        const t = e.touches[0];
+        const dx = t.clientX - touchStartX;
+        const dy = t.clientY - touchStartY;
+        if (Math.abs(dx) <= 8 || Math.abs(dx) <= Math.abs(dy) * 1.2) return;
+        const maxLeft = scrollEl.scrollWidth - scrollEl.clientWidth;
+        const atLeftEdge = scrollEl.scrollLeft <= 0;
+        const atRightEdge = scrollEl.scrollLeft >= maxLeft - 1;
+        const overscrolling = (dx > 0 && atLeftEdge) || (dx < 0 && atRightEdge);
+        if ((maxLeft <= 1 || overscrolling) && e.cancelable) e.preventDefault();
+      };
+      scrollEl.addEventListener("touchstart", onTouchStartHandler, { passive: true });
+      scrollEl.addEventListener("touchmove", onTouchMoveHandler, { passive: false });
+
+      if (typeof ResizeObserver !== "undefined") {
+        resizeObserver = new ResizeObserver(() => scheduleRender());
+        try {
+          resizeObserver.observe(gridArea);
+        } catch {
+          /* ignore */
+        }
+      } else if (typeof window !== "undefined") {
+        onResizeHandler = (): void => scheduleRender();
+        window.addEventListener("resize", onResizeHandler);
+      }
+
+      selectSheet(0);
+    },
+
+    resize(width: number, height: number): void {
+      if (!outer) return;
+      const h = Math.max(160, height || 0);
+      outer.style.height = `${h}px`;
+      void width;
+      renderVisible();
+    },
+
+    destroy
+  };
+}

@@ -1,0 +1,109 @@
+{
+  "samples": [
+    {
+      "name": "销售数据（xlsx）",
+      "file": "sheet-sample.xlsx",
+      "desc": "3 个工作表：合并标题、样式、数字/日期/百分比格式、冻结窗格与 3000 行大表"
+    },
+    {
+      "name": "特性总览（xlsx）",
+      "file": "sheet-rich.xlsx",
+      "desc": "特性覆盖：冻结窗格、线性/径向渐变与标准图案填充（深网格 / 浅色网格）、45° 旋转、条件格式（色阶/差分样式/数据条/4Rating 图标集 SVG）、下拉数据验证、批注、内嵌图片与浮动 3D 柱形图；阶段 F 追加 EMF/TIFF/SVG 图片与 mc:AlternateContent（EMF + PNG 回退）；阶段 G 追加 PICT 矢量图"
+    },
+    {
+      "name": "公式求值（xlsx）",
+      "file": "sheet-formula.xlsx",
+      "desc": "公式引擎与接入：算术/统计/查找/文本/日期函数、共享公式展开、定义名称 TaxRate、跨表引用、公式型条件格式（expression / cellIs 公式边界）、引用区域的数据验证列表、未覆盖函数缓存兜底"
+    },
+    {
+      "name": "销售汇总（xls）",
+      "file": "sheet-sample.xls",
+      "desc": "BIFF8 二进制：合并标题、字体/对齐/数字与日期格式、布尔与错误值、两个工作表"
+    },
+    {
+      "name": "特性总览（xls）",
+      "file": "sheet-rich.xls",
+      "desc": "特性覆盖：完整 XF 填充/边框/继承、空样式单元格、冻结窗格、批注、条件格式、数据验证、内嵌图片与宏表，另含内嵌柱形图与「销量图表」整页图表工作表；阶段 F 追加 BStore BLIP：EMF/WMF/TIFF/DIB（pib 2..5）；阶段 G 追加 PICT BLIP（pib 6，0xF01C）"
+    },
+    {
+      "name": "公式求值（xls）",
+      "file": "sheet-formula.xls",
+      "desc": "BIFF8 FORMULA rgce/rgcb 解码与求值：算术、SUM/AVERAGE/MAX/COUNTIF、CONCATENATE 字符串结果（STRING）、ptgExp 共享公式平移、跨表引用（EXTERNSHEET + ptgRef3d/ptgArea3d）、公式型条件格式与引用区域的数据验证"
+    },
+    {
+      "name": "BIFF5 旧格式（xls）",
+      "file": "biff5-sample.xls",
+      "desc": "Excel 5.0/95（Book 流、BOF vers=0x0500）：BIFF5 布局的 FONT/XF/FORMAT/LABEL/BOUNDSHEET、16 位字节文本、FORMULA rgce 求值与 STRING 结果"
+    },
+    {
+      "name": "产品介绍（pptx）",
+      "file": "slide-sample.pptx",
+      "desc": "7 页：标题页、多级要点、形状与表格、图片裁剪与组合（含 EMF/WMF/SVG 矢量图）、图表与 SmartArt 真实绘制、全量几何/渐变/自定义路径/图片填充/组合旋转翻转/normAutofit、视频/音频 poster 与 OLE 嵌入对象（EMF 预览）、竖排文本 vert/vert270、形状外阴影与文字发光、PICT 矢量图"
+    },
+    {
+      "name": "演示文稿（ppt）",
+      "file": "slide-sample.ppt",
+      "desc": "PowerPoint 97 二进制：4 页，字符/段落/母版文字样式、配色与字体表、预设几何与渐变虚线翻转、文本框属性、BStoreContainer→BSE 图片映射（BSE 1..5：PNG、PICT 实际绘制、空 PNG 告警、EMF、WMF）"
+    },
+    {
+      "name": "文档样例（docx）",
+      "file": "doc-sample.docx",
+      "desc": "2 页：标题样式、字符格式、列表、合并表格、内嵌 PNG/EMF/SVG 图片、w:object OLE 嵌入对象（WMF 预览）、超链接、页眉页脚与柱形图真实绘制"
+    },
+    {
+      "name": "文档进阶特性（docx）",
+      "file": "doc-rich.docx",
+      "desc": "特性覆盖：多节与横向页面、双栏与分栏符、首页/偶数页/默认页眉、脚注尾注与编号格式、DrawingML/VML 文本框、浮动对象绕排、tcBorders 对角线与外链图片，另含 EMF/SVG 矢量图"
+    },
+    {
+      "name": "Word 97 样例（doc）",
+      "file": "doc-sample.doc",
+      "desc": "特性覆盖：样式与中西文字体表、9 级列表与起始编号覆盖、合并单元格/底纹/逐格边框表格、段落四边框与底纹、PICF 图片（PNG/EMF）与 OLE 预览（PNG/WMF 预览）、脚注尾注、页眉页脚、分节与不等宽双栏"
+    },
+    {
+      "name": "PDF 样例（pdf）",
+      "file": "pdf-sample.pdf",
+      "desc": "3 页：矢量路径与文本、透明度与混合模式、轴向/径向渐变与 sh、图像 XObject 与 SMask、索引色图像、内联图像、表单 XObject、裁剪、中文 Type0 字体、旋转页面"
+    },
+    {
+      "name": "SVG 图片（svg）",
+      "file": "image-sample.svg",
+      "desc": "矢量 SVG 图片：圆角矩形、圆形与文字"
+    },
+    {
+      "name": "PNG 图片（png）",
+      "file": "image-sample.png",
+      "desc": "160×100 渐变 PNG（浏览器原生解码）"
+    },
+    {
+      "name": "BMP 图片（bmp）",
+      "file": "image-sample.bmp",
+      "desc": "160×100 24 位 BMP（浏览器原生解码）"
+    },
+    {
+      "name": "TIFF 图片（tiff）",
+      "file": "image-sample.tiff",
+      "desc": "64×64 无压缩四色块 TIFF（core 自研解码）"
+    },
+    {
+      "name": "EMF 图元文件（emf）",
+      "file": "image-sample.emf",
+      "desc": "矩形 + 椭圆 + 文本 EMF（core 自研渲染）"
+    },
+    {
+      "name": "WMF 图元文件（wmf）",
+      "file": "image-sample.wmf",
+      "desc": "矩形 + 椭圆 + 文本 WMF（core 自研渲染）"
+    },
+    {
+      "name": "PICT 图元文件（pict）",
+      "file": "image-sample.pict",
+      "desc": "矩形 + 椭圆 + 文本 PICT（core 自研渲染）"
+    },
+    {
+      "name": "ICO 图标（ico）",
+      "file": "image-sample.ico",
+      "desc": "64×64 内嵌 PNG 的 ICO 图标"
+    }
+  ]
+}

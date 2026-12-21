@@ -1,0 +1,724 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RenderHost } from "@open-loom.com/fileviewer-core";
+import { createPdfRenderer } from "../render";
+import type { PdfCommand, PdfDoc, PdfPathOp } from "../model";
+
+interface Mat {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
+
+interface TextRec {
+  kind: "fill" | "stroke";
+  text: string;
+  x: number;
+  y: number;
+  font: string;
+  fill: string;
+  stroke: string;
+  lineWidth: number;
+  mat: Mat;
+}
+
+interface GradientRec {
+  kind: "linear" | "radial";
+  args: number[];
+  stops: { pos: number; color: string }[];
+}
+
+interface CtxRec {
+  fills: { fill: unknown; rule: string; blend: string; alpha: number }[];
+  strokes: { color: string; width: number; cap: string; join: string; dash: number[]; phase: number; blend: string }[];
+  fillRects: { fill: unknown; x: number; y: number; w: number; h: number; alpha: number; blend: string }[];
+  clips: string[];
+  texts: TextRec[];
+  images: { source: unknown; args: number[]; alpha: number; blend: string }[];
+  putImageData: number;
+  gradients: GradientRec[];
+  transforms: { op: string; args: number[] }[];
+}
+
+let rec: CtxRec;
+
+function makeCtx(record: CtxRec): CanvasRenderingContext2D {
+  const store: Record<string, unknown> = {
+    fillStyle: "#000000",
+    strokeStyle: "#000000",
+    lineWidth: 1,
+    lineCap: "butt",
+    lineJoin: "miter",
+    miterLimit: 10,
+    lineDashOffset: 0,
+    font: "",
+    textAlign: "left",
+    textBaseline: "alphabetic",
+    globalAlpha: 1,
+    globalCompositeOperation: "source-over"
+  };
+  let mat: Mat = { a: 1, b: 0, c: 0, d: 1, e: 0, f: 0 };
+  const stack: { mat: Mat; state: Record<string, unknown> }[] = [];
+  let dash: number[] = [];
+  const ctx = new Proxy(store, {
+    get(t, prop: string) {
+      if (typeof prop === "string" && prop in t) return t[prop];
+      if (prop === "save") {
+        return () => stack.push({ mat: { ...mat }, state: { ...t } });
+      }
+      if (prop === "restore") {
+        return () => {
+          const p = stack.pop();
+          if (!p) return;
+          mat = p.mat;
+          for (const k of Object.keys(p.state)) t[k] = p.state[k];
+        };
+      }
+      if (prop === "scale") {
+        return (sx: number, sy: number) => {
+          record.transforms.push({ op: "scale", args: [sx, sy] });
+          mat = { ...mat, a: mat.a * sx, b: mat.b * sx, c: mat.c * sy, d: mat.d * sy };
+        };
+      }
+      if (prop === "translate") {
+        return (x: number, y: number) => {
+          record.transforms.push({ op: "translate", args: [x, y] });
+          mat = { ...mat, e: mat.e + mat.a * x + mat.c * y, f: mat.f + mat.b * x + mat.d * y };
+        };
+      }
+      if (prop === "transform") {
+        return (a: number, b: number, c: number, d: number, e: number, f: number) => {
+          record.transforms.push({ op: "transform", args: [a, b, c, d, e, f] });
+          mat = {
+            a: mat.a * a + mat.c * b,
+            b: mat.b * a + mat.d * b,
+            c: mat.a * c + mat.c * d,
+            d: mat.b * c + mat.d * d,
+            e: mat.a * e + mat.c * f + mat.e,
+            f: mat.b * e + mat.d * f + mat.f
+          };
+        };
+      }
+      if (prop === "beginPath" || prop === "moveTo" || prop === "lineTo" || prop === "bezierCurveTo" || prop === "closePath") {
+        return () => {};
+      }
+      if (prop === "clip") {
+        return (rule?: string) => {
+          record.clips.push(rule ?? "nonzero");
+        };
+      }
+      if (prop === "fill") {
+        return (rule?: string) => {
+          record.fills.push({
+            fill: t.fillStyle,
+            rule: rule ?? "nonzero",
+            blend: String(t.globalCompositeOperation),
+            alpha: Number(t.globalAlpha)
+          });
+        };
+      }
+      if (prop === "stroke") {
+        return () => {
+          record.strokes.push({
+            color: String(t.strokeStyle),
+            width: Number(t.lineWidth),
+            cap: String(t.lineCap),
+            join: String(t.lineJoin),
+            dash: [...dash],
+            phase: Number(t.lineDashOffset),
+            blend: String(t.globalCompositeOperation)
+          });
+        };
+      }
+      if (prop === "fillRect") {
+        return (x: number, y: number, w: number, h: number) => {
+          record.fillRects.push({
+            fill: t.fillStyle,
+            x: Number(x),
+            y: Number(y),
+            w: Number(w),
+            h: Number(h),
+            alpha: Number(t.globalAlpha),
+            blend: String(t.globalCompositeOperation)
+          });
+        };
+      }
+      if (prop === "fillText") {
+        return (text: unknown, x: number, y: number) => {
+          record.texts.push({
+            kind: "fill",
+            text: String(text),
+            x: Number(x),
+            y: Number(y),
+            font: String(t.font),
+            fill: String(t.fillStyle),
+            stroke: String(t.strokeStyle),
+            lineWidth: Number(t.lineWidth),
+            mat: { ...mat }
+          });
+        };
+      }
+      if (prop === "strokeText") {
+        return (text: unknown, x: number, y: number) => {
+          record.texts.push({
+            kind: "stroke",
+            text: String(text),
+            x: Number(x),
+            y: Number(y),
+            font: String(t.font),
+            fill: String(t.fillStyle),
+            stroke: String(t.strokeStyle),
+            lineWidth: Number(t.lineWidth),
+            mat: { ...mat }
+          });
+        };
+      }
+      if (prop === "drawImage") {
+        return (source: unknown, ...rest: unknown[]) => {
+          record.images.push({
+            source,
+            args: rest.map(Number),
+            alpha: Number(t.globalAlpha),
+            blend: String(t.globalCompositeOperation)
+          });
+        };
+      }
+      if (prop === "putImageData") {
+        return () => {
+          record.putImageData++;
+        };
+      }
+      if (prop === "getImageData") {
+        return (_x: number, _y: number, w: number, h: number) => ({
+          data: new Uint8ClampedArray(w * h * 4),
+          width: w,
+          height: h
+        });
+      }
+      if (prop === "createLinearGradient") {
+        return (...args: number[]) => {
+          const g: GradientRec = { kind: "linear", args, stops: [] };
+          record.gradients.push(g);
+          return { addColorStop: (pos: number, color: string) => g.stops.push({ pos, color }) };
+        };
+      }
+      if (prop === "createRadialGradient") {
+        return (...args: number[]) => {
+          const g: GradientRec = { kind: "radial", args, stops: [] };
+          record.gradients.push(g);
+          return { addColorStop: (pos: number, color: string) => g.stops.push({ pos, color }) };
+        };
+      }
+      if (prop === "setLineDash") {
+        return (arr: number[]) => {
+          dash = Array.from(arr);
+        };
+      }
+      if (prop === "getLineDash") {
+        return () => [...dash];
+      }
+      return () => {};
+    },
+    set(t, prop: string, value) {
+      t[prop] = value;
+      return true;
+    }
+  });
+  return ctx as unknown as CanvasRenderingContext2D;
+}
+
+const origImgSrc = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "src");
+const origImgNw = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "naturalWidth");
+const origImgNh = Object.getOwnPropertyDescriptor(HTMLImageElement.prototype, "naturalHeight");
+
+function installImageStub(): void {
+  Object.defineProperty(HTMLImageElement.prototype, "src", {
+    configurable: true,
+    get(this: HTMLImageElement) {
+      return (this as unknown as { __src?: string }).__src ?? "";
+    },
+    set(this: HTMLImageElement, v: string) {
+      const s = String(v);
+      (this as unknown as { __src?: string }).__src = s;
+      queueMicrotask(() => {
+        if (s.includes("bad")) this.onerror?.(new Event("error"));
+        else this.onload?.(new Event("load"));
+      });
+    }
+  });
+  Object.defineProperty(HTMLImageElement.prototype, "naturalWidth", {
+    configurable: true,
+    get: () => 0
+  });
+  Object.defineProperty(HTMLImageElement.prototype, "naturalHeight", {
+    configurable: true,
+    get: () => 0
+  });
+}
+
+function restoreImageStub(): void {
+  if (origImgSrc) Object.defineProperty(HTMLImageElement.prototype, "src", origImgSrc);
+  if (origImgNw) Object.defineProperty(HTMLImageElement.prototype, "naturalWidth", origImgNw);
+  if (origImgNh) Object.defineProperty(HTMLImageElement.prototype, "naturalHeight", origImgNh);
+}
+
+class MockImageData {
+  data: Uint8ClampedArray;
+  width: number;
+  height: number;
+  constructor(data: Uint8ClampedArray, w: number, h: number) {
+    this.data = data;
+    this.width = w;
+    this.height = h;
+  }
+}
+
+function rect(x: number, y: number, w: number, h: number): PdfPathOp[] {
+  return [
+    ["m", x, y],
+    ["l", x + w, y],
+    ["l", x + w, y + h],
+    ["l", x, y + h],
+    ["h"]
+  ];
+}
+
+function makeDoc(): PdfDoc {
+  const page1: PdfCommand[] = [
+    { op: "save" },
+    { op: "clip", path: rect(0, 0, 200, 100), evenOdd: false },
+    { op: "paint", path: rect(10, 10, 40, 40), fill: "rgb(255,0,0)" },
+    { op: "paint", path: rect(0, 0, 30, 30), fill: "rgb(0,0,255)", evenOdd: true },
+    { op: "paint", path: rect(20, 20, 10, 10), fill: "rgba(0,0,0,0.5)", blend: "multiply" },
+    {
+      op: "paint",
+      path: [
+        ["m", 0, 0],
+        ["l", 10, 10]
+      ],
+      stroke: { color: "rgb(0,128,0)", width: 2, cap: 1, join: 1, miter: 10, dash: [3, 1], phase: 0 }
+    },
+    {
+      op: "fillShading",
+      path: rect(0, 0, 200, 100),
+      shading: {
+        kind: "axial",
+        x0: 0,
+        y0: 0,
+        x1: 200,
+        y1: 0,
+        extend: true,
+        stops: [
+          { pos: 0, color: "#ff0000" },
+          { pos: 1, color: "#0000ff" }
+        ]
+      },
+      matrix: [1, 0, 0, 1, 0, 0]
+    },
+    {
+      op: "shading",
+      shading: {
+        kind: "radial",
+        x0: 100,
+        y0: 50,
+        r0: 0,
+        x1: 100,
+        y1: 50,
+        r1: 40,
+        extend: true,
+        stops: [
+          { pos: 0, color: "#ffffff" },
+          { pos: 1, color: "#000000" }
+        ]
+      },
+      matrix: [1, 0, 0, 1, 0, 0],
+      alpha: 0.5
+    },
+    { op: "image", asset: "raw1", matrix: [1, 0, 0, 1, 0, 0], alpha: 0.5 },
+    { op: "image", asset: "jpeg1", matrix: [1, 0, 0, 1, 0, 0] },
+    { op: "image", asset: "missing", matrix: [1, 0, 0, 1, 0, 0] },
+    { op: "image", asset: "badRaw", matrix: [1, 0, 0, 1, 0, 0] },
+    {
+      op: "text",
+      matrix: [1, 0, 0, 1, 20, 30],
+      fontSize: 12,
+      hScale: 1,
+      rise: 0,
+      color: "rgb(0,0,0)",
+      renderMode: 0,
+      font: { family: "Helvetica", bold: false, italic: false },
+      glyphs: [
+        { text: "A", x: 0 },
+        { text: "B", x: 8 }
+      ]
+    },
+    { op: "imagePlaceholder", matrix: [200, 0, 0, 100, 0, 0], label: "[IMG]" },
+    { op: "restore" }
+  ];
+  const page2: PdfCommand[] = [
+    {
+      op: "text",
+      matrix: [1, 0, 0, 1, 10, 10],
+      fontSize: 10,
+      hScale: 1,
+      rise: 0,
+      color: "rgb(0,0,0)",
+      strokeColor: "rgb(0,0,255)",
+      strokeWidth: 1.5,
+      renderMode: 2,
+      font: { family: "Helvetica", bold: true, italic: true },
+      glyphs: [{ text: "P2", x: 0 }]
+    }
+  ];
+  return {
+    format: "pdf",
+    version: "1.4",
+    pageCount: 2,
+    pages: [
+      { box: [0, 0, 200, 100], width: 200, height: 100, rotation: 0, commands: page1 },
+      { box: [0, 0, 120, 60], width: 120, height: 60, rotation: 90, commands: page2 }
+    ],
+    images: {
+      raw1: { kind: "raw", width: 2, height: 1, rgba: new Uint8Array(8) },
+      jpeg1: { kind: "jpeg", data: new Uint8Array([0xff, 0xd8]), width: 10, height: 10 },
+      badRaw: { kind: "raw", width: 0, height: 0, rgba: new Uint8Array(0) }
+    }
+  };
+}
+
+function makeHost(container: HTMLElement, warnings: string[]): RenderHost {
+  const ac = new AbortController();
+  return {
+    container,
+    assets: {
+      resolve: (data: Uint8Array) => (data[0] === 1 ? "blob:mock-bad" : "blob:mock-ok"),
+      revokeAll: () => {}
+    },
+    warn: (code: string) => {
+      warnings.push(code);
+    },
+    signal: ac.signal
+  };
+}
+
+async function flush(): Promise<void> {
+  await Promise.resolve();
+  await new Promise<void>(r => setTimeout(r, 80));
+}
+
+function pageLabel(el: HTMLElement): string | null {
+  return el.querySelector(".openloom-fileviewer-pdf-page")?.textContent ?? null;
+}
+
+function buttons(el: HTMLElement): [HTMLButtonElement, HTMLButtonElement] {
+  const list = Array.from(el.querySelectorAll("button"));
+  return [list[0], list[1]] as [HTMLButtonElement, HTMLButtonElement];
+}
+
+describe("pdf 渲染器", () => {
+  let container: HTMLElement;
+
+  beforeEach(() => {
+    rec = {
+      fills: [],
+      strokes: [],
+      fillRects: [],
+      clips: [],
+      texts: [],
+      images: [],
+      putImageData: 0,
+      gradients: [],
+      transforms: []
+    };
+    installImageStub();
+    vi.stubGlobal("ImageData", MockImageData);
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function () {
+      return makeCtx(rec) as unknown as CanvasRenderingContext2D;
+    } as never);
+    container = document.createElement("div");
+    document.body.appendChild(container);
+  });
+
+  afterEach(() => {
+    restoreImageStub();
+    vi.restoreAllMocks();
+    vi.unstubAllGlobals();
+    container.remove();
+  });
+
+  function mount(doc: PdfDoc = makeDoc(), warnings: string[] = []) {
+    return createPdfRenderer(doc, makeHost(container, warnings));
+  }
+
+  it("渲染首页：工具栏、样式表与 paint / stroke / 渐变 / 图像 / 文本 / 占位标签绘制", async () => {
+    const warnings: string[] = [];
+    const renderer = mount(makeDoc(), warnings);
+    renderer.render();
+    await flush();
+
+    expect(document.getElementById("openloom-fileviewer-pdf-style")).toBeTruthy();
+    expect(pageLabel(container)).toBe("第 1 / 2 页");
+    const [prev, next] = buttons(container);
+    expect(prev.textContent).toBe("上一页");
+    expect(next.textContent).toBe("下一页");
+    expect(prev.disabled).toBe(true);
+    expect(next.disabled).toBe(false);
+    expect(container.querySelector(".openloom-fileviewer-pdf-hint")?.textContent).toBe("← → 翻页 · 滚轮翻页");
+
+    // paint：填充、evenodd、混合模式（save/restore 恢复 source-over）
+    expect(rec.fills.some(f => f.fill === "rgb(255,0,0)" && f.rule === "nonzero" && f.blend === "source-over")).toBe(true);
+    expect(rec.fills.some(f => f.fill === "rgb(0,0,255)" && f.rule === "evenodd")).toBe(true);
+    expect(rec.fills.some(f => f.fill === "rgba(0,0,0,0.5)" && f.blend === "multiply")).toBe(true);
+    // 描边样式与虚线
+    const st = rec.strokes.find(s => s.color === "rgb(0,128,0)");
+    expect(st).toBeTruthy();
+    expect(st!.width).toBe(2);
+    expect(st!.cap).toBe("round");
+    expect(st!.join).toBe("round");
+    expect(st!.dash).toEqual([3, 1]);
+    expect(st!.phase).toBe(0);
+    expect(rec.clips).toContain("nonzero");
+
+    // 渐变
+    const axial = rec.gradients.find(g => g.kind === "linear");
+    expect(axial).toBeTruthy();
+    expect(axial!.args).toEqual([0, 0, 200, 0]);
+    expect(axial!.stops).toEqual([
+      { pos: 0, color: "#ff0000" },
+      { pos: 1, color: "#0000ff" }
+    ]);
+    const radial = rec.gradients.find(g => g.kind === "radial");
+    expect(radial).toBeTruthy();
+    expect(radial!.args).toEqual([100, 50, 0, 100, 50, 40]);
+    expect(radial!.stops).toEqual([
+      { pos: 0, color: "#ffffff" },
+      { pos: 1, color: "#000000" }
+    ]);
+
+    // 白底、fillShading 裁剪区与半透明 shading 铺满页面
+    expect(rec.fillRects.some(r => r.fill === "#fff" && r.x === 0 && r.y === 0 && r.w === 200 && r.h === 100)).toBe(true);
+    expect(rec.fillRects.some(r => typeof r.fill === "object" && r.w === 200 && r.h === 100 && r.alpha === 1)).toBe(true);
+    expect(rec.fillRects.some(r => typeof r.fill === "object" && r.w === 202 && r.h === 102 && r.alpha === 0.5)).toBe(true);
+
+    // 文本：A/B 字形位置、字体、颜色与页面翻转/文本矩阵累积
+    const a = rec.texts.find(t => t.text === "A");
+    expect(a).toBeTruthy();
+    expect(a!.kind).toBe("fill");
+    expect(a!.x).toBe(0);
+    expect(a!.y).toBe(0);
+    expect(a!.font).toBe("12px Helvetica");
+    expect(a!.fill).toBe("rgb(0,0,0)");
+    expect(a!.mat.a).toBeCloseTo(1, 5);
+    expect(a!.mat.b).toBeCloseTo(0, 5);
+    expect(a!.mat.c).toBeCloseTo(0, 5);
+    expect(a!.mat.d).toBeCloseTo(1, 5);
+    expect(a!.mat.e).toBeCloseTo(20, 5);
+    expect(a!.mat.f).toBeCloseTo(70, 5);
+    const b = rec.texts.find(t => t.text === "B");
+    expect(b).toBeTruthy();
+    expect(b!.x).toBe(8);
+
+    // 占位标签
+    const ph = rec.texts.find(t => t.text === "[IMG]");
+    expect(ph).toBeTruthy();
+    // 字体大小经变换矩阵计算可能有浮点尾数（如 100×0.14），按数值近似比较
+    expect(parseFloat(ph!.font)).toBeCloseTo(14, 5);
+    expect(ph!.font.endsWith("px sans-serif")).toBe(true);
+    expect(ph!.fill).toBe("#667085");
+
+    // 图像：raw 画布（半透明）与异步 JPEG 均被绘制；缺失/损坏资产跳过并仅告警一次
+    const rawDraw = rec.images.find(i => (i.source as HTMLCanvasElement).tagName === "CANVAS" && i.args.join(",") === "0,0,1,1");
+    expect(rawDraw).toBeTruthy();
+    expect(rawDraw!.alpha).toBe(0.5);
+    expect((rawDraw!.source as HTMLCanvasElement).width).toBe(2);
+    expect((rawDraw!.source as HTMLCanvasElement).height).toBe(1);
+    expect(rec.putImageData).toBeGreaterThanOrEqual(1);
+    const jpegDraw = rec.images.find(i => (i.source as HTMLImageElement).tagName === "IMG");
+    expect(jpegDraw).toBeTruthy();
+    expect(warnings).toEqual(["pdf.image"]);
+
+    renderer.destroy?.();
+  });
+
+  it("翻页：按钮、键盘、滚轮与触屏滑动，边界不越界并应用页旋转", async () => {
+    const warnings: string[] = [];
+    const renderer = mount(makeDoc(), warnings);
+    renderer.render();
+    await flush();
+
+    const [prev, next] = buttons(container);
+    // 第一页向前越界
+    prev.click();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+    expect(pageLabel(container)).toBe("第 1 / 2 页");
+
+    // 键盘向后翻至第二页
+    rec.texts.length = 0;
+    rec.transforms.length = 0;
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    expect(pageLabel(container)).toBe("第 2 / 2 页");
+    expect(prev.disabled).toBe(false);
+    expect(next.disabled).toBe(true);
+
+    // 第二页文本：斜体粗体 Helvetica 10px，描边模式同时 fillText 与 strokeText
+    const fillP2 = rec.texts.find(t => t.text === "P2" && t.kind === "fill");
+    const strokeP2 = rec.texts.find(t => t.text === "P2" && t.kind === "stroke");
+    expect(fillP2).toBeTruthy();
+    expect(strokeP2).toBeTruthy();
+    expect(fillP2!.font).toBe("italic bold 10px Helvetica");
+    expect(fillP2!.fill).toBe("rgb(0,0,0)");
+    expect(strokeP2!.stroke).toBe("rgb(0,0,255)");
+    expect(strokeP2!.lineWidth).toBe(1.5);
+    // rotation 90：applyPageTransform 施加 (0,1,1,0,-y0,-x0)
+    expect(rec.transforms.some(t => t.op === "transform" && t.args.join(",") === "0,1,1,0,0,0")).toBe(true);
+    expect(fillP2!.mat.a).toBeCloseTo(0, 5);
+    expect(fillP2!.mat.b).toBeCloseTo(1, 5);
+    expect(fillP2!.mat.c).toBeCloseTo(-1, 5);
+    expect(fillP2!.mat.d).toBeCloseTo(0, 5);
+    expect(fillP2!.mat.e).toBeCloseTo(10, 5);
+    expect(fillP2!.mat.f).toBeCloseTo(10, 5);
+    expect(rec.texts.some(t => t.text === "A")).toBe(false);
+
+    // 第二页继续向后无变化
+    next.click();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown" }));
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: " " }));
+    expect(pageLabel(container)).toBe("第 2 / 2 页");
+
+    // PageUp / 空格 / ArrowLeft 往返
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "PageUp" }));
+    expect(pageLabel(container)).toBe("第 1 / 2 页");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: " " }));
+    expect(pageLabel(container)).toBe("第 2 / 2 页");
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+    expect(pageLabel(container)).toBe("第 1 / 2 页");
+
+    // 焦点在 SELECT 上时按键翻页被忽略
+    const sel = container.querySelector("select") as HTMLSelectElement;
+    sel.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(pageLabel(container)).toBe("第 1 / 2 页");
+
+    // 滚轮翻页：达阈值翻页，同手势只翻一次，停歇后反向滚回
+    const scroll = container.querySelector(".openloom-fileviewer-pdf-scroll") as HTMLElement;
+    const fireWheel = (deltaY: number): WheelEvent => {
+      const ev = new WheelEvent("wheel", { deltaY, deltaX: 0, bubbles: true, cancelable: true });
+      scroll.dispatchEvent(ev);
+      return ev;
+    };
+    const ev = fireWheel(60);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(pageLabel(container)).toBe("第 2 / 2 页");
+    fireWheel(80);
+    expect(pageLabel(container)).toBe("第 2 / 2 页");
+    await new Promise<void>(r => setTimeout(r, 240));
+    fireWheel(-60);
+    expect(pageLabel(container)).toBe("第 1 / 2 页");
+    await new Promise<void>(r => setTimeout(r, 240));
+
+    // 触屏：左滑下一页、右滑上一页、纵向为主不翻页
+    const swipe = (x0: number, y0: number, x1: number, y1: number): void => {
+      const start = new Event("touchstart");
+      Object.defineProperty(start, "touches", { value: [{ clientX: x0, clientY: y0 }] });
+      scroll.dispatchEvent(start);
+      const end = new Event("touchend");
+      Object.defineProperty(end, "changedTouches", { value: [{ clientX: x1, clientY: y1 }] });
+      scroll.dispatchEvent(end);
+    };
+    swipe(300, 200, 120, 210);
+    expect(pageLabel(container)).toBe("第 2 / 2 页");
+    swipe(120, 200, 300, 195);
+    expect(pageLabel(container)).toBe("第 1 / 2 页");
+    swipe(200, 100, 180, 260);
+    expect(pageLabel(container)).toBe("第 1 / 2 页");
+
+    renderer.destroy?.();
+  });
+
+  it("缩放切换改变 holder 与画布尺寸，选项符合规格", () => {
+    const warnings: string[] = [];
+    const renderer = mount(makeDoc(), warnings);
+    renderer.render();
+
+    const sel = container.querySelector("select") as HTMLSelectElement;
+    expect(sel.getAttribute("aria-label")).toBe("缩放比例");
+    expect(Array.from(sel.options).map(o => o.textContent)).toEqual([
+      "适应窗口",
+      "50%",
+      "75%",
+      "100%",
+      "125%",
+      "150%",
+      "200%",
+      "300%"
+    ]);
+    const holder = container.querySelector(".openloom-fileviewer-pdf-holder") as HTMLElement;
+    // 无布局宽高时适应窗口按 1 倍处理
+    expect(holder.style.width).toBe("200px");
+    expect(holder.style.height).toBe("100px");
+
+    sel.value = "2";
+    sel.dispatchEvent(new Event("change"));
+    let canvas = container.querySelector("canvas") as HTMLCanvasElement;
+    expect(canvas.style.width).toBe("400px");
+    expect(canvas.style.height).toBe("200px");
+    expect(canvas.width).toBe(400);
+    expect(canvas.height).toBe(200);
+    expect(holder.style.width).toBe("400px");
+    expect(holder.style.height).toBe("200px");
+
+    sel.value = "0.5";
+    sel.dispatchEvent(new Event("change"));
+    canvas = container.querySelector("canvas") as HTMLCanvasElement;
+    expect(canvas.style.width).toBe("100px");
+    expect(canvas.style.height).toBe("50px");
+
+    sel.value = "fit";
+    sel.dispatchEvent(new Event("change"));
+    canvas = container.querySelector("canvas") as HTMLCanvasElement;
+    expect(canvas.style.width).toBe("200px");
+    expect(canvas.style.height).toBe("100px");
+
+    renderer.destroy?.();
+  });
+
+  it("空文档显示没有可显示的页面且控件禁用", () => {
+    const warnings: string[] = [];
+    const renderer = mount({ format: "pdf", pageCount: 0, pages: [], images: {} }, warnings);
+    renderer.render();
+
+    expect(pageLabel(container)).toBe("无页面");
+    const [prev, next] = buttons(container);
+    expect(prev.disabled).toBe(true);
+    expect(next.disabled).toBe(true);
+    const holder = container.querySelector(".openloom-fileviewer-pdf-holder") as HTMLElement;
+    expect(holder.textContent).toBe("没有可显示的页面");
+    expect(container.querySelector("canvas")).toBeNull();
+    expect(() => {
+      next.click();
+      prev.click();
+      window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    }).not.toThrow();
+    expect(pageLabel(container)).toBe("无页面");
+
+    renderer.destroy?.();
+  });
+
+  it("destroy 清理 DOM、解绑键盘监听并取消待处理图像", async () => {
+    const warnings: string[] = [];
+    const renderer = mount(makeDoc(), warnings);
+    renderer.render();
+    expect(container.querySelector("canvas")).toBeTruthy();
+
+    renderer.destroy?.();
+    expect(container.innerHTML).toBe("");
+    const before = rec.texts.length;
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    await flush();
+    expect(rec.texts.length).toBe(before);
+    expect(rec.texts.some(t => t.text === "P2")).toBe(false);
+    expect(() => renderer.destroy?.()).not.toThrow();
+  });
+});

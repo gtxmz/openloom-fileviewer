@@ -1,0 +1,474 @@
+/**
+ * OpenLoom FileViewer Web Component：`<openloom-fileviewer>` 自定义元素。
+ *
+ * 职责：把「读取 → 按格式懒加载对应插件 → 交给 OpenLoom FileViewer 解析渲染」封装成一个标签。
+ * - 默认按扩展名或容器结构（ZIP / CFB 条目）只动态导入命中的插件包，其余插件不下载不执行；
+ * - 也可通过 `plugins` 属性/字段注入自定义插件对象或带格式声明的懒加载器；
+ * - OpenLoom FileViewer 的 progress / warn / rendered / error 事件会转发为元素上的 `openloom-fileviewer-*` CustomEvent。
+ */
+import {
+  CfbReader,
+  OpenLoomFileViewer,
+  OpenLoomFileViewerError,
+  ZipArchive,
+  createAbortController,
+  extFromName,
+  isCfb,
+  isZipMagic,
+  readSource,
+  toOpenLoomFileViewerError,
+  type DocumentSource,
+  type Limits,
+  type OpenOptions,
+  type OpenResult,
+  type OpenLoomFileViewerPlugin,
+  type ProgressEvent,
+  type Warning
+} from "@open-loom.com/fileviewer-core";
+
+/** 懒加载器：返回一个已构造好的插件对象（通常内部是一次动态 import） */
+export type PluginLoader = () => Promise<OpenLoomFileViewerPlugin<any>>;
+
+/** 带格式声明的懒加载器：扩展名或容器探测命中 formats 时才会调用 load */
+export interface PluginLoaderSpec {
+  formats: readonly string[];
+  load: PluginLoader;
+}
+
+/**
+ * 可编程注入的插件来源：
+ * - 插件对象：立即可用；
+ * - 带 formats 的加载器：命中对应格式时懒加载（优先于内置加载器）；
+ * - 无格式信息的加载函数：仅在内置与其它加载器都未命中时作为兜底加载。
+ */
+export type PluginEntry = OpenLoomFileViewerPlugin<any> | PluginLoaderSpec | PluginLoader;
+
+export type OpenLoomFileViewerEventName =
+  | "openloom-fileviewer-progress"
+  | "openloom-fileviewer-warn"
+  | "openloom-fileviewer-rendered"
+  | "openloom-fileviewer-error";
+
+export interface OpenLoomFileViewerEventMap {
+  "openloom-fileviewer-progress": ProgressEvent;
+  "openloom-fileviewer-warn": Warning;
+  "openloom-fileviewer-rendered": OpenResult;
+  "openloom-fileviewer-error": OpenLoomFileViewerError;
+}
+
+export const OPEN_LOOM_FILEVIEWER_TAG = "openloom-fileviewer";
+
+interface BuiltinSpec extends PluginLoaderSpec {
+  name: string;
+}
+
+/** 内置懒加载器：只有被选中的格式才会真正发起动态 import */
+const BUILTIN_SPECS: BuiltinSpec[] = [
+  {
+    name: "sheet",
+    formats: ["xlsx", "xls"],
+    load: () => import("@open-loom.com/fileviewer-plugin-excel").then(m => m.sheetPlugin)
+  },
+  {
+    name: "slide",
+    formats: ["pptx", "ppt"],
+    load: () => import("@open-loom.com/fileviewer-plugin-ppt").then(m => m.slidePlugin)
+  },
+  {
+    name: "word",
+    formats: ["docx", "doc"],
+    load: () => import("@open-loom.com/fileviewer-plugin-word").then(m => m.wordPlugin)
+  },
+  {
+    name: "pdf",
+    formats: ["pdf"],
+    load: () => import("@open-loom.com/fileviewer-plugin-pdf").then(m => m.pdfPlugin)
+  },
+  {
+    name: "image",
+    formats: [
+      "png", "jpg", "jpeg", "jpe", "jfif", "gif", "bmp", "webp", "svg", "ico", "cur",
+      "tif", "tiff", "emf", "wmf", "pict", "pct", "avif"
+    ],
+    load: () => import("@open-loom.com/fileviewer-plugin-image").then(m => m.imagePlugin)
+  }
+];
+
+/** 内置懒加载器覆盖的全部格式扩展名（供外部展示或生成文件选择器的 accept） */
+export const BUILTIN_FORMATS: readonly string[] = Array.from(
+  new Set(BUILTIN_SPECS.flatMap(spec => spec.formats))
+);
+
+interface ResolvedSpec {
+  formats: readonly string[];
+  load: PluginLoader;
+  cacheKey?: object;
+}
+
+function isLoaderSpec(entry: PluginEntry): entry is PluginLoaderSpec {
+  return typeof entry === "object" && entry !== null && typeof (entry as PluginLoaderSpec).load === "function";
+}
+
+function combineSignals(a: AbortSignal, b?: AbortSignal): AbortSignal {
+  if (!b) return a;
+  const ctrl = createAbortController();
+  const onAbort = (): void => ctrl.abort();
+  if (a.aborted || b.aborted) ctrl.abort();
+  else {
+    a.addEventListener("abort", onAbort, { once: true });
+    b.addEventListener("abort", onAbort, { once: true });
+  }
+  return ctrl.signal;
+}
+
+/**
+ * 轻量容器探测：只读 ZIP 条目名 / CFB 目录，不解析任何 XML 或数据流。
+ * 返回候选格式标识（按优先级）；无法判定时返回空数组。
+ */
+export function probeContainerFormats(buf: ArrayBuffer): string[] {
+  const bytes = new Uint8Array(buf);
+  if (isZipMagic(bytes)) {
+    try {
+      const zip = new ZipArchive(buf);
+      const names = zip.names().map(n => n.toLowerCase());
+      if (names.includes("word/document.xml")) return ["docx"];
+      if (names.includes("xl/workbook.xml")) return ["xlsx"];
+      if (names.includes("ppt/presentation.xml")) return ["pptx"];
+      if (names.some(n => n.startsWith("word/"))) return ["docx"];
+      if (names.some(n => n.startsWith("xl/"))) return ["xlsx"];
+      if (names.some(n => n.startsWith("ppt/"))) return ["pptx"];
+    } catch {
+      return [];
+    }
+    return [];
+  }
+  if (isCfb(bytes)) {
+    try {
+      const cfb = new CfbReader(buf);
+      if (cfb.has("WordDocument")) return ["doc"];
+      if (cfb.has("Workbook") || cfb.has("Book")) return ["xls"];
+      if (cfb.has("PowerPoint Document")) return ["ppt"];
+    } catch {
+      return [];
+    }
+  }
+  return [];
+}
+
+export class OpenLoomFileViewerElement extends HTMLElement {
+  static get observedAttributes(): string[] {
+    return ["src", "name", "format", "no-worker"];
+  }
+
+  private _pluginEntries: PluginEntry[] = [];
+  private _limits: Partial<Limits> | undefined;
+  private viewer: OpenLoomFileViewer | null = null;
+  private viewerKey = "";
+  private mountEl: HTMLElement | null = null;
+  /** 已经就绪（用户直接传入或已懒加载完成）的插件，按 name 去重 */
+  private installedPlugins = new Map<string, OpenLoomFileViewerPlugin<any>>();
+  private specCache = new WeakMap<object, OpenLoomFileViewerPlugin<any>>();
+  private fnCache = new WeakMap<PluginLoader, OpenLoomFileViewerPlugin<any>>();
+  private openSeq = 0;
+  private currentAbort: AbortController | null = null;
+  private autoOpenedSrc: string | null = null;
+
+  /* ───────────── 属性反射 ───────────── */
+
+  get src(): string | null {
+    return this.getAttribute("src");
+  }
+  set src(value: string | null) {
+    if (value == null) this.removeAttribute("src");
+    else this.setAttribute("src", value);
+  }
+
+  get name(): string | null {
+    return this.getAttribute("name");
+  }
+  set name(value: string | null) {
+    if (value == null) this.removeAttribute("name");
+    else this.setAttribute("name", value);
+  }
+
+  /** 显式格式提示（等价 OpenOptions.ext），可选；缺省按文件名与容器探测 */
+  get format(): string | null {
+    return this.getAttribute("format");
+  }
+  set format(value: string | null) {
+    if (value == null) this.removeAttribute("format");
+    else this.setAttribute("format", value);
+  }
+
+  get noWorker(): boolean {
+    return this.hasAttribute("no-worker");
+  }
+  set noWorker(value: boolean) {
+    if (value) this.setAttribute("no-worker", "");
+    else this.removeAttribute("no-worker");
+  }
+
+  /** 注入自定义插件来源；变更后下次 open 会用新的插件集合重建底层查看器 */
+  get plugins(): readonly PluginEntry[] {
+    return this._pluginEntries;
+  }
+  set plugins(entries: readonly PluginEntry[]) {
+    this._pluginEntries = [...(entries ?? [])];
+    this.invalidateViewer(true);
+  }
+
+  /** 传递给 OpenLoom FileViewer 的安全限额覆盖项 */
+  get limits(): Partial<Limits> | undefined {
+    return this._limits;
+  }
+  set limits(value: Partial<Limits> | undefined) {
+    this._limits = value;
+    this.invalidateViewer(true);
+  }
+
+  /* ───────────── 生命周期 ───────────── */
+
+  connectedCallback(): void {
+    if (!this.style.display) this.style.display = "block";
+    this.ensureMount();
+    const src = this.getAttribute("src");
+    if (src && src !== this.autoOpenedSrc) {
+      this.autoOpenedSrc = src;
+      void this.open(src, this.attributeOpenOptions()).catch(() => {
+        // 错误已通过 openloom-fileviewer-error 事件广播
+      });
+    }
+  }
+
+  attributeChangedCallback(attr: string, oldValue: string | null, newValue: string | null): void {
+    if (attr === "src") {
+      if (!newValue) {
+        this.autoOpenedSrc = null;
+        return;
+      }
+      if (this.isConnected && newValue !== this.autoOpenedSrc) {
+        this.autoOpenedSrc = newValue;
+        void this.open(newValue, this.attributeOpenOptions()).catch(() => {});
+      }
+    } else if (attr === "no-worker") {
+      this.invalidateViewer(false);
+    }
+  }
+
+  /* ───────────── 公开 API ───────────── */
+
+  /**
+   * 打开并渲染一个文档：先读取二进制并按格式懒加载所需插件，再交给 OpenLoomFileViewer。
+   * 重复调用会取消上一次未完成的操作；成功时触发 `openloom-fileviewer-rendered`，失败时触发 `openloom-fileviewer-error`。
+   */
+  async open(source: DocumentSource, opts: OpenOptions = {}): Promise<OpenResult> {
+    const seq = ++this.openSeq;
+    this.currentAbort?.abort();
+    const localAbort = createAbortController();
+    this.currentAbort = localAbort;
+    const signal = combineSignals(localAbort.signal, opts.signal);
+    const attr = this.attributeOpenOptions();
+    const nameHint = opts.name ?? attr.name;
+    const extHint = (opts.ext ?? attr.ext)?.toLowerCase() || undefined;
+    const ensureCurrent = (): void => {
+      if (seq !== this.openSeq) throw new OpenLoomFileViewerError("ABORTED", "已被新的打开操作取代");
+    };
+    let delegated = false;
+    try {
+      const { buf, name } = await readSource(source, { name: nameHint, signal, request: opts.request });
+      ensureCurrent();
+      const ext = (extHint ?? extFromName(name))?.toLowerCase();
+      await this.loadPluginsFor(buf, ext, signal);
+      ensureCurrent();
+      const viewer = this.ensureViewer();
+      delegated = true;
+      return await viewer.open(buf, { ...opts, name: name ?? nameHint, ext });
+    } catch (err) {
+      const e = toOpenLoomFileViewerError(err);
+      if (seq === this.openSeq && !delegated && e.code !== "ABORTED") this.emit("openloom-fileviewer-error", e);
+      throw e;
+    }
+  }
+
+  /** 销毁底层查看器并取消进行中的打开操作；已加载插件缓存保留，可再次 open */
+  destroy(): void {
+    this.openSeq++;
+    this.currentAbort?.abort();
+    this.currentAbort = null;
+    this.disposeViewer();
+    this.autoOpenedSrc = null;
+  }
+
+  /* ───────────── 内部实现 ───────────── */
+
+  private attributeOpenOptions(): { name?: string; ext?: string } {
+    const name = this.getAttribute("name") ?? undefined;
+    const ext = this.getAttribute("format") ?? undefined;
+    return { name, ext };
+  }
+
+  private ensureMount(): HTMLElement {
+    if (!this.mountEl) {
+      const mount = document.createElement("div");
+      mount.className = "openloom-fileviewer-mount";
+      mount.style.position = "relative";
+      mount.style.width = "100%";
+      mount.style.height = "100%";
+      this.appendChild(mount);
+      this.mountEl = mount;
+    }
+    return this.mountEl;
+  }
+
+  private emit<K extends OpenLoomFileViewerEventName>(type: K, detail: OpenLoomFileViewerEventMap[K]): void {
+    this.dispatchEvent(new CustomEvent(type, { detail, bubbles: true, composed: true }));
+  }
+
+  private disposeViewer(): void {
+    if (this.viewer) {
+      try {
+        this.viewer.destroy();
+      } catch {
+        /* ignore */
+      }
+      this.viewer = null;
+    }
+    this.viewerKey = "";
+  }
+
+  private invalidateViewer(clearInstalled: boolean): void {
+    this.disposeViewer();
+    if (clearInstalled) {
+      // 保留已加载的内置/用户 loader 缓存（缓存与插件名无关），只清掉已安装映射，下次按需重装
+      this.installedPlugins.clear();
+    }
+  }
+
+  private ensureViewer(): OpenLoomFileViewer {
+    const mount = this.ensureMount();
+    const plugins = [...this.installedPlugins.values()];
+    const useWorker = !this.hasAttribute("no-worker");
+    const key = `${useWorker ? "worker" : "main"}|${plugins.map(p => p.name).sort().join(",")}`;
+    if (this.viewer && this.viewerKey === key) return this.viewer;
+    this.disposeViewer();
+    if (plugins.length === 0) {
+      throw new OpenLoomFileViewerError("UNSUPPORTED_FORMAT", "没有可用插件，无法打开该文档");
+    }
+    const viewer = new OpenLoomFileViewer({ container: mount, plugins, useWorker, limits: this._limits });
+    viewer.on("progress", p => this.emit("openloom-fileviewer-progress", p));
+    viewer.on("warn", w => this.emit("openloom-fileviewer-warn", w));
+    viewer.on("rendered", r => this.emit("openloom-fileviewer-rendered", r));
+    viewer.on("error", e => this.emit("openloom-fileviewer-error", e));
+    this.viewer = viewer;
+    this.viewerKey = key;
+    return viewer;
+  }
+
+  private collectSpecs(): ResolvedSpec[] {
+    const specs: ResolvedSpec[] = [];
+    for (const entry of this._pluginEntries) {
+      if (typeof entry === "function") {
+        specs.push({ formats: [], load: entry });
+      } else if (isLoaderSpec(entry)) {
+        specs.push({ formats: entry.formats.map(f => f.toLowerCase()), load: entry.load, cacheKey: entry });
+      } else if (entry && typeof entry.name === "string") {
+        // 已构造的插件对象直接参与匹配（用户自定义插件优先于内置插件，不触发内置懒加载）
+        const ready = entry;
+        this.installedPlugins.set(ready.name, ready);
+        specs.push({
+          formats: ready.formats.map(f => f.toLowerCase()),
+          load: async () => ready,
+          cacheKey: ready
+        });
+      }
+    }
+    for (const builtin of BUILTIN_SPECS) {
+      specs.push({ formats: builtin.formats, load: builtin.load, cacheKey: builtin });
+    }
+    return specs;
+  }
+
+  private async loadSpec(spec: ResolvedSpec): Promise<OpenLoomFileViewerPlugin<any>> {
+    let plugin = spec.cacheKey ? this.specCache.get(spec.cacheKey) : this.fnCache.get(spec.load);
+    if (!plugin) {
+      plugin = await spec.load();
+      if (!plugin || typeof plugin.name !== "string" || typeof plugin.parse !== "function" || typeof plugin.createRenderer !== "function") {
+        throw new OpenLoomFileViewerError("PARSE_FAILED", "插件加载器返回了无效的插件对象");
+      }
+      if (spec.cacheKey) this.specCache.set(spec.cacheKey, plugin);
+      else this.fnCache.set(spec.load, plugin);
+    }
+    this.installedPlugins.set(plugin.name, plugin);
+    return plugin;
+  }
+
+  private async loadPluginsFor(buf: ArrayBuffer, ext: string | undefined, signal: AbortSignal): Promise<void> {
+    const specs = this.collectSpecs();
+    const tried = new Set<ResolvedSpec>();
+    const abortIfNeeded = (): void => {
+      if (signal.aborted) throw new OpenLoomFileViewerError("ABORTED", "操作已取消");
+    };
+    const pickForFormat = (format: string | undefined): ResolvedSpec | undefined => {
+      if (!format) return undefined;
+      return specs.find(s => !tried.has(s) && s.formats.includes(format));
+    };
+    const load = async (spec: ResolvedSpec): Promise<void> => {
+      tried.add(spec);
+      await this.loadSpec(spec);
+      abortIfNeeded();
+    };
+
+    // 1) 扩展名命中：只加载对应插件包
+    const byExt = pickForFormat(ext);
+    if (byExt) {
+      await load(byExt);
+      return;
+    }
+    // 2) 容器结构探测（ZIP 条目 / CFB 流名）
+    for (const format of probeContainerFormats(buf)) {
+      const hit = pickForFormat(format);
+      if (hit) {
+        await load(hit);
+        return;
+      }
+    }
+    // 3) 兜底：加载剩余候选，由插件自身的 detect 权重决定最终解析者
+    let anyNew = false;
+    let lastError: unknown;
+    for (const spec of specs) {
+      if (tried.has(spec)) continue;
+      try {
+        await load(spec);
+        anyNew = true;
+      } catch (err) {
+        if (err instanceof OpenLoomFileViewerError && err.code === "ABORTED") throw err;
+        lastError = err;
+      }
+    }
+    if (!anyNew && this.installedPlugins.size === 0) {
+      throw toOpenLoomFileViewerError(lastError ?? new OpenLoomFileViewerError("UNSUPPORTED_FORMAT", "没有匹配该文件格式的插件"), "UNSUPPORTED_FORMAT");
+    }
+  }
+}
+
+/** 注册 `<openloom-fileviewer>`（默认标签）或指定的自定义标签名；重复调用幂等，返回元素类 */
+export function defineOpenLoomFileViewer(tagName: string = OPEN_LOOM_FILEVIEWER_TAG): typeof OpenLoomFileViewerElement {
+  if (typeof customElements === "undefined") return OpenLoomFileViewerElement;
+  const existing = customElements.get(tagName);
+  if (existing) return existing as typeof OpenLoomFileViewerElement;
+  customElements.define(tagName, OpenLoomFileViewerElement);
+  return OpenLoomFileViewerElement;
+}
+
+declare global {
+  interface HTMLElementTagNameMap {
+    "openloom-fileviewer": OpenLoomFileViewerElement;
+  }
+}
+
+// 导入即自动注册默认标签（浏览器环境且尚未注册时）
+if (typeof customElements !== "undefined" && !customElements.get(OPEN_LOOM_FILEVIEWER_TAG)) {
+  customElements.define(OPEN_LOOM_FILEVIEWER_TAG, OpenLoomFileViewerElement);
+}
+
+export default OpenLoomFileViewerElement;

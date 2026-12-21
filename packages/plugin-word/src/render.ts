@@ -1,0 +1,544 @@
+/**
+ * 文档分页 DOM 渲染器：排版结果 → 每页固定尺寸容器 + 绝对定位文本/图片/矩形/线条/文本框
+ *
+ * 特性：连续滚动、页面虚拟化（IntersectionObserver 按需填充，无 IO 时全量渲染）、
+ * 文字为真实 DOM 文本可选中复制、缩放（适应宽度 / 75%~150%）、
+ * 图片按格式分派：EMF/WMF 经 renderMetafileToCanvas、TIFF 经 decodeTiff+rasterToCanvas 栅格化为 canvas，
+ * 其余位图/SVG 经 host.assets.resolve 转 URL（外链图片直接 src），失败或占位时显示虚线占位框；
+ * 支持按页尺寸、层叠 z-index、文本框嵌套内容与表格对角线。
+ */
+import {
+  cssFontFamily,
+  decodeTiff,
+  paintChart,
+  rasterToCanvas,
+  renderMetafileToCanvas,
+  wrapText,
+  type RenderHost,
+  type Renderer
+} from "@open-loom.com/fileviewer-core";
+import {
+  layoutDocument,
+  type LayoutImageItem,
+  type LayoutItem,
+  type LayoutLineItem,
+  type LayoutRectItem,
+  type LayoutTextBoxItem,
+  type PageLayout,
+  type WordLayoutResult
+} from "./layout";
+import type { DocDocument } from "./model";
+
+const STYLE_ID = "openloom-fileviewer-word-style";
+
+/** 清空子节点（不依赖 Element.replaceChildren，兼容 Safari 13 及更老内核） */
+function clearChildren(el: Element): void {
+  while (el.firstChild) el.removeChild(el.firstChild);
+}
+
+/** 替换为单个子节点 */
+function setChildren(el: Element, node: Node): void {
+  clearChildren(el);
+  el.appendChild(node);
+}
+
+/** 读取滚动容器的左右内边距之和（兼容窄屏媒体查询下的 8px；无计算样式时按桌面 16px×2 兜底） */
+function scrollPaddingX(el: HTMLElement): number {
+  if (typeof getComputedStyle === "function") {
+    try {
+      const cs = getComputedStyle(el);
+      const l = parseFloat(cs.paddingLeft);
+      const r = parseFloat(cs.paddingRight);
+      const sum = (isNaN(l) ? 0 : l) + (isNaN(r) ? 0 : r);
+      if (sum > 0) return sum;
+    } catch {
+      /* ignore */
+    }
+  }
+  return 32;
+}
+
+function ensureStyle(): void {
+  if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
+  const style = document.createElement("style");
+  style.id = STYLE_ID;
+  style.textContent = `
+.openloom-fileviewer-word { position:relative; display:flex; flex-direction:column; width:100%; height:100%; min-height:0; background:#e9edf2; font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif; }
+.openloom-fileviewer-word-toolbar { flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap; padding:3px 12px 3px 8px; background:#fff; border-bottom:1px solid #dfe3ea; font-size:12px; line-height:1.2; color:#1c2430; -webkit-user-select:none; user-select:none; }
+.openloom-fileviewer-word-toolbar > * { margin:3px 8px 3px 0; }
+.openloom-fileviewer-word-toolbar select { height:28px; padding:0 4px; border:1px solid #dfe3ea; border-radius:5px; background:#fff; color:#1c2430; font-size:12px; }
+.openloom-fileviewer-word-count { min-width:52px; color:#667085; }
+.openloom-fileviewer-word-hint { margin-left:auto; color:#98a2b3; font-size:11px; }
+.openloom-fileviewer-word-scroll { flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; overscroll-behavior-x:none; }
+.openloom-fileviewer-word-page-wrap { position:relative; margin:0 auto 16px; background:#fff; box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10); overflow:hidden; }
+.openloom-fileviewer-word-page-wrap:last-child { margin-bottom:0; }
+.openloom-fileviewer-word-page { position:absolute; left:0; top:0; transform-origin:top left; background:#fff; overflow:hidden; tab-size:12; -moz-tab-size:12; }
+.openloom-fileviewer-word-text { margin:0; padding:0; overflow:visible; }
+.openloom-fileviewer-word-text a { color:inherit; text-decoration:inherit; }
+.openloom-fileviewer-word-image { position:absolute; }
+.openloom-fileviewer-word-image img { display:block; width:100%; height:100%; object-fit:contain; user-select:none; -webkit-user-drag:none; }
+.openloom-fileviewer-word-image canvas { display:block; width:100%; height:100%; object-fit:contain; }
+.openloom-fileviewer-word-placeholder { display:flex; align-items:center; justify-content:center; width:100%; height:100%; box-sizing:border-box; border:1px dashed #98a2b3; background:#f2f4f7; color:#667085; font-size:11px; text-align:center; overflow:hidden; word-break:break-all; padding:2px 4px; }
+.openloom-fileviewer-word-rect { position:absolute; pointer-events:none; }
+.openloom-fileviewer-word-line { position:absolute; transform-origin:0 50%; pointer-events:none; }
+.openloom-fileviewer-word-textbox { position:absolute; box-sizing:border-box; overflow:hidden; }
+@media (max-width: 640px) {
+  .openloom-fileviewer-word-toolbar { padding:2px 8px 2px 4px; font-size:13px; }
+  .openloom-fileviewer-word-toolbar > * { margin:3px 6px 3px 0; }
+  .openloom-fileviewer-word-toolbar select { height:34px; font-size:13px; }
+  .openloom-fileviewer-word-scroll { padding:8px; }
+  .openloom-fileviewer-word-page-wrap { margin-bottom:8px; }
+  .openloom-fileviewer-word-hint { display:none; }
+}
+@media (pointer: coarse) {
+  .openloom-fileviewer-word-toolbar select { min-height:38px; }
+}
+`;
+  document.head.appendChild(style);
+}
+
+function cssPx(n: number): string {
+  return `${Math.round(n * 100) / 100}px`;
+}
+
+function appendRect(surface: HTMLElement, it: LayoutRectItem): void {
+  const d = document.createElement("div");
+  d.className = "openloom-fileviewer-word-rect";
+  let css = `left:${cssPx(it.x)};top:${cssPx(it.y)};width:${cssPx(Math.max(0, it.w))};height:${cssPx(Math.max(0, it.h))};background:${it.fill};`;
+  if (it.z !== undefined) css += `z-index:${it.z};`;
+  d.style.cssText = css;
+  surface.appendChild(d);
+}
+
+function appendLine(surface: HTMLElement, it: LayoutLineItem): void {
+  const dx = it.x2 - it.x1;
+  const dy = it.y2 - it.y1;
+  const len = Math.hypot(dx, dy);
+  const deg = (Math.atan2(dy, dx) * 180) / Math.PI;
+  const d = document.createElement("div");
+  d.className = "openloom-fileviewer-word-line";
+  let css =
+    `left:${cssPx(it.x1)};top:${cssPx(it.y1 - it.width / 2)};width:${cssPx(Math.max(0.5, len))};height:${cssPx(Math.max(0.5, it.width))};` +
+    `background:${it.color};transform:rotate(${deg}deg);`;
+  if (it.z !== undefined) css += `z-index:${it.z};`;
+  d.style.cssText = css;
+  surface.appendChild(d);
+}
+
+function makePlaceholder(text: string): HTMLDivElement {
+  const d = document.createElement("div");
+  d.className = "openloom-fileviewer-word-placeholder";
+  d.textContent = text;
+  return d;
+}
+
+function renderTextBox(surface: HTMLElement, it: LayoutTextBoxItem, doc: DocDocument, host: RenderHost): void {
+  const box = document.createElement("div");
+  box.className = "openloom-fileviewer-word-textbox";
+  let css = `left:${cssPx(it.x)};top:${cssPx(it.y)};width:${cssPx(Math.max(1, it.w))};height:${cssPx(Math.max(1, it.h))};`;
+  if (it.fill) css += `background:${it.fill};`;
+  if (it.line && it.line.widthPx > 0) css += `border:${cssPx(it.line.widthPx)} solid ${it.line.color};`;
+  if (it.z !== undefined) css += `z-index:${it.z};`;
+  box.style.cssText = css;
+  for (const b of it.bg) appendRect(box, b);
+  renderItemsInto(box, it.items, doc, host);
+  surface.appendChild(box);
+}
+
+function makeCanvasElement(w: number, h: number): { canvas: HTMLCanvasElement; ctx: CanvasRenderingContext2D | null } {
+  const dpr = typeof window !== "undefined" ? Math.max(1, Math.min(2, window.devicePixelRatio || 1)) : 1;
+  const cw = Math.max(1, w);
+  const ch = Math.max(1, h);
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(cw * dpr));
+  canvas.height = Math.max(1, Math.round(ch * dpr));
+  canvas.style.cssText = "display:block;width:100%;height:100%;";
+  let ctx: CanvasRenderingContext2D | null = null;
+  try {
+    ctx = canvas.getContext("2d");
+  } catch {
+    ctx = null;
+  }
+  if (!ctx) return { canvas, ctx: null };
+  ctx.scale(dpr, dpr);
+  return { canvas, ctx };
+}
+
+/** 内嵌图表：在 canvas 上用 core 的 paintChart 绘制 */
+function makeChartCanvas(chart: NonNullable<LayoutImageItem["chart"]>, w: number, h: number): HTMLCanvasElement | null {
+  const cw = Math.max(1, w);
+  const ch = Math.max(1, h);
+  const { canvas, ctx } = makeCanvasElement(cw, ch);
+  if (!ctx) return null;
+  paintChart(ctx, chart.spec, cw, ch);
+  return canvas;
+}
+
+/** 内嵌 SmartArt：在 canvas 上绘制形状与居中文本 */
+function makeDiagramCanvas(dgm: NonNullable<LayoutImageItem["diagram"]>, w: number, h: number): HTMLCanvasElement | null {
+  const { canvas, ctx } = makeCanvasElement(Math.max(1, w), Math.max(1, h));
+  if (!ctx) return null;
+  const family = cssFontFamily();
+  for (const s of dgm.shapes) {
+    ctx.save();
+    if (s.fill) {
+      ctx.fillStyle = s.fill;
+      ctx.fillRect(s.x, s.y, s.w, s.h);
+    }
+    if (s.stroke) {
+      ctx.strokeStyle = s.stroke;
+      ctx.lineWidth = 1;
+      ctx.strokeRect(s.x + 0.5, s.y + 0.5, Math.max(0, s.w - 1), Math.max(0, s.h - 1));
+    }
+    if (s.text) {
+      const size = s.fontSizePx ?? Math.max(9, Math.min(14, Math.min(s.w, s.h) * 0.3));
+      ctx.fillStyle = s.textColor ?? "#1f2d3d";
+      ctx.font = `${size}px ${family}`;
+      ctx.textAlign = "center";
+      ctx.textBaseline = "middle";
+      const lines = wrapText(s.text, Math.max(8, s.w - 6), { fontFamily: family, fontSizePx: size });
+      const lh = size * 1.25;
+      const startY = s.y + s.h / 2 - ((Math.min(lines.length, 4) - 1) * lh) / 2;
+      lines.slice(0, 4).forEach((ln, i) => ctx.fillText(ln.text, s.x + s.w / 2, startY + i * lh));
+    }
+    ctx.restore();
+  }
+  return canvas;
+}
+
+/** 把栅格化 canvas 按容器 100% 缩放铺入图片 wrapper（保持纵横比） */
+function fitCanvas(cv: HTMLCanvasElement): HTMLCanvasElement {
+  cv.style.width = "100%";
+  cv.style.height = "100%";
+  cv.style.objectFit = "contain";
+  cv.style.display = "block";
+  return cv;
+}
+
+/** EMF/WMF 元文件：按布局逻辑尺寸渲染为 canvas；无 2d 上下文或失败返回 null */
+function renderMetafileAsset(data: Uint8Array, it: LayoutImageItem, host: RenderHost): HTMLCanvasElement | null {
+  try {
+    return renderMetafileToCanvas(data, Math.max(1, it.w), Math.max(1, it.h), {
+      onWarn: (code, message) => host.warn(code, message)
+    });
+  } catch {
+    return null;
+  }
+}
+
+/** TIFF：解码为 RGBA 光栅后绘制到 canvas；解码或绘制失败返回 null */
+function renderTiffAsset(data: Uint8Array, it: LayoutImageItem): HTMLCanvasElement | null {
+  try {
+    const raster = decodeTiff(data);
+    if (!raster) return null;
+    return rasterToCanvas(raster, Math.max(1, it.w), Math.max(1, it.h));
+  } catch {
+    return null;
+  }
+}
+
+function renderItemsInto(surface: HTMLElement, items: LayoutItem[], doc: DocDocument, host: RenderHost): void {
+  for (const it of items) {
+    if (it.kind === "rect") {
+      appendRect(surface, it);
+    } else if (it.kind === "line") {
+      appendLine(surface, it);
+    } else if (it.kind === "textbox") {
+      renderTextBox(surface, it, doc, host);
+    } else if (it.kind === "text") {
+      const d = document.createElement("div");
+      d.className = "openloom-fileviewer-word-text";
+      let css =
+        `position:absolute;left:${cssPx(it.x)};top:${cssPx(it.y)};height:${cssPx(it.h)};line-height:${cssPx(it.h)};` +
+        `font-size:${cssPx(it.sizePx)};font-family:${it.fontFamily};color:${it.color};white-space:pre;`;
+      if (it.bold) css += "font-weight:700;";
+      if (it.italic) css += "font-style:italic;";
+      const deco: string[] = [];
+      if (it.underline) deco.push("underline");
+      if (it.strike) deco.push("line-through");
+      if (deco.length) css += `text-decoration:${deco.join(" ")};`;
+      if (it.highlight) css += `background:${it.highlight};`;
+      if (it.z !== undefined) css += `z-index:${it.z};`;
+      d.style.cssText = css;
+
+      const isExternalLink = !!it.link && /^(https?:|mailto:)/i.test(it.link);
+      let inner: HTMLElement;
+      if (isExternalLink) {
+        const a = document.createElement("a");
+        a.href = it.link!;
+        a.target = "_blank";
+        a.rel = "noopener noreferrer";
+        inner = a;
+      } else {
+        inner = document.createElement("span");
+      }
+      if (it.baseline === "super" || it.baseline === "sub") {
+        inner.style.cssText = `font-size:0.7em;vertical-align:${it.baseline === "super" ? "super" : "sub"};line-height:0;`;
+      }
+      inner.textContent = it.text;
+      d.appendChild(inner);
+      surface.appendChild(d);
+    } else {
+      // image
+      const wrap = document.createElement("div");
+      wrap.className = "openloom-fileviewer-word-image";
+      let css = `left:${cssPx(it.x)};top:${cssPx(it.y)};width:${cssPx(Math.max(1, it.w))};height:${cssPx(Math.max(1, it.h))};`;
+      if (it.z !== undefined) css += `z-index:${it.z};`;
+      wrap.style.cssText = css;
+      if (it.chart) {
+        const cv = makeChartCanvas(it.chart, it.w, it.h);
+        if (cv) wrap.appendChild(cv);
+        else setChildren(wrap, makePlaceholder(it.chart.spec.title ? `[图表] ${it.chart.spec.title}` : "[图表]"));
+        surface.appendChild(wrap);
+        continue;
+      }
+      if (it.diagram) {
+        const cv = makeDiagramCanvas(it.diagram, it.w, it.h);
+        if (cv) wrap.appendChild(cv);
+        else setChildren(wrap, makePlaceholder(it.diagram.label ? `[SmartArt] ${it.diagram.label}` : "[SmartArt]"));
+        surface.appendChild(wrap);
+        continue;
+      }
+      const asset = it.asset ? doc.assets[it.asset] : undefined;
+      const mime = (asset?.mime ?? "").toLowerCase();
+      if (asset && (mime === "image/x-emf" || mime === "image/x-wmf")) {
+        // EMF/WMF 元文件：core 元文件渲染器栅格化到 canvas
+        const cv = renderMetafileAsset(asset.data, it, host);
+        if (cv) wrap.appendChild(fitCanvas(cv));
+        else setChildren(wrap, makePlaceholder("[图片加载失败]"));
+        surface.appendChild(wrap);
+        continue;
+      }
+      if (asset && mime === "image/tiff") {
+        // TIFF：浏览器不原生支持，解码光栅后画到 canvas
+        const cv = renderTiffAsset(asset.data, it);
+        if (cv) wrap.appendChild(fitCanvas(cv));
+        else setChildren(wrap, makePlaceholder("[图片加载失败]"));
+        surface.appendChild(wrap);
+        continue;
+      }
+      const url = asset ? host.assets.resolve(asset.data, asset.mime) : null;
+      if (url) {
+        const img = document.createElement("img");
+        img.src = url;
+        img.alt = it.label ?? "";
+        img.draggable = false;
+        img.addEventListener("error", () => {
+          setChildren(wrap, makePlaceholder("[图片加载失败]"));
+        });
+        wrap.appendChild(img);
+      } else if (it.externalSrc) {
+        const img = document.createElement("img");
+        img.src = it.externalSrc;
+        img.alt = it.label ?? "";
+        img.draggable = false;
+        img.addEventListener("error", () => {
+          setChildren(wrap, makePlaceholder("[外链图片加载失败]"));
+          host.warn("word.image", "外链图片加载失败", { src: it.externalSrc });
+        });
+        wrap.appendChild(img);
+      } else if (it.asset) {
+        setChildren(wrap, makePlaceholder("[图片加载失败]"));
+      } else {
+        setChildren(wrap, makePlaceholder(it.label ?? "[图片暂不支持预览]"));
+      }
+      surface.appendChild(wrap);
+    }
+  }
+}
+
+function renderPageInto(page: PageLayout, surface: HTMLElement, doc: DocDocument, host: RenderHost): void {
+  for (const bg of page.bg) appendRect(surface, bg);
+  renderItemsInto(surface, page.items, doc, host);
+}
+
+export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer {
+  ensureStyle();
+  let destroyed = false;
+  let layout: WordLayoutResult | null = null;
+  let zoomMode: "fit" | number = "fit";
+  const pageEls: { wrap: HTMLDivElement; surface: HTMLDivElement; filled: boolean }[] = [];
+  let io: IntersectionObserver | null = null;
+  let ro: ResizeObserver | null = null;
+
+  const root = document.createElement("div");
+  root.className = "openloom-fileviewer-word";
+
+  const toolbar = document.createElement("div");
+  toolbar.className = "openloom-fileviewer-word-toolbar";
+  const countLabel = document.createElement("span");
+  countLabel.className = "openloom-fileviewer-word-count";
+  const zoomSelect = document.createElement("select");
+  for (const [label, value] of [
+    ["适应宽度", "fit"],
+    ["75%", "0.75"],
+    ["100%", "1"],
+    ["125%", "1.25"],
+    ["150%", "1.5"]
+  ] as const) {
+    const opt = document.createElement("option");
+    opt.value = value;
+    opt.textContent = label;
+    zoomSelect.appendChild(opt);
+  }
+  const hint = document.createElement("span");
+  hint.className = "openloom-fileviewer-word-hint";
+  hint.textContent = "文字可选中复制";
+  toolbar.append(countLabel, zoomSelect, hint);
+
+  const scroll = document.createElement("div");
+  scroll.className = "openloom-fileviewer-word-scroll";
+  root.append(toolbar, scroll);
+  host.container.appendChild(root);
+
+  // 防止 Android Chrome 等浏览器在文档区横向滑动（含放大后滚到边缘继续滑）触发「右滑返回上一页」：
+  // 横向主导且已到对应边缘（或无横向滚动空间）时拦截浏览器默认手势，不影响纵向滚动。
+  let touchStartX = 0;
+  let touchStartY = 0;
+  const onTouchStart = (e: TouchEvent): void => {
+    if (!e.touches || e.touches.length !== 1) return;
+    touchStartX = e.touches[0].clientX;
+    touchStartY = e.touches[0].clientY;
+  };
+  const onTouchMove = (e: TouchEvent): void => {
+    if (!e.touches || e.touches.length !== 1) return;
+    const t = e.touches[0];
+    const dx = t.clientX - touchStartX;
+    const dy = t.clientY - touchStartY;
+    if (Math.abs(dx) <= 8 || Math.abs(dx) <= Math.abs(dy) * 1.2) return;
+    const maxLeft = scroll.scrollWidth - scroll.clientWidth;
+    const atLeftEdge = scroll.scrollLeft <= 0;
+    const atRightEdge = scroll.scrollLeft >= maxLeft - 1;
+    const overscrolling = (dx > 0 && atLeftEdge) || (dx < 0 && atRightEdge);
+    if ((maxLeft <= 1 || overscrolling) && e.cancelable) e.preventDefault();
+  };
+  scroll.addEventListener("touchstart", onTouchStart, { passive: true });
+  scroll.addEventListener("touchmove", onTouchMove, { passive: false });
+
+  function pageSize(i: number): { w: number; h: number } {
+    const p = layout?.pages[i];
+    return {
+      w: p?.widthPx ?? layout?.pageWidthPx ?? 0,
+      h: p?.heightPx ?? layout?.pageHeightPx ?? 0
+    };
+  }
+
+  function currentZoom(): number {
+    if (!layout) return 1;
+    if (zoomMode !== "fit") return zoomMode;
+    const availW = scroll.clientWidth > 0 ? scroll.clientWidth - scrollPaddingX(scroll) : 0;
+    if (availW <= 0) return 1;
+    let maxW = 1;
+    for (let i = 0; i < layout.pages.length; i++) maxW = Math.max(maxW, pageSize(i).w);
+    return Math.min(2, Math.max(0.2, availW / maxW));
+  }
+
+  function applyZoom(): void {
+    if (!layout) return;
+    const z = currentZoom();
+    pageEls.forEach((p, i) => {
+      const { w, h } = pageSize(i);
+      p.wrap.style.width = cssPx(w * z);
+      p.wrap.style.height = cssPx(h * z);
+      p.surface.style.width = cssPx(w);
+      p.surface.style.height = cssPx(h);
+      p.surface.style.transform = `scale(${z})`;
+    });
+  }
+
+  function fillPage(index: number): void {
+    const p = pageEls[index];
+    if (!p || p.filled || !layout) return;
+    const page = layout.pages[index];
+    if (!page) return;
+    p.filled = true;
+    renderPageInto(page, p.surface, doc, host);
+  }
+
+  function build(): void {
+    if (!layout || destroyed) return;
+    if (io) {
+      io.disconnect();
+      io = null;
+    }
+    clearChildren(scroll);
+    pageEls.length = 0;
+    countLabel.textContent = `共 ${layout.pages.length} 页`;
+
+    const supportsIO = typeof IntersectionObserver !== "undefined";
+    if (supportsIO) {
+      io = new IntersectionObserver(
+        entries => {
+          if (destroyed) return;
+          for (const e of entries) {
+            if (!e.isIntersecting) continue;
+            const idx = Number((e.target as HTMLElement).dataset.page ?? "-1");
+            if (idx >= 0) {
+              fillPage(idx);
+              io?.unobserve(e.target);
+            }
+          }
+        },
+        { root: scroll, rootMargin: "600px 0px 600px 0px" }
+      );
+    }
+
+    layout.pages.forEach((_, i) => {
+      const wrap = document.createElement("div");
+      wrap.className = "openloom-fileviewer-word-page-wrap";
+      wrap.dataset.page = String(i);
+      const surface = document.createElement("div");
+      surface.className = "openloom-fileviewer-word-page";
+      wrap.appendChild(surface);
+      scroll.appendChild(wrap);
+      pageEls.push({ wrap, surface, filled: false });
+      if (supportsIO && io) io.observe(wrap);
+      else fillPage(i);
+    });
+    applyZoom();
+    // 首屏页面在 IO 回调前先填上（避免一帧空白）
+    fillPage(0);
+  }
+
+  zoomSelect.addEventListener("change", () => {
+    const v = zoomSelect.value;
+    zoomMode = v === "fit" ? "fit" : parseFloat(v);
+    applyZoom();
+  });
+
+  const onResize = (): void => {
+    if (zoomMode === "fit") applyZoom();
+  };
+  if (typeof ResizeObserver !== "undefined") {
+    ro = new ResizeObserver(onResize);
+    ro.observe(scroll);
+  } else if (typeof window !== "undefined") {
+    window.addEventListener("resize", onResize);
+  }
+
+  return {
+    render() {
+      if (destroyed) return;
+      if (!layout) layout = layoutDocument(doc);
+      build();
+    },
+    resize() {
+      applyZoom();
+    },
+    destroy() {
+      destroyed = true;
+      if (io) {
+        io.disconnect();
+        io = null;
+      }
+      if (ro) {
+        ro.disconnect();
+        ro = null;
+      }
+      if (typeof window !== "undefined") window.removeEventListener("resize", onResize);
+      scroll.removeEventListener("touchstart", onTouchStart);
+      scroll.removeEventListener("touchmove", onTouchMove);
+      root.remove();
+    }
+  };
+}

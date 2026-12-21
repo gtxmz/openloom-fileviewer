@@ -1,0 +1,16 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": {
+    "paths": {
+      "@open-loom.com/fileviewer-*": ["./packages/*/src/index.ts"]
+    },
+    "types": ["node"]
+  },
+  "include": [
+    "packages/*/src/**/*.ts",
+    "test-utils/**/*.ts",
+    "playground/src/**/*.ts",
+    "playground/vite.config.ts",
+    "vitest.config.ts"
+  ]
+}
