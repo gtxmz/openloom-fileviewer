@@ -65,12 +65,114 @@ function replaceChildrenWith(el: Element, ...nodes: Node[]): void {
 }
 
 /** 将节点池中不在当前可见集合内的节点从 DOM 移除并回收 */
-function removeStaleNodes(pool: Map<number, HTMLDivElement>, live: Set<number>): void {
+function removeStaleNodes(
+  pool: Map<number, HTMLDivElement>,
+  live: Set<number>,
+  onStale?: (node: HTMLDivElement) => void
+): void {
   pool.forEach((node, key) => {
     if (live.has(key)) return;
-    if (node.parentNode) node.parentNode.removeChild(node);
+    if (onStale) onStale(node);
+    else if (node.parentNode) node.parentNode.removeChild(node);
     pool.delete(key);
   });
+}
+
+/**
+ * 原地更新节点的纯文本：节点恰好只有一个文本子节点时改 nodeValue，
+ * 避免 textContent 赋值每次移除旧 Text 再插入新 Text（快速滚动时每帧上百次）。
+ */
+function setNodeText(node: HTMLDivElement, text: string): void {
+  const first = node.firstChild;
+  if (first && first.nodeType === 3 && first.nextSibling === null) {
+    if (first.nodeValue !== text) first.nodeValue = text;
+    return;
+  }
+  if (text === "" && !first) return;
+  node.textContent = text;
+}
+
+function refreshHeaderNode(
+  node: HTMLDivElement,
+  text: string,
+  left: number,
+  top: number,
+  w: number,
+  h: number
+): void {
+  setNodeText(node, text);
+  const st = node.style;
+  const l = `${left}px`;
+  const t = `${top}px`;
+  const ww = `${w}px`;
+  const hh = `${h}px`;
+  if (st.left !== l) st.left = l;
+  if (st.top !== t) st.top = t;
+  if (st.width !== ww) st.width = ww;
+  if (st.height !== hh) st.height = hh;
+}
+
+interface SimpleCellCache {
+  style: SheetStyle | undefined;
+  type: SheetCell["type"] | undefined;
+  w: number;
+  h: number;
+  x: number;
+  y: number;
+  borders: CellBorderCss;
+  text: string;
+}
+
+interface RecycledCell {
+  node: HTMLDivElement;
+  cache: SimpleCellCache;
+}
+
+interface PooledCell {
+  node: HTMLDivElement;
+  borders: CellBorderCss | undefined;
+  /** 当前边框对应的视口边界状态掩码（top/bottom/left/right 位），仅在边界状态变化时重算 */
+  borderMask: number;
+  x: number;
+  y: number;
+  /** 简单单元格复用元数据；带装饰/富文本/换行等复杂单元格不参与回收 */
+  cache?: SimpleCellCache;
+}
+
+function applyBorderCssToNode(node: HTMLDivElement, prev: CellBorderCss | undefined, next: CellBorderCss): void {
+  const st = node.style;
+  if (!prev || prev.top !== next.top) st.borderTop = next.top ?? "";
+  if (!prev || prev.right !== next.right) st.borderRight = next.right;
+  if (!prev || prev.bottom !== next.bottom) st.borderBottom = next.bottom;
+  if (!prev || prev.left !== next.left) st.borderLeft = next.left ?? "";
+}
+
+/** 回收池中不再可见/冻结层已隐藏的单元格节点 */
+function removeStalePool(
+  pool: Map<number, PooledCell>,
+  live: Set<number>,
+  onStale?: (key: number, entry: PooledCell) => void
+): void {
+  pool.forEach((entry, key) => {
+    if (live.has(key)) return;
+    if (onStale) onStale(key, entry);
+    else if (entry.node.parentNode) entry.node.parentNode.removeChild(entry.node);
+    pool.delete(key);
+  });
+}
+
+function applyCellBorderUpdate(entry: PooledCell, next: CellBorderCss): void {
+  const prev = entry.borders;
+  if (prev && prev.top === next.top && prev.right === next.right && prev.bottom === next.bottom && prev.left === next.left) {
+    return;
+  }
+  const node = entry.node;
+  node.style.borderTop = next.top ?? "";
+  node.style.borderRight = next.right;
+  node.style.borderBottom = next.bottom;
+  node.style.borderLeft = next.left ?? "";
+  entry.borders = next;
+  if (entry.cache) entry.cache.borders = next;
 }
 
 interface SheetLayout {
@@ -392,6 +494,48 @@ export function fillToCss(fill: string | SheetFill | undefined): string | undefi
   return `${bg} ${patternTileUrl(fg, bg, mask)} 0 0 / 8px 8px repeat`;
 }
 
+/** 单元格最终四边边框 CSS（undefined 表示不设置该边） */
+interface CellBorderCss {
+  top?: string;
+  right: string;
+  bottom: string;
+  left?: string;
+}
+
+/** 汇总单元格四边最终边框：样式默认 → 共享边框覆盖 → 条件格式 dxf 边框 */
+function resolveCellBorderCss(
+  style: SheetStyle | undefined,
+  cf: CfResult | undefined,
+  override: EffectiveBorders | undefined
+): CellBorderCss {
+  const bg = style ? fillToCss(style.fill) : undefined;
+  const out: CellBorderCss = {
+    right: bg ? "none" : `1px solid ${GRID_LINE}`,
+    bottom: bg ? "none" : `1px solid ${GRID_LINE}`
+  };
+  if (style?.border) {
+    const b = style.border;
+    if (b.top) out.top = borderSideCss(b.top);
+    if (b.right) out.right = borderSideCss(b.right);
+    if (b.bottom) out.bottom = borderSideCss(b.bottom);
+    if (b.left) out.left = borderSideCss(b.left);
+  }
+  if (override) {
+    if (override.top !== undefined) out.top = override.top ? borderSideCss(override.top) : "none";
+    if (override.right !== undefined) out.right = override.right ? borderSideCss(override.right) : "none";
+    if (override.bottom !== undefined) out.bottom = override.bottom ? borderSideCss(override.bottom) : "none";
+    if (override.left !== undefined) out.left = override.left ? borderSideCss(override.left) : "none";
+  }
+  const db = cf?.dxf?.border;
+  if (db) {
+    if (db.top) out.top = borderSideCss(db.top);
+    if (db.right) out.right = borderSideCss(db.right);
+    if (db.bottom) out.bottom = borderSideCss(db.bottom);
+    if (db.left) out.left = borderSideCss(db.left);
+  }
+  return out;
+}
+
 interface CellDecor {
   cf?: CfResult;
   comment?: SheetComment;
@@ -441,18 +585,25 @@ function createIconNode(icon: CfIcon): SVGSVGElement {
   return svg;
 }
 
-function createCellNode(
+interface BuiltCellCss {
+  css: ElementStyleMap;
+  borders: CellBorderCss;
+  wrap: boolean;
+  rotation: number;
+}
+
+/** 构造单元格根节点的基础样式（不含数据条/图标/文本/批注等子节点装饰） */
+function buildCellCss(
   cell: SheetCell | undefined,
   style: SheetStyle | undefined,
   x: number,
   y: number,
   w: number,
   h: number,
-  decor?: CellDecor,
-  borderOverride?: EffectiveBorders
-): HTMLDivElement {
-  const cf = decor?.cf;
-  const node = document.createElement("div");
+  cf: CfResult | undefined,
+  borderOverride: EffectiveBorders | undefined,
+  bordersOverride?: CellBorderCss
+): BuiltCellCss {
   const css: ElementStyleMap = {
     position: "absolute",
     left: `${x}px`,
@@ -463,8 +614,6 @@ function createCellNode(
     display: "flex",
     overflow: "hidden",
     padding: "1px 3px",
-    borderRight: `1px solid ${GRID_LINE}`,
-    borderBottom: `1px solid ${GRID_LINE}`,
     fontSize: `${DEFAULT_FONT_PX}px`,
     lineHeight: "1.25",
     color: "#1f2329",
@@ -493,31 +642,11 @@ function createCellNode(
       else if (f.strike) css.textDecoration = "line-through";
       if (f.color) css.color = f.color;
     }
-    if (style.border) {
-      const b = style.border;
-      if (b.top) css.borderTop = borderSideCss(b.top);
-      if (b.right) css.borderRight = borderSideCss(b.right);
-      if (b.bottom) css.borderBottom = borderSideCss(b.bottom);
-      if (b.left) css.borderLeft = borderSideCss(b.left);
-    }
-    // Excel 约定：单元格应用填充（含白色）后不显示默认网格线
-    if (bg) {
-      if (!style.border?.right) css.borderRight = "none";
-      if (!style.border?.bottom) css.borderBottom = "none";
-    }
     alignH = style.alignH;
     alignV = style.alignV;
     wrap = !!style.wrap;
     if (style.indent) css.paddingLeft = `${CELL_PAD_X + style.indent * 9}px`;
     if (style.rotation) rotation = style.rotation;
-  }
-
-  // 共享边框合并结果：null 清掉默认网格线，样式对象覆盖原有四边；无样式单元格也需处理（清掉让出的默认网格线）
-  if (borderOverride) {
-    if (borderOverride.top !== undefined) css.borderTop = borderOverride.top ? borderSideCss(borderOverride.top) : "none";
-    if (borderOverride.right !== undefined) css.borderRight = borderOverride.right ? borderSideCss(borderOverride.right) : "none";
-    if (borderOverride.bottom !== undefined) css.borderBottom = borderOverride.bottom ? borderSideCss(borderOverride.bottom) : "none";
-    if (borderOverride.left !== undefined) css.borderLeft = borderOverride.left ? borderSideCss(borderOverride.left) : "none";
   }
 
   // 条件格式（dxf / 色阶 / 数据条）覆盖
@@ -532,14 +661,15 @@ function createCellNode(
       if (d.underline && d.strike) css.textDecoration = "underline line-through";
       else if (d.underline && !css.textDecoration) css.textDecoration = "underline";
       else if (d.strike && !css.textDecoration) css.textDecoration = "line-through";
-      if (d.border) {
-        if (d.border.top) css.borderTop = borderSideCss(d.border.top);
-        if (d.border.right) css.borderRight = borderSideCss(d.border.right);
-        if (d.border.bottom) css.borderBottom = borderSideCss(d.border.bottom);
-        if (d.border.left) css.borderLeft = borderSideCss(d.border.left);
-      }
     }
   }
+
+  // 四边边框：默认网格线 → 样式边框 → 共享边框合并结果 → 条件格式 dxf 边框
+  const borders = bordersOverride ?? resolveCellBorderCss(style, cf, borderOverride);
+  if (borders.top !== undefined) css.borderTop = borders.top;
+  css.borderRight = borders.right;
+  css.borderBottom = borders.bottom;
+  if (borders.left !== undefined) css.borderLeft = borders.left;
 
   // 未显式指定对齐时按 Excel 约定：数字右对齐，布尔/错误居中，文本左对齐
   if (!alignH) {
@@ -558,6 +688,98 @@ function createCellNode(
     // 旋转文本会溢出边界，必须裁剪
     css.overflow = "hidden";
   }
+  return { css, borders, wrap, rotation };
+}
+
+function createSimpleCellNode(
+  cell: SheetCell | undefined,
+  style: SheetStyle | undefined,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  borderOverride: EffectiveBorders | undefined,
+  bordersOverride?: CellBorderCss
+): RecycledCell {
+  const built = buildCellCss(cell, style, x, y, w, h, undefined, borderOverride, bordersOverride);
+  const node = document.createElement("div");
+  setStyles(node, built.css);
+  const text = cell?.v ?? "";
+  if (text !== "") node.appendChild(document.createTextNode(text));
+  return {
+    node,
+    cache: {
+      style,
+      type: cell?.type,
+      w,
+      h,
+      x,
+      y,
+      borders: built.borders,
+      text
+    }
+  };
+}
+
+function updateSimpleCellNode(
+  node: HTMLDivElement,
+  cache: SimpleCellCache,
+  cell: SheetCell | undefined,
+  style: SheetStyle | undefined,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  borderOverride: EffectiveBorders | undefined,
+  bordersOverride?: CellBorderCss
+): void {
+  const cellType = cell?.type;
+  const text = cell?.v ?? "";
+  if (cache.style === style && cache.type === cellType && cache.w === w && cache.h === h) {
+    if (cache.x !== x) {
+      node.style.left = `${x}px`;
+      cache.x = x;
+    }
+    if (cache.y !== y) {
+      node.style.top = `${y}px`;
+      cache.y = y;
+    }
+    if (bordersOverride) applyBorderCssToNode(node, cache.borders, bordersOverride);
+    if (cache.text !== text) {
+      setNodeText(node, text);
+      cache.text = text;
+    }
+    cache.borders = bordersOverride ?? cache.borders;
+    return;
+  }
+  const built = buildCellCss(cell, style, x, y, w, h, undefined, borderOverride, bordersOverride);
+  node.removeAttribute("style");
+  setStyles(node, built.css);
+  setNodeText(node, text);
+  cache.style = style;
+  cache.type = cellType;
+  cache.w = w;
+  cache.h = h;
+  cache.x = x;
+  cache.y = y;
+  cache.borders = built.borders;
+  cache.text = text;
+}
+
+function createCellNode(
+  cell: SheetCell | undefined,
+  style: SheetStyle | undefined,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  decor?: CellDecor,
+  borderOverride?: EffectiveBorders
+): HTMLDivElement {
+  const cf = decor?.cf;
+  const node = document.createElement("div");
+  const built = buildCellCss(cell, style, x, y, w, h, cf, borderOverride);
+  const { css, wrap, rotation } = built;
   setStyles(node, css);
 
   // 数据条（背景层）
@@ -722,13 +944,26 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
   let touchStartY = 0;
   let onResizeHandler: (() => void) | null = null;
   let commentMap: Map<number, SheetComment> | null = null;
-  // 简单网格（无合并、无边框/填充、无条件格式）的滚动路径：按表坐标复用单元格/表头节点
+  // 可池化网格（无合并单元格）：按表坐标复用单元格/表头节点，滚动时只增删差量并增量更新边框
+  let pooledGrid = false;
   let plainGrid = false;
   let layoutSeq = 0;
-  let lastPlainRangeKey = "";
-  const cellPool = new Map<number, HTMLDivElement>();
+  let lastPooledRangeKey = "";
+  let overlayLayoutSeq = -1;
+  let frozenColHeaderKey = "";
+  let frozenRowHeaderKey = "";
+  let headerShiftX = Number.NaN;
+  let headerShiftY = Number.NaN;
+  const cellPool = new Map<number, PooledCell>();
+  const frozenTopPool = new Map<number, PooledCell>();
+  const frozenLeftPool = new Map<number, PooledCell>();
+  const frozenCornerPool = new Map<number, PooledCell>();
   const colHeaderPool = new Map<number, HTMLDivElement>();
   const rowHeaderPool = new Map<number, HTMLDivElement>();
+  /** 主区简单单元格回收池：按列分桶复用同列节点，避免每帧新建/删除带大量内联样式的 DOM */
+  const cellFreeByCol = new Map<number, RecycledCell[]>();
+  const colHeaderFree: HTMLDivElement[] = [];
+  const rowHeaderFree: HTMLDivElement[] = [];
 
   const raf = (cb: () => void): number => {
     if (typeof requestAnimationFrame === "function") return requestAnimationFrame(cb);
@@ -834,14 +1069,20 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     return doc.styles[idx];
   }
 
-  /** 无合并、无边框/填充样式、无条件格式的网格：边框结果与视口边界无关，可安全复用节点并跳过边框计算 */
+  /** 当前工作表实际用到的样式均无边框/填充且无合并、无条件格式时，网格边框与视口无关，可跳过边框计算 */
   function detectPlainGrid(sheet: SheetData): boolean {
     if (sheet.merges && sheet.merges.length > 0) return false;
     if (sheet.conditionalFormats && sheet.conditionalFormats.length > 0) return false;
     const styles = doc.styles || [];
-    for (let i = 0; i < styles.length; i++) {
-      const st = styles[i];
-      if (st && (st.border || st.fill)) return false;
+    const rows = sheet.rows;
+    for (const rk in rows) {
+      const row = rows[rk];
+      for (const ck in row) {
+        const s = row[ck].s;
+        if (!s) continue;
+        const st = styles[s];
+        if (st && (st.border || st.fill)) return false;
+      }
     }
     return true;
   }
@@ -1038,10 +1279,34 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     return createCellNode(cell, styleFor(cell), x, y, w, h, decor, borderOverride);
   }
 
-  function syncHeaders(): void {
-    if (!scrollEl || !colHeaderInner || !rowHeaderInner) return;
-    colHeaderInner.style.transform = `translateX(${-scrollEl.scrollLeft}px)`;
-    rowHeaderInner.style.transform = `translateY(${-scrollEl.scrollTop}px)`;
+  /** 单元格是否只需根节点 + 纯文本即可表达（无装饰/富文本/换行/旋转/错误三角），可走安全回收路径 */
+  function isSimpleCell(
+    sheet: SheetData,
+    cell: SheetCell | undefined,
+    style: SheetStyle | undefined,
+    key: number
+  ): boolean {
+    if (sheet.conditionalFormats && sheet.conditionalFormats.length > 0) return false;
+    if (sheet.dataValidations && sheet.dataValidations.length > 0) return false;
+    if (commentMap && commentMap.has(key)) return false;
+    if (style && (style.wrap || style.rotation)) return false;
+    if (cell) {
+      if (cell.runs && cell.runs.length > 0) return false;
+      if (isTextStoredNumberOrDate(cell)) return false;
+    }
+    return true;
+  }
+
+  function syncHeaders(sl: number, st: number): void {
+    if (!colHeaderInner || !rowHeaderInner) return;
+    if (headerShiftX !== sl) {
+      headerShiftX = sl;
+      colHeaderInner.style.transform = `translateX(${-sl}px)`;
+    }
+    if (headerShiftY !== st) {
+      headerShiftY = st;
+      rowHeaderInner.style.transform = `translateY(${-st}px)`;
+    }
   }
 
   /**
@@ -1125,9 +1390,15 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     const hasImages = !!images && images.length > 0;
     const hasCharts = !!charts && charts.length > 0;
     if (!hasImages && !hasCharts) {
-      if (overlayEl.childElementCount > 0) clearChildren(overlayEl);
+      if (overlayLayoutSeq !== layoutSeq) {
+        overlayLayoutSeq = layoutSeq;
+        if (overlayEl.childElementCount > 0) clearChildren(overlayEl);
+      }
       return;
     }
+    // 浮动图片/图表固定在表坐标，同一工作表内不随滚动变化，只构建一次
+    if (overlayLayoutSeq === layoutSeq) return;
+    overlayLayoutSeq = layoutSeq;
     const frag = document.createDocumentFragment();
     if (images) for (const img of images) frag.appendChild(createImageNode(img));
     if (charts) for (const chart of charts) frag.appendChild(createChartNode(chart));
@@ -1378,49 +1649,192 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     replaceChildrenWith(chartSheetEl, node);
   }
 
-  /** 简单网格主区增量渲染：仅创建新进入视口的单元格，回收离开视口的节点 */
-  function renderPlainMain(
+  /**
+   * 池化区域渲染：按表坐标复用单元格节点，仅增删视口差量。
+   * 普通网格的边框结果只与该格是否处于渲染范围边界有关：内部格首次计算后可跳过，
+   * 仅边界行/列（含冻结层边界）重算并按需更新四边样式，避免滚动时每帧重建整屏 DOM。
+   */
+  function renderPooled(
+    pool: Map<number, PooledCell>,
+    container: HTMLDivElement,
     L: SheetLayout,
     r1: number,
     r2: number,
     c1: number,
     c2: number,
-    layer: { r1: number; r2: number; c1: number; c2: number }
+    dx: number,
+    dy: number,
+    layer: { r1: number; r2: number; c1: number; c2: number },
+    freeByCol?: Map<number, RecycledCell[]>
   ): void {
-    if (!cellsLayer) return;
+    const sheet = L.sheet;
     const rr1 = Math.max(0, r1, layer.r1);
     const rr2 = Math.min(L.rows - 1, r2, layer.r2);
     const cc1 = Math.max(0, c1, layer.c1);
     const cc2 = Math.min(L.cols - 1, c2, layer.c2);
+    const hasCf = !!(sheet.conditionalFormats && sheet.conditionalFormats.length > 0);
     const live = new Set<number>();
     const frag = document.createDocumentFragment();
+    // 先把即将离开范围的节点按列摘出池，但保留在容器内：同列新单元格可直接原地改写复用，省去 remove/append 与重建层级
+    const staleByCol: Map<number, RecycledCell[]> | null = freeByCol ? new Map() : null;
+    if (staleByCol) {
+      const staleKeys: number[] = [];
+      pool.forEach((entry, key) => {
+        const r = Math.floor(key / COL_KEY_STRIDE);
+        const c = key - r * COL_KEY_STRIDE;
+        const kept =
+          rr1 <= rr2 &&
+          cc1 <= cc2 &&
+          r >= rr1 &&
+          r <= rr2 &&
+          c >= cc1 &&
+          c <= cc2 &&
+          r < L.rows &&
+          c < L.cols &&
+          L.rowHeights[r] > 0 &&
+          L.colWidths[c] > 0;
+        if (!kept) staleKeys.push(key);
+      });
+      for (let i = 0; i < staleKeys.length; i++) {
+        const key = staleKeys[i];
+        const entry = pool.get(key);
+        if (!entry) continue;
+        pool.delete(key);
+        if (entry.cache) {
+          const c = key % COL_KEY_STRIDE;
+          let list = staleByCol.get(c);
+          if (!list) {
+            list = [];
+            staleByCol.set(c, list);
+          }
+          list.push({ node: entry.node, cache: entry.cache });
+        } else if (entry.node.parentNode) {
+          entry.node.parentNode.removeChild(entry.node);
+        }
+      }
+    }
     if (rr1 <= rr2 && cc1 <= cc2) {
       for (let r = rr1; r <= rr2; r++) {
         const rh = L.rowHeights[r];
         if (rh <= 0) continue;
-        const y = L.rowY[r];
+        const y = L.rowY[r] + dy;
         const rowKey = r * COL_KEY_STRIDE;
+        const row = sheet.rows[r];
         for (let c = cc1; c <= cc2; c++) {
           const cw = L.colWidths[c];
           if (cw <= 0) continue;
           const key = rowKey + c;
           live.add(key);
-          let node = cellPool.get(key);
-          if (!node) {
-            node = cellNodeFor(L, r, c, L.colX[c], y, cw, rh, undefined);
-            cellPool.set(key, node);
+          const x = L.colX[c] + dx;
+          const mask = (r === rr1 ? 1 : 0) | (r === rr2 ? 2 : 0) | (c === cc1 ? 4 : 0) | (c === cc2 ? 8 : 0);
+          const entry = pool.get(key);
+          if (!entry) {
+            const cell = row ? row[c] : undefined;
+            const style = styleFor(cell);
+            if (freeByCol && isSimpleCell(sheet, cell, style, key)) {
+              const eb = plainGrid ? undefined : computeEffectiveBorder(L, r, c, cc1, cc2, rr1, rr2, layer);
+              const borders = plainGrid ? undefined : resolveCellBorderCss(style, undefined, eb);
+              let source: RecycledCell | undefined;
+              const sameCol = staleByCol!.get(c);
+              if (sameCol && sameCol.length > 0) source = sameCol.pop();
+              if (!source) {
+                for (const list of staleByCol!.values()) {
+                  if (list.length > 0) {
+                    source = list.pop();
+                    break;
+                  }
+                }
+              }
+              if (!source) {
+                const freeList = freeByCol.get(c);
+                if (freeList && freeList.length > 0) source = freeList.pop();
+              }
+              let node: HTMLDivElement;
+              let cache: SimpleCellCache;
+              if (source) {
+                node = source.node;
+                cache = source.cache;
+                updateSimpleCellNode(node, cache, cell, style, x, y, cw, rh, eb, borders);
+              } else {
+                const made = createSimpleCellNode(cell, style, x, y, cw, rh, eb, borders);
+                node = made.node;
+                cache = made.cache;
+              }
+              pool.set(key, { node, borders: cache.borders, borderMask: mask, x, y, cache });
+              if (node.parentNode !== container) frag.appendChild(node);
+              continue;
+            }
+            const eb = plainGrid ? undefined : computeEffectiveBorder(L, r, c, cc1, cc2, rr1, rr2, layer);
+            const node = cellNodeFor(L, r, c, x, y, cw, rh, eb);
+            let borders: CellBorderCss | undefined;
+            if (!plainGrid) {
+              const cf = hasCf
+                ? evaluateConditionalFormatting(sheet, sheet.conditionalFormats!, doc.dxfs, r, c, cell, doc)
+                : undefined;
+              borders = resolveCellBorderCss(style, cf, eb);
+            }
+            pool.set(key, { node, borders, borderMask: mask, x, y });
             frag.appendChild(node);
-          } else if (node.parentNode !== cellsLayer) {
-            frag.appendChild(node);
+            continue;
           }
+          if (entry.x !== x || entry.y !== y) {
+            entry.node.style.left = `${x}px`;
+            entry.node.style.top = `${y}px`;
+            entry.x = x;
+            entry.y = y;
+            if (entry.cache) {
+              entry.cache.x = x;
+              entry.cache.y = y;
+            }
+          }
+          if (!plainGrid && entry.borderMask !== mask) {
+            const cell = row ? row[c] : undefined;
+            const eb = computeEffectiveBorder(L, r, c, cc1, cc2, rr1, rr2, layer);
+            const cf = hasCf
+              ? evaluateConditionalFormatting(sheet, sheet.conditionalFormats!, doc.dxfs, r, c, cell, doc)
+              : undefined;
+            applyCellBorderUpdate(entry, resolveCellBorderCss(styleFor(cell), cf, eb));
+            entry.borderMask = mask;
+          }
+          if (entry.node.parentNode !== container) frag.appendChild(entry.node);
         }
       }
     }
-    removeStaleNodes(cellPool, live);
-    if (frag.firstChild) cellsLayer.appendChild(frag);
+    if (staleByCol) {
+      staleByCol.forEach((list, col) => {
+        for (let i = 0; i < list.length; i++) {
+          const item = list[i];
+          if (item.node.parentNode) item.node.parentNode.removeChild(item.node);
+          let freeList = freeByCol!.get(col);
+          if (!freeList) {
+            freeList = [];
+            freeByCol!.set(col, freeList);
+          }
+          if (freeList.length < 128) freeList.push(item);
+        }
+      });
+    }
+    removeStalePool(
+      pool,
+      live,
+      freeByCol
+        ? (key, entry) => {
+            if (entry.node.parentNode) entry.node.parentNode.removeChild(entry.node);
+            if (!entry.cache) return;
+            const col = key % COL_KEY_STRIDE;
+            let list = freeByCol.get(col);
+            if (!list) {
+              list = [];
+              freeByCol.set(col, list);
+            }
+            if (list.length < 128) list.push({ node: entry.node, cache: entry.cache });
+          }
+        : undefined
+    );
+    if (frag.firstChild) container.appendChild(frag);
   }
 
-  /** 主表头列标/行号按索引复用节点，滚动时只增删差量 */
+  /** 主表头列标/行号按索引复用节点，滚动时只增删差量；离场节点保留到空闲列表以复用 */
   function renderHeaderPools(L: SheetLayout, rStart: number, rEnd: number, cStart: number, cEnd: number): void {
     if (!colHeaderInner || !rowHeaderInner) return;
     const liveCols = new Set<number>();
@@ -1431,15 +1845,24 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       liveCols.add(c);
       let node = colHeaderPool.get(c);
       if (!node) {
-        node = buildHeaderNode(colName(c), L.colX[c], 0, cw, HEADER_H);
-        node.style.borderBottom = "none";
+        const recycled = colHeaderFree.length > 0 ? colHeaderFree.pop()! : undefined;
+        if (recycled) {
+          refreshHeaderNode(recycled, colName(c), L.colX[c], 0, cw, HEADER_H);
+          node = recycled;
+        } else {
+          node = buildHeaderNode(colName(c), L.colX[c], 0, cw, HEADER_H);
+          node.style.borderBottom = "none";
+        }
         colHeaderPool.set(c, node);
         colFrag.appendChild(node);
       } else if (node.parentNode !== colHeaderInner) {
         colFrag.appendChild(node);
       }
     }
-    removeStaleNodes(colHeaderPool, liveCols);
+    removeStaleNodes(colHeaderPool, liveCols, node => {
+      if (node.parentNode) node.parentNode.removeChild(node);
+      if (colHeaderFree.length < 64) colHeaderFree.push(node);
+    });
     if (colFrag.firstChild) colHeaderInner.appendChild(colFrag);
 
     const liveRows = new Set<number>();
@@ -1450,15 +1873,24 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       liveRows.add(r);
       let node = rowHeaderPool.get(r);
       if (!node) {
-        node = buildHeaderNode(String(r + 1), 0, L.rowY[r], HEADER_W, rh);
-        node.style.borderRight = "none";
+        const recycled = rowHeaderFree.length > 0 ? rowHeaderFree.pop()! : undefined;
+        if (recycled) {
+          refreshHeaderNode(recycled, String(r + 1), 0, L.rowY[r], HEADER_W, rh);
+          node = recycled;
+        } else {
+          node = buildHeaderNode(String(r + 1), 0, L.rowY[r], HEADER_W, rh);
+          node.style.borderRight = "none";
+        }
         rowHeaderPool.set(r, node);
         rowFrag.appendChild(node);
       } else if (node.parentNode !== rowHeaderInner) {
         rowFrag.appendChild(node);
       }
     }
-    removeStaleNodes(rowHeaderPool, liveRows);
+    removeStaleNodes(rowHeaderPool, liveRows, node => {
+      if (node.parentNode) node.parentNode.removeChild(node);
+      if (rowHeaderFree.length < 64) rowHeaderFree.push(node);
+    });
     if (rowFrag.firstChild) rowHeaderInner.appendChild(rowFrag);
   }
 
@@ -1489,26 +1921,38 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     const frozenH = fr > 0 ? L.rowY[fr] : 0;
     const frozenW = fc > 0 ? L.colX[fc] : 0;
 
-    // 简单网格无冻结时，可见范围未变化（在前后缓冲内小幅滚动）无需重建任何单元格，只需同步表头位移
-    if (plainGrid && fr === 0 && fc === 0) {
-      const rangeKey = `${layoutSeq}:${rStart}:${rEnd}:${cStart}:${cEnd}`;
-      if (rangeKey === lastPlainRangeKey) {
-        syncHeaders();
+    // 可池化网格：可见行列范围与影响冻结层位移的滚动量都未变化时无需更新任何节点，只需同步表头位移
+    if (pooledGrid) {
+      const rangeKey = `${layoutSeq}:${rStart}:${rEnd}:${cStart}:${cEnd}:${fr > 0 ? sl : 0}:${fc > 0 ? st : 0}`;
+      if (rangeKey === lastPooledRangeKey) {
+        syncHeaders(sl, st);
         return;
       }
-      lastPlainRangeKey = rangeKey;
+      lastPooledRangeKey = rangeKey;
     } else {
-      lastPlainRangeKey = "";
+      lastPooledRangeKey = "";
     }
 
     // 1) 主区（非冻结区）
-    if (plainGrid) {
-      renderPlainMain(L, rStart, rEnd, cStart, cEnd, {
-        r1: fr,
-        r2: L.rows - 1,
-        c1: fc,
-        c2: L.cols - 1
-      });
+    if (pooledGrid) {
+      renderPooled(
+        cellPool,
+        cellsLayer,
+        L,
+        rStart,
+        rEnd,
+        cStart,
+        cEnd,
+        0,
+        0,
+        {
+          r1: fr,
+          r2: L.rows - 1,
+          c1: fc,
+          c2: L.cols - 1
+        },
+        cellFreeByCol
+      );
     } else {
       const frag = document.createDocumentFragment();
       renderRegion(frag, L, rStart, rEnd, cStart, cEnd, 0, 0, {
@@ -1526,14 +1970,14 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       if (fr > 0) {
         frozenTopLayer.style.display = "";
         frozenTopLayer.style.height = `${frozenH}px`;
-        const tf = document.createDocumentFragment();
-        renderRegion(tf, L, 0, fr - 1, cStart, cEnd, -sl, 0, {
-          r1: 0,
-          r2: fr - 1,
-          c1: fc,
-          c2: L.cols - 1
-        });
-        replaceChildrenWith(frozenTopInner, tf);
+        const layer = { r1: 0, r2: fr - 1, c1: fc, c2: L.cols - 1 };
+        if (pooledGrid) {
+          renderPooled(frozenTopPool, frozenTopInner, L, 0, fr - 1, cStart, cEnd, -sl, 0, layer);
+        } else {
+          const tf = document.createDocumentFragment();
+          renderRegion(tf, L, 0, fr - 1, cStart, cEnd, -sl, 0, layer);
+          replaceChildrenWith(frozenTopInner, tf);
+        }
       } else {
         frozenTopLayer.style.display = "none";
         clearChildren(frozenTopInner);
@@ -1545,14 +1989,14 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
         frozenLeftLayer.style.width = `${frozenW}px`;
         frozenLeftLayer.style.top = `${HEADER_H + frozenH}px`;
         frozenLeftLayer.style.height = `calc(100% - ${HEADER_H + frozenH}px)`;
-        const lf = document.createDocumentFragment();
-        renderRegion(lf, L, rStart, rEnd, 0, fc - 1, 0, -frozenH - st, {
-          r1: fr,
-          r2: L.rows - 1,
-          c1: 0,
-          c2: fc - 1
-        });
-        replaceChildrenWith(frozenLeftInner, lf);
+        const layer = { r1: fr, r2: L.rows - 1, c1: 0, c2: fc - 1 };
+        if (pooledGrid) {
+          renderPooled(frozenLeftPool, frozenLeftInner, L, rStart, rEnd, 0, fc - 1, 0, -frozenH - st, layer);
+        } else {
+          const lf = document.createDocumentFragment();
+          renderRegion(lf, L, rStart, rEnd, 0, fc - 1, 0, -frozenH - st, layer);
+          replaceChildrenWith(frozenLeftInner, lf);
+        }
       } else {
         frozenLeftLayer.style.display = "none";
         clearChildren(frozenLeftInner);
@@ -1563,52 +2007,62 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
         frozenCornerLayer.style.display = "";
         frozenCornerLayer.style.width = `${frozenW}px`;
         frozenCornerLayer.style.height = `${frozenH}px`;
-        const cf = document.createDocumentFragment();
-        renderRegion(cf, L, 0, fr - 1, 0, fc - 1, 0, 0, {
-          r1: 0,
-          r2: fr - 1,
-          c1: 0,
-          c2: fc - 1
-        });
-        replaceChildrenWith(frozenCornerInner, cf);
+        const layer = { r1: 0, r2: fr - 1, c1: 0, c2: fc - 1 };
+        if (pooledGrid) {
+          renderPooled(frozenCornerPool, frozenCornerInner, L, 0, fr - 1, 0, fc - 1, 0, 0, layer);
+        } else {
+          const cf = document.createDocumentFragment();
+          renderRegion(cf, L, 0, fr - 1, 0, fc - 1, 0, 0, layer);
+          replaceChildrenWith(frozenCornerInner, cf);
+        }
       } else {
         frozenCornerLayer.style.display = "none";
         clearChildren(frozenCornerInner);
       }
     }
-    // 冻结表头
+    // 冻结表头（随工作表固定，不随滚动变化）
     if (frozenColHeaderLayer && frozenColHeaderInner) {
       if (fc > 0) {
         frozenColHeaderLayer.style.display = "";
         frozenColHeaderLayer.style.width = `${frozenW}px`;
-        const hf = document.createDocumentFragment();
-        for (let c = 0; c < fc; c++) {
-          const cw = L.colWidths[c];
-          if (cw <= 0) continue;
-          hf.appendChild(buildHeaderNode(colName(c), L.colX[c], 0, cw, HEADER_H));
+        const hk = `${layoutSeq}:${fc}`;
+        if (hk !== frozenColHeaderKey) {
+          frozenColHeaderKey = hk;
+          const hf = document.createDocumentFragment();
+          for (let c = 0; c < fc; c++) {
+            const cw = L.colWidths[c];
+            if (cw <= 0) continue;
+            hf.appendChild(buildHeaderNode(colName(c), L.colX[c], 0, cw, HEADER_H));
+          }
+          replaceChildrenWith(frozenColHeaderInner, hf);
         }
-        replaceChildrenWith(frozenColHeaderInner, hf);
       } else {
         frozenColHeaderLayer.style.display = "none";
         clearChildren(frozenColHeaderInner);
+        frozenColHeaderKey = "";
       }
     }
     if (frozenRowHeaderLayer && frozenRowHeaderInner) {
       if (fr > 0) {
         frozenRowHeaderLayer.style.display = "";
         frozenRowHeaderLayer.style.height = `${frozenH}px`;
-        const hf = document.createDocumentFragment();
-        for (let r = 0; r < fr; r++) {
-          const rh = L.rowHeights[r];
-          if (rh <= 0) continue;
-          const node = buildHeaderNode(String(r + 1), 0, L.rowY[r], HEADER_W, rh);
-          node.style.borderRight = "none";
-          hf.appendChild(node);
+        const hk = `${layoutSeq}:${fr}`;
+        if (hk !== frozenRowHeaderKey) {
+          frozenRowHeaderKey = hk;
+          const hf = document.createDocumentFragment();
+          for (let r = 0; r < fr; r++) {
+            const rh = L.rowHeights[r];
+            if (rh <= 0) continue;
+            const node = buildHeaderNode(String(r + 1), 0, L.rowY[r], HEADER_W, rh);
+            node.style.borderRight = "none";
+            hf.appendChild(node);
+          }
+          replaceChildrenWith(frozenRowHeaderInner, hf);
         }
-        replaceChildrenWith(frozenRowHeaderInner, hf);
       } else {
         frozenRowHeaderLayer.style.display = "none";
         clearChildren(frozenRowHeaderInner);
+        frozenRowHeaderKey = "";
       }
     }
 
@@ -1618,7 +2072,7 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     // 4) 浮动图片
     renderImages(L);
 
-    syncHeaders();
+    syncHeaders(sl, st);
   }
 
   function scheduleRender(): void {
@@ -1651,15 +2105,29 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     activeIdx = Math.max(0, Math.min(doc.sheets.length - 1, idx));
     const sheet = doc.sheets[activeIdx];
     layout = buildLayout(sheet);
-    plainGrid = detectPlainGrid(sheet);
+    pooledGrid = !(sheet.merges && sheet.merges.length > 0);
+    plainGrid = pooledGrid && detectPlainGrid(sheet);
     layoutSeq++;
-    lastPlainRangeKey = "";
+    lastPooledRangeKey = "";
+    frozenColHeaderKey = "";
+    frozenRowHeaderKey = "";
     cellPool.clear();
+    frozenTopPool.clear();
+    frozenLeftPool.clear();
+    frozenCornerPool.clear();
     colHeaderPool.clear();
     rowHeaderPool.clear();
+    cellFreeByCol.clear();
+    colHeaderFree.length = 0;
+    rowHeaderFree.length = 0;
     if (cellsLayer) clearChildren(cellsLayer);
     if (colHeaderInner) clearChildren(colHeaderInner);
     if (rowHeaderInner) clearChildren(rowHeaderInner);
+    if (frozenTopInner) clearChildren(frozenTopInner);
+    if (frozenLeftInner) clearChildren(frozenLeftInner);
+    if (frozenCornerInner) clearChildren(frozenCornerInner);
+    if (frozenColHeaderInner) clearChildren(frozenColHeaderInner);
+    if (frozenRowHeaderInner) clearChildren(frozenRowHeaderInner);
     commentMap = null;
     if (sheet.comments && sheet.comments.length > 0) {
       commentMap = new Map<number, SheetComment>();
@@ -1673,6 +2141,8 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     contentEl.style.height = `${HEADER_H + layout.totalH}px`;
     colHeaderInner.style.transform = "translateX(0px)";
     rowHeaderInner.style.transform = "translateY(0px)";
+    headerShiftX = 0;
+    headerShiftY = 0;
     renderVisible();
   }
 
@@ -1716,11 +2186,23 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     frozenRowHeaderLayer = frozenRowHeaderInner = null;
     layout = null;
     commentMap = null;
+    pooledGrid = false;
     plainGrid = false;
-    lastPlainRangeKey = "";
+    lastPooledRangeKey = "";
+    overlayLayoutSeq = -1;
+    frozenColHeaderKey = "";
+    frozenRowHeaderKey = "";
+    headerShiftX = Number.NaN;
+    headerShiftY = Number.NaN;
     cellPool.clear();
+    frozenTopPool.clear();
+    frozenLeftPool.clear();
+    frozenCornerPool.clear();
     colHeaderPool.clear();
     rowHeaderPool.clear();
+    cellFreeByCol.clear();
+    colHeaderFree.length = 0;
+    rowHeaderFree.length = 0;
   }
 
   return {
@@ -1983,7 +2465,6 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       root.appendChild(outer);
 
       onScrollHandler = (): void => {
-        syncHeaders();
         scheduleRender();
       };
       scrollEl.addEventListener("scroll", onScrollHandler, { passive: true });

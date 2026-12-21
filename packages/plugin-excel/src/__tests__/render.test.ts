@@ -1292,4 +1292,95 @@ describe("sheet 渲染器", () => {
     renderer.destroy?.();
     container.remove();
   });
+
+  it("带边框与冻结行的大表滚动时复用单元格与冻结行节点，仅增删视口差量", async () => {
+    const thin = { style: "thin", color: "#1f2329" };
+    const box = { top: thin, right: thin, bottom: thin, left: thin };
+    const rows: Record<number, Record<number, { v: string; s?: number; type?: "n" | "s" }>> = {};
+    for (let r = 0; r < 3000; r++) {
+      rows[r] = { 0: { v: String(r + 1), s: 1, type: "n" }, 1: { v: `产品-${r}`, s: 1, type: "s" } };
+    }
+    const doc: WorkbookDoc = {
+      format: "xlsx",
+      styles: [{}, { border: box }],
+      sheets: [
+        {
+          name: "大表",
+          rows,
+          freeze: { rows: 1 },
+          defaultColWidthPx: 64,
+          defaultRowHeightPx: 16,
+          maxRow: 2999,
+          maxCol: 1
+        }
+      ]
+    };
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const renderer = createSheetRenderer(doc, makeHost(container));
+    renderer.render();
+
+    const cellOf = (text: string): HTMLDivElement =>
+      Array.from(container.querySelectorAll("div")).find(
+        d => d.textContent === text && d.style.position === "absolute"
+      ) as HTMLDivElement;
+    const scroller = Array.from(container.querySelectorAll("div")).find(
+      d => d.style.overflow === "auto"
+    ) as HTMLDivElement;
+    expect(scroller).toBeTruthy();
+
+    const frozenRowCell = cellOf("产品-0");
+    const midCell = cellOf("产品-5");
+    const lateCell = cellOf("产品-260");
+    expect(frozenRowCell).toBeTruthy();
+    expect(midCell).toBeTruthy();
+    expect(lateCell).toBeUndefined();
+
+    const side = (node: HTMLDivElement, s: "Top" | "Right" | "Bottom" | "Left"): string => {
+      const st = node.style as unknown as Record<string, string>;
+      const style = st[`border${s}Style`];
+      if (!style || style === "none") return "none";
+      return `${st[`border${s}Width`]} ${style} ${st[`border${s}Color`]}`;
+    };
+    const solid = "1px solid rgb(31, 35, 41)";
+    // 内部格：右边与底边保留（由本格绘制），上边与左边让给上方/左侧邻居
+    expect([side(midCell, "Top"), side(midCell, "Right"), side(midCell, "Bottom"), side(midCell, "Left")]).toEqual([
+      "none",
+      solid,
+      solid,
+      "none"
+    ]);
+
+    // 小幅滚动（仍在缓冲范围内）：节点实例保持不变
+    scroller.scrollTop = 100;
+    scroller.dispatchEvent(new Event("scroll"));
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(cellOf("产品-0")).toBe(frozenRowCell);
+    expect(cellOf("产品-5")).toBe(midCell);
+    expect([side(midCell, "Bottom"), side(midCell, "Left")]).toEqual([solid, "none"]);
+
+    // 大跨度滚动：旧行节点原地回收改写，新行直接复用旧节点，不产生 cellsLayer 的移除/重插
+    const cellsLayer = midCell.parentElement!;
+    const removedChildren: Node[] = [];
+    const observer = new MutationObserver(records => {
+      for (const rec of records) {
+        for (const n of Array.from(rec.removedNodes)) removedChildren.push(n);
+      }
+    });
+    observer.observe(cellsLayer, { childList: true });
+    scroller.scrollTop = 4000;
+    scroller.dispatchEvent(new Event("scroll"));
+    await new Promise(resolve => setTimeout(resolve, 60));
+    observer.disconnect();
+    expect(cellOf("产品-5")).toBeUndefined();
+    expect(cellOf("产品-260")).toBeTruthy();
+    expect(cellOf("产品-0")).toBe(frozenRowCell);
+    expect(midCell.isConnected).toBe(true);
+    expect(midCell.textContent).not.toBe("产品-5");
+    expect(removedChildren).toHaveLength(0);
+    expect(side(frozenRowCell, "Bottom")).toBe(solid);
+
+    renderer.destroy?.();
+    container.remove();
+  });
 });
