@@ -13,7 +13,7 @@ import {
 import { buildZip } from "../../../../test-utils/zip-builder";
 import type { ArchiveDoc } from "../model";
 import { parseArchive } from "../parse";
-import { createArchiveRenderer } from "../render";
+import { classifyArchiveFileIcon, createArchiveRenderer } from "../render";
 import type { RarExtractor } from "../rar";
 
 const rarState = vi.hoisted(() => ({
@@ -132,7 +132,7 @@ function messageText(container: HTMLElement): string {
 }
 
 function messageHidden(container: HTMLElement): boolean {
-  return container.querySelector<HTMLElement>(".openloom-fileviewer-archive-message")?.hidden ?? false;
+  return container.querySelector<HTMLElement>(".openloom-fileviewer-archive-message")?.hidden === true;
 }
 
 const te = new TextEncoder();
@@ -570,6 +570,80 @@ describe("createArchiveRenderer", () => {
     const nameRule = css.match(/\.openloom-fileviewer-archive-name \{[^}]*\}/)?.[0] ?? "";
     expect(nameRule).toContain("flex:0 0 auto");
     expect(nameRule).not.toContain("ellipsis");
+    renderer.destroy?.();
+  });
+
+  it("按文件类别为目录树节点分配图标：同类扩展共用图标，不同类别图标不同", () => {
+    expect(classifyArchiveFileIcon("pack.zip")).toBe("archive");
+    expect(classifyArchiveFileIcon("pack.rar")).toBe("archive");
+    expect(classifyArchiveFileIcon("pack.tar.gz")).toBe("archive");
+    expect(classifyArchiveFileIcon("readme.txt")).toBe("text");
+    expect(classifyArchiveFileIcon("notes.md")).toBe("text");
+    expect(classifyArchiveFileIcon("app.ts")).toBe("text");
+    expect(classifyArchiveFileIcon("ui/index.html")).toBe("text");
+    expect(classifyArchiveFileIcon("Makefile")).toBe("text");
+    expect(classifyArchiveFileIcon("dir/.env")).toBe("text");
+    expect(classifyArchiveFileIcon("data.csv")).toBe("excel");
+    expect(classifyArchiveFileIcon("report.docx")).toBe("word");
+    expect(classifyArchiveFileIcon("sheet.xlsx")).toBe("excel");
+    expect(classifyArchiveFileIcon("deck.pptx")).toBe("ppt");
+    expect(classifyArchiveFileIcon("doc.pdf")).toBe("pdf");
+    expect(classifyArchiveFileIcon("photo.PNG")).toBe("image");
+    expect(classifyArchiveFileIcon("clip.mp3")).toBe("audio");
+    expect(classifyArchiveFileIcon("movie.mp4")).toBe("video");
+    expect(classifyArchiveFileIcon("unknown.bin")).toBe("file");
+    expect(classifyArchiveFileIcon("noext")).toBe("file");
+
+    const doc: ArchiveDoc = {
+      format: "zip",
+      fileCount: 7,
+      dirCount: 1,
+      totalSize: 7,
+      entries: [
+        {
+          name: "sub",
+          path: "sub",
+          isDir: true,
+          size: 0,
+          children: [
+            { name: "a.txt", path: "sub/a.txt", raw: "sub/a.txt", isDir: false, size: 1 },
+            { name: "b.txt", path: "sub/b.txt", raw: "sub/b.txt", isDir: false, size: 1 },
+            { name: "c.zip", path: "sub/c.zip", raw: "sub/c.zip", isDir: false, size: 1 },
+            { name: "d.rar", path: "sub/d.rar", raw: "sub/d.rar", isDir: false, size: 1 }
+          ]
+        },
+        { name: "e.pdf", path: "e.pdf", raw: "e.pdf", isDir: false, size: 1 },
+        { name: "f.png", path: "f.png", raw: "f.png", isDir: false, size: 1 },
+        { name: "g.bin", path: "g.bin", raw: "g.bin", isDir: false, size: 1 }
+      ]
+    };
+    const { host, container } = makeHost({ source: new Uint8Array(0), name: "icons.zip" });
+    const renderer = createArchiveRenderer(doc, host);
+    renderer.render();
+
+    const iconOf = (text: string): SVGSVGElement => {
+      const icon = findNode(container, text).querySelector<SVGSVGElement>("svg.openloom-fileviewer-archive-icon");
+      if (!icon) throw new Error(`未找到图标：${text}`);
+      return icon;
+    };
+
+    expect(iconOf("sub").classList.contains("is-file")).toBe(false);
+    expect(iconOf("a.txt").getAttribute("class")).toBe("openloom-fileviewer-archive-icon is-text");
+    expect(iconOf("b.txt").getAttribute("class")).toBe(iconOf("a.txt").getAttribute("class"));
+    expect(iconOf("c.zip").getAttribute("class")).toBe("openloom-fileviewer-archive-icon is-archive");
+    expect(iconOf("d.rar").getAttribute("class")).toBe(iconOf("c.zip").getAttribute("class"));
+    expect(iconOf("e.pdf").getAttribute("class")).toBe("openloom-fileviewer-archive-icon is-pdf");
+    expect(iconOf("f.png").getAttribute("class")).toBe("openloom-fileviewer-archive-icon is-image");
+    expect(iconOf("g.bin").getAttribute("class")).toBe("openloom-fileviewer-archive-icon is-file");
+    const pathsOf = (svg: SVGSVGElement): string =>
+      Array.from(svg.querySelectorAll("path"))
+        .map(p => p.getAttribute("d") ?? "")
+        .join("|");
+    // 同类共用同一套路径，不同类别路径不同
+    expect(pathsOf(iconOf("a.txt"))).toBe(pathsOf(iconOf("b.txt")));
+    expect(pathsOf(iconOf("c.zip"))).toBe(pathsOf(iconOf("d.rar")));
+    expect(pathsOf(iconOf("a.txt"))).not.toBe(pathsOf(iconOf("c.zip")));
+    expect(pathsOf(iconOf("a.txt"))).not.toBe(pathsOf(iconOf("g.bin")));
     renderer.destroy?.();
   });
 

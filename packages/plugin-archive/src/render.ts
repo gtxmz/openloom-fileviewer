@@ -1,5 +1,6 @@
 import {
   OpenLoomFileViewerError,
+  TEXT_PLUGIN_FORMATS,
   ZipArchive,
   resolveLimits,
   type EmbeddedPreviewHandle,
@@ -53,6 +54,15 @@ function ensureStyle(): void {
 .openloom-fileviewer-archive-chevron.is-placeholder { visibility:hidden; }
 .openloom-fileviewer-archive-icon { flex:0 0 auto; width:15px; height:15px; margin-right:6px; }
 .openloom-fileviewer-archive-node.is-dir .openloom-fileviewer-archive-icon { color:#d99a26; }
+.openloom-fileviewer-archive-icon.is-archive { color:#7c5cd6; }
+.openloom-fileviewer-archive-icon.is-text { color:#6b7a90; }
+.openloom-fileviewer-archive-icon.is-image { color:#0d9488; }
+.openloom-fileviewer-archive-icon.is-pdf { color:#e5484d; }
+.openloom-fileviewer-archive-icon.is-word { color:#2b6ff6; }
+.openloom-fileviewer-archive-icon.is-excel { color:#1f9d55; }
+.openloom-fileviewer-archive-icon.is-ppt { color:#d97706; }
+.openloom-fileviewer-archive-icon.is-audio { color:#d6418f; }
+.openloom-fileviewer-archive-icon.is-video { color:#0891c2; }
 .openloom-fileviewer-archive-icon.is-file { color:#7a8699; }
 .openloom-fileviewer-archive-name { flex:0 0 auto; }
 .openloom-fileviewer-archive-lock { flex:0 0 auto; margin-left:6px; padding:0 5px; border-radius:3px; background:#fef3c7; color:#92400e; font-size:10px; line-height:16px; }
@@ -111,15 +121,137 @@ function stripGzipSuffix(name?: string): string {
   return stripped || base;
 }
 
-type IconKind = "chevron" | "folder" | "file";
+export type ArchiveFileIconCategory =
+  | "archive"
+  | "text"
+  | "image"
+  | "pdf"
+  | "word"
+  | "excel"
+  | "ppt"
+  | "audio"
+  | "video"
+  | "file";
+
+type IconKind = "chevron" | "folder" | ArchiveFileIconCategory;
 
 const ICON_PATHS: Record<IconKind, string[]> = {
   chevron: ["M6 3.2 10.8 8 6 12.8"],
   folder: [
     "M1.8 4.2c0-.6.45-1.05 1.05-1.05h3.1l1.35 1.4h5.85c.6 0 1.05.45 1.05 1.05v5.95c0 .6-.45 1.05-1.05 1.05H2.85c-.6 0-1.05-.45-1.05-1.05V4.2Z"
   ],
-  file: ["M4.2 1.8h4.9l2.7 2.7v9.7H4.2V1.8Z", "M9 1.8v2.9h2.8"]
+  file: ["M4.2 1.8h4.9l2.7 2.7v9.7H4.2V1.8Z", "M9 1.8v2.9h2.8"],
+  archive: [
+    "M4.2 1.8h4.9l2.7 2.7v9.7H4.2V1.8Z",
+    "M9 1.8v2.9h2.8",
+    "M8 6.4v1",
+    "M8 8.5v1",
+    "M8 10.6v1.4"
+  ],
+  text: [
+    "M4.2 1.8h4.9l2.7 2.7v9.7H4.2V1.8Z",
+    "M9 1.8v2.9h2.8",
+    "M6 7h4",
+    "M6 9.2h4",
+    "M6 11.4h2.6"
+  ],
+  image: [
+    "M2.2 3.4h11.6v9.2H2.2V3.4Z",
+    "M2.6 11.4l3.2-3.2 2 2 2.2-2.4 3.4 3.6",
+    "M6.4 6.1a1.1 1.1 0 1 1-2.2 0 1.1 1.1 0 0 1 2.2 0Z"
+  ],
+  pdf: [
+    "M4.2 1.8h4.9l2.7 2.7v9.7H4.2V1.8Z",
+    "M9 1.8v2.9h2.8",
+    "M6.4 11.8V7h1.5a1.45 1.45 0 0 1 0 2.9H6.4"
+  ],
+  word: [
+    "M4.2 1.8h4.9l2.7 2.7v9.7H4.2V1.8Z",
+    "M9 1.8v2.9h2.8",
+    "M5.8 7.3 7 11.3l1.2-2.6 1.2 2.6 1.2-4"
+  ],
+  excel: [
+    "M4.2 1.8h4.9l2.7 2.7v9.7H4.2V1.8Z",
+    "M9 1.8v2.9h2.8",
+    "M6 7.2h4.1v4H6v-4Z",
+    "M6 9.2h4.1",
+    "M8.05 7.2v4"
+  ],
+  ppt: [
+    "M2.4 3.2h11.2v7.6H2.4V3.2Z",
+    "M8 10.8v2.3",
+    "M5.8 13.5h4.4",
+    "M6.9 5.5v3.2l2.9-1.6-2.9-1.6Z"
+  ],
+  audio: [
+    "M5.5 11.4V4.4l5.5-1.2v7",
+    "M3.9 11.4a1.6 1.4 0 1 0 3.2 0 1.6 1.4 0 1 0-3.2 0Z",
+    "M9.4 10.2a1.6 1.4 0 1 0 3.2 0 1.6 1.4 0 1 0-3.2 0Z"
+  ],
+  video: ["M2.2 4.2h11.6v7.6H2.2V4.2Z", "M6.7 6.2v3.6l3.2-1.8-3.2-1.8Z"]
 };
+
+const ARCHIVE_ICON_EXTS = new Set([
+  "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "tbz2", "xz", "txz", "z", "zst", "lz", "lzma",
+  "cab", "iso", "jar", "war", "ear", "apk", "ipa", "crx", "xpi"
+]);
+const WORD_ICON_EXTS = new Set(["doc", "docx", "docm", "dot", "dotx", "rtf", "odt", "wps"]);
+const EXCEL_ICON_EXTS = new Set(["xls", "xlsx", "xlsm", "xlsb", "xlt", "xltx", "ods", "csv", "tsv", "et"]);
+const PPT_ICON_EXTS = new Set(["ppt", "pptx", "pptm", "pps", "ppsx", "pot", "potx", "odp", "dps"]);
+const IMAGE_ICON_EXTS = new Set([
+  "png", "jpg", "jpeg", "jpe", "jfif", "gif", "bmp", "webp", "svg", "ico", "cur", "tif", "tiff",
+  "emf", "wmf", "pict", "pct", "avif", "heic", "heif", "psd"
+]);
+const AUDIO_ICON_EXTS = new Set(["mp3", "wav", "flac", "aac", "ogg", "oga", "m4a", "wma", "opus", "mid", "midi", "aiff", "ape"]);
+const VIDEO_ICON_EXTS = new Set(["mp4", "m4v", "avi", "mkv", "mov", "wmv", "flv", "webm", "mpg", "mpeg", "3gp", "rmvb"]);
+const TEXT_ICON_EXTS = new Set(TEXT_PLUGIN_FORMATS);
+
+function isTextSpecialBaseName(base: string): boolean {
+  return (
+    base === "dockerfile" ||
+    base.indexOf("dockerfile.") === 0 ||
+    base === "makefile" ||
+    base === "gnumakefile" ||
+    base === "bsdmakefile" ||
+    base === "rakefile" ||
+    base === "gemfile" ||
+    base === "vagrantfile" ||
+    base.indexOf("jenkinsfile") === 0 ||
+    base === ".env" ||
+    base.indexOf(".env.") === 0 ||
+    base === ".editorconfig" ||
+    base === ".npmrc" ||
+    base === ".yarnrc" ||
+    base === ".gitconfig" ||
+    base === ".pypirc" ||
+    base === ".htaccess" ||
+    base === ".bashrc" ||
+    base === ".zshrc" ||
+    base === ".profile" ||
+    base === ".bash_profile" ||
+    base === ".zprofile"
+  );
+}
+
+/** 按文件名归类压缩包文件树图标：同类扩展共用一个图标，未知类型归入通用文件 */
+export function classifyArchiveFileIcon(name: string): ArchiveFileIconCategory {
+  const base = (name.replace(/\\/g, "/").split("/").pop() ?? "").toLowerCase();
+  if (!base) return "file";
+  if (isTextSpecialBaseName(base)) return "text";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot >= base.length - 1) return "file";
+  const ext = base.slice(dot + 1);
+  if (ARCHIVE_ICON_EXTS.has(ext)) return "archive";
+  if (ext === "pdf") return "pdf";
+  if (WORD_ICON_EXTS.has(ext)) return "word";
+  if (EXCEL_ICON_EXTS.has(ext)) return "excel";
+  if (PPT_ICON_EXTS.has(ext)) return "ppt";
+  if (IMAGE_ICON_EXTS.has(ext)) return "image";
+  if (AUDIO_ICON_EXTS.has(ext)) return "audio";
+  if (VIDEO_ICON_EXTS.has(ext)) return "video";
+  if (TEXT_ICON_EXTS.has(ext)) return "text";
+  return "file";
+}
 
 function createIcon(kind: IconKind, className: string): SVGSVGElement {
   const svg = document.createElementNS(SVG_NS, "svg");
@@ -645,8 +777,9 @@ export function createArchiveRenderer(doc: ArchiveDoc, host: RenderHost): Render
       btn.appendChild(createIcon("chevron", "openloom-fileviewer-archive-chevron"));
       btn.appendChild(createIcon("folder", "openloom-fileviewer-archive-icon"));
     } else {
+      const category = classifyArchiveFileIcon(displayName);
       btn.appendChild(createIcon("chevron", "openloom-fileviewer-archive-chevron is-placeholder"));
-      btn.appendChild(createIcon("file", "openloom-fileviewer-archive-icon is-file"));
+      btn.appendChild(createIcon(category, `openloom-fileviewer-archive-icon is-${category}`));
       btn.setAttribute("aria-selected", "false");
     }
     const nameEl = document.createElement("span");
