@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-excel",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "OpenLoom FileViewer 表格插件：电子表格只读预览（工作簿模型 + 虚拟滚动表格渲染器）",
   "type": "module",
   "license": "Apache-2.0",

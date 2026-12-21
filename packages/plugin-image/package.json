@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-image",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "OpenLoom FileViewer 图片插件：图片文件只读预览",
   "type": "module",
   "license": "Apache-2.0",

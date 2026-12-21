@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-archive",
-  "version": "0.0.1",
+  "version": "0.0.2",
   "description": "OpenLoom FileViewer 压缩包插件：压缩包目录树与包内文件只读预览",
   "type": "module",
   "license": "Apache-2.0",
