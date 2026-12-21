@@ -28,6 +28,7 @@ import type {
   SheetStyle,
   WorkbookDoc
 } from "./model";
+import { MAX_SHEET_ROWS } from "./model";
 import { evaluateConditionalFormatting, iconShapes, ICON_SVG_SIZE, SVG_NS, type CfIcon, type CfResult } from "./conditional";
 import { resolveDvList } from "./formula";
 import { detectImageMime } from "./imageMime";
@@ -48,7 +49,7 @@ const WRAP_LINE_HEIGHT = 1.3;
 const MIN_COLS = 10;
 const MIN_ROWS = 20;
 const MAX_COLS = 16384;
-const MAX_ROWS = 200000;
+const MAX_ROWS = MAX_SHEET_ROWS;
 const SLACK_PX = 80;
 const COL_KEY_STRIDE = 16384;
 
@@ -61,6 +62,15 @@ function clearChildren(el: Element): void {
 function replaceChildrenWith(el: Element, ...nodes: Node[]): void {
   clearChildren(el);
   for (let i = 0; i < nodes.length; i++) el.appendChild(nodes[i]);
+}
+
+/** 将节点池中不在当前可见集合内的节点从 DOM 移除并回收 */
+function removeStaleNodes(pool: Map<number, HTMLDivElement>, live: Set<number>): void {
+  pool.forEach((node, key) => {
+    if (live.has(key)) return;
+    if (node.parentNode) node.parentNode.removeChild(node);
+    pool.delete(key);
+  });
 }
 
 interface SheetLayout {
@@ -712,6 +722,13 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
   let touchStartY = 0;
   let onResizeHandler: (() => void) | null = null;
   let commentMap: Map<number, SheetComment> | null = null;
+  // 简单网格（无合并、无边框/填充、无条件格式）的滚动路径：按表坐标复用单元格/表头节点
+  let plainGrid = false;
+  let layoutSeq = 0;
+  let lastPlainRangeKey = "";
+  const cellPool = new Map<number, HTMLDivElement>();
+  const colHeaderPool = new Map<number, HTMLDivElement>();
+  const rowHeaderPool = new Map<number, HTMLDivElement>();
 
   const raf = (cb: () => void): number => {
     if (typeof requestAnimationFrame === "function") return requestAnimationFrame(cb);
@@ -815,6 +832,18 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     if (!cell) return undefined;
     const idx = cell.s ?? 0;
     return doc.styles[idx];
+  }
+
+  /** 无合并、无边框/填充样式、无条件格式的网格：边框结果与视口边界无关，可安全复用节点并跳过边框计算 */
+  function detectPlainGrid(sheet: SheetData): boolean {
+    if (sheet.merges && sheet.merges.length > 0) return false;
+    if (sheet.conditionalFormats && sheet.conditionalFormats.length > 0) return false;
+    const styles = doc.styles || [];
+    for (let i = 0; i < styles.length; i++) {
+      const st = styles[i];
+      if (st && (st.border || st.fill)) return false;
+    }
+    return true;
   }
 
   /** 指定坐标（合并区域内取主格）是否有可见填充：Excel 中有填充的单元格不显示默认网格线 */
@@ -1071,7 +1100,7 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
         const cw = L.colWidths[c];
         if (cw <= 0) continue;
         if (mergedKeys && mergedKeys.has(rowKey + c)) continue;
-        const eb = computeEffectiveBorder(L, r, c, cc1, cc2, rr1, rr2, layer);
+        const eb = plainGrid ? undefined : computeEffectiveBorder(L, r, c, cc1, cc2, rr1, rr2, layer);
         frag.appendChild(cellNodeFor(L, r, c, L.colX[c] + dx, y, cw, rh, eb));
       }
     }
@@ -1349,6 +1378,90 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     replaceChildrenWith(chartSheetEl, node);
   }
 
+  /** 简单网格主区增量渲染：仅创建新进入视口的单元格，回收离开视口的节点 */
+  function renderPlainMain(
+    L: SheetLayout,
+    r1: number,
+    r2: number,
+    c1: number,
+    c2: number,
+    layer: { r1: number; r2: number; c1: number; c2: number }
+  ): void {
+    if (!cellsLayer) return;
+    const rr1 = Math.max(0, r1, layer.r1);
+    const rr2 = Math.min(L.rows - 1, r2, layer.r2);
+    const cc1 = Math.max(0, c1, layer.c1);
+    const cc2 = Math.min(L.cols - 1, c2, layer.c2);
+    const live = new Set<number>();
+    const frag = document.createDocumentFragment();
+    if (rr1 <= rr2 && cc1 <= cc2) {
+      for (let r = rr1; r <= rr2; r++) {
+        const rh = L.rowHeights[r];
+        if (rh <= 0) continue;
+        const y = L.rowY[r];
+        const rowKey = r * COL_KEY_STRIDE;
+        for (let c = cc1; c <= cc2; c++) {
+          const cw = L.colWidths[c];
+          if (cw <= 0) continue;
+          const key = rowKey + c;
+          live.add(key);
+          let node = cellPool.get(key);
+          if (!node) {
+            node = cellNodeFor(L, r, c, L.colX[c], y, cw, rh, undefined);
+            cellPool.set(key, node);
+            frag.appendChild(node);
+          } else if (node.parentNode !== cellsLayer) {
+            frag.appendChild(node);
+          }
+        }
+      }
+    }
+    removeStaleNodes(cellPool, live);
+    if (frag.firstChild) cellsLayer.appendChild(frag);
+  }
+
+  /** 主表头列标/行号按索引复用节点，滚动时只增删差量 */
+  function renderHeaderPools(L: SheetLayout, rStart: number, rEnd: number, cStart: number, cEnd: number): void {
+    if (!colHeaderInner || !rowHeaderInner) return;
+    const liveCols = new Set<number>();
+    const colFrag = document.createDocumentFragment();
+    for (let c = cStart; c <= cEnd; c++) {
+      const cw = L.colWidths[c];
+      if (cw <= 0) continue;
+      liveCols.add(c);
+      let node = colHeaderPool.get(c);
+      if (!node) {
+        node = buildHeaderNode(colName(c), L.colX[c], 0, cw, HEADER_H);
+        node.style.borderBottom = "none";
+        colHeaderPool.set(c, node);
+        colFrag.appendChild(node);
+      } else if (node.parentNode !== colHeaderInner) {
+        colFrag.appendChild(node);
+      }
+    }
+    removeStaleNodes(colHeaderPool, liveCols);
+    if (colFrag.firstChild) colHeaderInner.appendChild(colFrag);
+
+    const liveRows = new Set<number>();
+    const rowFrag = document.createDocumentFragment();
+    for (let r = rStart; r <= rEnd; r++) {
+      const rh = L.rowHeights[r];
+      if (rh <= 0) continue;
+      liveRows.add(r);
+      let node = rowHeaderPool.get(r);
+      if (!node) {
+        node = buildHeaderNode(String(r + 1), 0, L.rowY[r], HEADER_W, rh);
+        node.style.borderRight = "none";
+        rowHeaderPool.set(r, node);
+        rowFrag.appendChild(node);
+      } else if (node.parentNode !== rowHeaderInner) {
+        rowFrag.appendChild(node);
+      }
+    }
+    removeStaleNodes(rowHeaderPool, liveRows);
+    if (rowFrag.firstChild) rowHeaderInner.appendChild(rowFrag);
+  }
+
   function renderVisible(): void {
     if (destroyed || !layout || !scrollEl || !cellsLayer || !colHeaderInner || !rowHeaderInner) return;
     const L = layout;
@@ -1376,15 +1489,36 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     const frozenH = fr > 0 ? L.rowY[fr] : 0;
     const frozenW = fc > 0 ? L.colX[fc] : 0;
 
+    // 简单网格无冻结时，可见范围未变化（在前后缓冲内小幅滚动）无需重建任何单元格，只需同步表头位移
+    if (plainGrid && fr === 0 && fc === 0) {
+      const rangeKey = `${layoutSeq}:${rStart}:${rEnd}:${cStart}:${cEnd}`;
+      if (rangeKey === lastPlainRangeKey) {
+        syncHeaders();
+        return;
+      }
+      lastPlainRangeKey = rangeKey;
+    } else {
+      lastPlainRangeKey = "";
+    }
+
     // 1) 主区（非冻结区）
-    const frag = document.createDocumentFragment();
-    renderRegion(frag, L, rStart, rEnd, cStart, cEnd, 0, 0, {
-      r1: fr,
-      r2: L.rows - 1,
-      c1: fc,
-      c2: L.cols - 1
-    });
-    replaceChildrenWith(cellsLayer, frag);
+    if (plainGrid) {
+      renderPlainMain(L, rStart, rEnd, cStart, cEnd, {
+        r1: fr,
+        r2: L.rows - 1,
+        c1: fc,
+        c2: L.cols - 1
+      });
+    } else {
+      const frag = document.createDocumentFragment();
+      renderRegion(frag, L, rStart, rEnd, cStart, cEnd, 0, 0, {
+        r1: fr,
+        r2: L.rows - 1,
+        c1: fc,
+        c2: L.cols - 1
+      });
+      replaceChildrenWith(cellsLayer, frag);
+    }
 
     // 2) 冻结层（层内坐标 = 完整表坐标 - 滚动量，由层 overflow 裁剪）
     // 冻结行层自表头右侧起覆盖整行宽度：非冻结列随横向滚动左移，冻结列位置由左上角层（zIndex 更高）覆盖
@@ -1479,25 +1613,7 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     }
 
     // 3) 列标与行号（主层）
-    const colFrag = document.createDocumentFragment();
-    for (let c = cStart; c <= cEnd; c++) {
-      const cw = L.colWidths[c];
-      if (cw <= 0) continue;
-      const node = buildHeaderNode(colName(c), L.colX[c], 0, cw, HEADER_H);
-      node.style.borderBottom = "none";
-      colFrag.appendChild(node);
-    }
-    replaceChildrenWith(colHeaderInner, colFrag);
-
-    const rowFrag = document.createDocumentFragment();
-    for (let r = rStart; r <= rEnd; r++) {
-      const rh = L.rowHeights[r];
-      if (rh <= 0) continue;
-      const node = buildHeaderNode(String(r + 1), 0, L.rowY[r], HEADER_W, rh);
-      node.style.borderRight = "none";
-      rowFrag.appendChild(node);
-    }
-    replaceChildrenWith(rowHeaderInner, rowFrag);
+    renderHeaderPools(L, rStart, rEnd, cStart, cEnd);
 
     // 4) 浮动图片
     renderImages(L);
@@ -1535,6 +1651,15 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     activeIdx = Math.max(0, Math.min(doc.sheets.length - 1, idx));
     const sheet = doc.sheets[activeIdx];
     layout = buildLayout(sheet);
+    plainGrid = detectPlainGrid(sheet);
+    layoutSeq++;
+    lastPlainRangeKey = "";
+    cellPool.clear();
+    colHeaderPool.clear();
+    rowHeaderPool.clear();
+    if (cellsLayer) clearChildren(cellsLayer);
+    if (colHeaderInner) clearChildren(colHeaderInner);
+    if (rowHeaderInner) clearChildren(rowHeaderInner);
     commentMap = null;
     if (sheet.comments && sheet.comments.length > 0) {
       commentMap = new Map<number, SheetComment>();
@@ -1591,6 +1716,11 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     frozenRowHeaderLayer = frozenRowHeaderInner = null;
     layout = null;
     commentMap = null;
+    plainGrid = false;
+    lastPlainRangeKey = "";
+    cellPool.clear();
+    colHeaderPool.clear();
+    rowHeaderPool.clear();
   }
 
   return {

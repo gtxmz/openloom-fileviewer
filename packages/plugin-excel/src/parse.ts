@@ -1,10 +1,19 @@
-import { CfbReader, OpenLoomFileViewerError, ZipArchive, isCfb, isZipMagic, type ParseContext } from "@open-loom.com/fileviewer-core";
+import {
+  CfbReader,
+  OpenLoomFileViewerError,
+  ZipArchive,
+  detectTextEncoding,
+  isCfb,
+  isZipMagic,
+  type ParseContext
+} from "@open-loom.com/fileviewer-core";
+import { detectCsv, parseCsv } from "./csv/parse";
 import { parseXls } from "./xls/parse";
 import { parseXlsx } from "./xlsx/parse";
 import type { WorkbookDoc } from "./model";
 
-/** 内容嗅探：ZIP 内含 xl/workbook.xml 或 OLE2 内含 Workbook/Book 流时返回 100 */
-export function detectSheet(buf: ArrayBuffer): number {
+/** 内容嗅探：ZIP 内含 xl/workbook.xml、OLE2 内含 Workbook/Book 流或 CSV 扩展名文本 */
+export function detectSheet(buf: ArrayBuffer, hint?: { ext?: string }): number {
   try {
     if (isZipMagic(buf)) {
       const zip = new ZipArchive(buf);
@@ -16,13 +25,14 @@ export function detectSheet(buf: ArrayBuffer): number {
       if (cfb.has("Workbook") || cfb.has("Book")) return 100;
       return 0;
     }
+    return detectCsv(buf, hint);
   } catch {
     // 结构损坏的容器交由嗅探层处理，不在这里决定
+    return 0;
   }
-  return 0;
 }
 
-/** 解析 xlsx / xls 工作簿（内部按容器分发） */
+/** 解析 xlsx / xls / csv 工作簿（内部按格式分发） */
 export function parseWorkbook(buf: ArrayBuffer, ctx: ParseContext): WorkbookDoc {
   ctx.throwIfAborted();
   ctx.progress(0, "读取工作簿");
@@ -34,5 +44,8 @@ export function parseWorkbook(buf: ArrayBuffer, ctx: ParseContext): WorkbookDoc 
     const cfb = new CfbReader(buf, ctx.limits);
     if (cfb.has("Workbook") || cfb.has("Book")) return parseXls(cfb, ctx);
   }
-  throw new OpenLoomFileViewerError("UNSUPPORTED_FORMAT", "不是受支持的 Excel 工作簿（xlsx / xls）");
+  if (!isZipMagic(buf) && !isCfb(buf) && detectTextEncoding(new Uint8Array(buf)).isText) {
+    return parseCsv(buf, ctx);
+  }
+  throw new OpenLoomFileViewerError("UNSUPPORTED_FORMAT", "不是受支持的 Excel 工作簿（xlsx / xls / csv）");
 }

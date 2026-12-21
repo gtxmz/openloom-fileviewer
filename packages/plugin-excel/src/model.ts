@@ -1,6 +1,9 @@
 /** 表格插件的统一工作簿模型（xlsx / xls 解析产物，渲染器消费） */
 import type { ChartSpec } from "@open-loom.com/fileviewer-core";
 
+/** 预览渲染的最大行数；解析阶段可据此避免为不可见行物化单元格对象 */
+export const MAX_SHEET_ROWS = 200000;
+
 export interface SheetFont {
   name?: string;
   /** 字号（磅） */
@@ -275,7 +278,7 @@ export interface SheetData {
 }
 
 export interface WorkbookDoc {
-  format: "xlsx" | "xls";
+  format: "xlsx" | "xls" | "csv";
   sheets: SheetData[];
   styles: SheetStyle[];
   /** 差分样式（条件格式引用；xlsx 来自 styles.xml 的 dxfs） */

@@ -1240,4 +1240,56 @@ describe("sheet 渲染器", () => {
     renderer2.destroy?.();
     container2.remove();
   });
+
+  it("简单网格滚动复用单元格节点：范围内滚动不重建，跨范围只增删差量节点", async () => {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const doc: WorkbookDoc = {
+      format: "csv",
+      styles: [{}],
+      sheets: [
+        {
+          name: "Sheet1",
+          rows: {
+            0: { 0: { v: "A1", type: "s" } },
+            1: { 0: { v: "A2", type: "s" } },
+            100: { 0: { v: "A101", type: "s" } }
+          },
+          defaultColWidthPx: 64,
+          defaultRowHeightPx: 20,
+          maxRow: 100,
+          maxCol: 0
+        }
+      ]
+    };
+    const renderer = createSheetRenderer(doc, makeHost(container));
+    renderer.render();
+
+    const cellOf = (text: string): HTMLDivElement =>
+      Array.from(container.querySelectorAll("div")).find(
+        d => d.textContent === text && d.style.position === "absolute"
+      ) as HTMLDivElement;
+    const first = cellOf("A1");
+    expect(first).toBeTruthy();
+    expect(cellOf("A101")).toBeUndefined();
+
+    const scroller = Array.from(container.querySelectorAll("div")).find(
+      d => d.style.overflow === "auto"
+    ) as HTMLDivElement;
+    scroller.scrollLeft = 0;
+    scroller.scrollTop = 50;
+    scroller.dispatchEvent(new Event("scroll"));
+    await new Promise(resolve => setTimeout(resolve, 60));
+    // 仍在缓冲范围内：节点实例保持不变
+    expect(cellOf("A1")).toBe(first);
+
+    scroller.scrollTop = 1900;
+    scroller.dispatchEvent(new Event("scroll"));
+    await new Promise(resolve => setTimeout(resolve, 60));
+    expect(cellOf("A1")).toBeUndefined();
+    expect(cellOf("A101")).toBeTruthy();
+
+    renderer.destroy?.();
+    container.remove();
+  });
 });

@@ -76,7 +76,6 @@ export const TEXT_LANGUAGE_LABELS: Record<TextLanguage, string> = {
 export const EXT_LANGUAGE_MAP: Record<string, TextLanguage> = {
   txt: "plain",
   text: "plain",
-  csv: "plain",
   tsv: "plain",
   rst: "plain",
 
@@ -336,6 +335,6 @@ export function detectTextLanguage(opts: { name?: string; ext?: string; text?: s
   const text = opts.text ?? "";
   const sample = text.length > 8000 ? text.slice(0, 8000) : text;
   if (!mapped) return sniffContent(sample, true);
-  // 映射为 plain 的后缀（txt / csv 等）：仍对明确的内容特征做一次识别
+  // 映射为 plain 的后缀（txt / tsv 等）：仍对明确的内容特征做一次识别
   return sniffContent(sample, false);
 }
