@@ -2,6 +2,8 @@
 
 浏览器端多格式文件**只读预览**库：支持 Office 文档（xlsx / xls / csv / pptx / ppt / docx / doc / rtf）、PDF、常见图片格式、常见压缩包，以及文本/配置/源码/日志文件的识别、高亮与预览，采用一个主库 + 若干格式插件的架构。解析在 Web Worker 中完成，渲染在主线程，支持主流现代浏览器。
 
+在线预览：<https://fileviewer.open-loom.com/>
+
 - 许可证：Apache-2.0
 - 运行时依赖：仅 [`fflate`](https://github.com/101arrowz/fflate)（ZIP/GZIP 解压）与 [`node-unrar-js`](https://github.com/YuJianrong/node-unrar.js)（RAR 解压，仅压缩包插件使用，内联编译自官方 unRAR 6.1.7 的 WASM）；CFB（OLE2）读取、XML 解析、TAR 解析、各格式解析器、排版与渲染全部自研
 - 设计目标：只渲染不编辑；首屏快、大文件不卡顿；未覆盖/损坏元素占位并通过 `warn` 事件可观测
