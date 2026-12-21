@@ -21,10 +21,12 @@
 |---|---|---|---|---|
 | xlsx | plugin-excel | OOXML（workbook / rels / sharedStrings / styles / theme / sheetN） | DOM 虚拟滚动网格 | ✅ |
 | xls | plugin-excel | BIFF8 / BIFF5（CFB `Workbook` / `Book` 流） | DOM 虚拟滚动网格 | ✅ |
+| csv | plugin-excel | 纯文本 CSV（自动识别 `,` / `\t` / `;` / `|` 分隔符，RFC 4180 引号字段，按编码判定解码） | DOM 虚拟滚动网格 | ✅ |
 | pptx | plugin-ppt | PresentationML（presentation / rels / 母版 / 版式 / 主题 / slideN） | Canvas（虚拟分页 + DPR 适配） | ✅ |
 | ppt | plugin-ppt | PowerPoint 97 记录流（CFB `PowerPoint Document` 流） | Canvas（虚拟分页 + DPR 适配） | ✅ |
 | docx | plugin-word | WordprocessingML（document / styles / numbering / rels / settings / header / footer / footnotes / endnotes / theme） | 分页 DOM（虚拟页 + 文字可选中） | ✅ |
 | doc | plugin-word | Word 97 二进制（FIB → 0Table/1Table 表流 → CHPX/PAPX FKP、STSH、PlfLst/PlfLfo、PlcfFtn/Edn、PlcfSed/SEPX、PlcfHdd、Data 流） | 分页 DOM（虚拟页 + 文字可选中） | ✅ |
+| rtf | plugin-word | 纯文本 RTF 控制字解析（字体表 / 颜色表 / 段落与页面设置 / 字符格式 / Unicode 与字节转义 / 基础表格） | 分页 DOM（复用 docx/doc 排版引擎，文字可选中） | ✅ |
 | pdf | plugin-pdf | PDF（交叉引用表与对象流、损坏后扫描重建、Flate 等流过滤器、页面树、内容流、字体/图像/着色资源） | Canvas 分页（虚拟页 + DPR 适配、旋转页面） | ✅ |
 | 图片（png/jpg/gif/bmp/webp/svg/ico/cur/tiff/emf/wmf/pict/avif） | plugin-image | 魔数与扩展名识别；PNG/JPEG/GIF/BMP/WebP/SVG/ICO/CUR/AVIF 读取尺寸头，TIFF 由 core 解码，EMF/WMF/PICT 由 core 图元引擎解析 | DOM + `<img>`（原生解码）/ `<canvas>`（core 解码与光栅化），缩放与旋转 | ✅ |
 | 压缩包（zip/rar/tar/gz/tgz） | plugin-archive | ZIP 中央目录（core `ZipArchive`）、RAR（node-unrar-js 内联 WASM）、TAR 自研解析、GZIP 解压与 TGZ 识别 | 左侧目录树 + 右侧预览区（按条目按需解压后交给宿主内嵌预览，懒加载对应格式插件） | ✅ |
@@ -52,7 +54,7 @@
 | 图片 | 一级 | 工作表绘图 `twoCellAnchor` / `oneCellAnchor` / `absoluteAnchor` 坐标换算、裁剪（`srcRect`）、旋转与翻转浮层；PNG / JPEG / GIF / BMP / WebP / SVG / TIFF / EMF / WMF / PICT 均按原貌绘制（EMF/WMF 由 core metafile 引擎光栅化为 canvas，PICT 由 core PICT 引擎光栅化为 canvas，TIFF 由 core TIFF 解码）；drawing 中 `mc:AlternateContent` 优先取可渲染的 Choice、否则 Fallback；OLE 图形预览图（`graphicFrame` 的 ole/oleObject 或 AlternateContent 内 `pic`）按预览图绘制；未知或损坏的图片数据跳过（不再兜底为 PNG） |
 | 公式 | 一级 | 内置公式引擎按需求值并缓存结果，显示计算结果并套用数字格式；支持 `t="shared"` 主从展开、`t="array"` 矩阵按 `ref` 展开、定义名称（`definedNames`）、跨表与整行整列引用、1900/1904 日期序列；未覆盖函数或解析失败时回退解析缓存的 `v`，无缓存显示 `#NAME?` 并以 `sheet.formula` 告警；循环引用迭代一次（按 0）并告警。函数覆盖见下文「公式函数覆盖表」 |
 | 图表 | 一级 | `drawing` 的 `graphicFrame` 识别 chart → rel → `xl/charts/chartN.xml`（及其 rels 的 chartStyle / chartColorStyle 回填背景与调色板），`parseChartSpace` 解析 bar / line / pie / doughnut / area / scatter 与 3D 图表（`bar3DChart` / `pie3DChart` / `line3DChart` / `area3DChart` + `c:view3D` 视角参数）、系列与类别缓存、标题、图例、坐标轴、数据标签；3D 图表按 3D 投影绘制（3D 柱/条顶面与侧面明暗、3D 饼图椭圆投影与侧壁、3D 折线/面积深度投影）；按锚点（`twoCellAnchor` / `oneCellAnchor` / `absoluteAnchor`）换算像素并以 canvas 浮层随网格滚动、`paintChart` 绘制；引用型系列由工作表单元格值回填（含跨表 `Sheet!A1`）；缺数据提示 `chart.data`、未知类型提示 `chart.type` |
-| 大表 | — | 虚拟滚动（仅渲染可见窗口 + 前后缓冲）；行数上限 200000，超出提示 `sheet.truncated` |
+| 大表 | — | 虚拟滚动（仅渲染可见窗口 + 前后缓冲）；简单网格（无合并/边框/填充/条件格式，含 CSV）按表坐标复用单元格与表头节点，缓冲范围内滚动不重建、跨范围仅增删差量节点；行数上限 200000，CSV 解析只物化前 200000 行，超出提示 `sheet.truncated` |
 
 ## xls（plugin-excel）
 
@@ -73,6 +75,18 @@
 | 非数据工作表 | 一级 | 宏表（`BOUNDSHEET.dt=1`）按网格展示；图表工作表（`dt=2`）解析 BIFF 图表记录整页绘制；其他未知类型跳过不展示（不告警） |
 | BIFF5（`Book` 流） | 一级 | `BOF vers=0x0500` 分支：无 `SST`/`LABELSST`（文本走 `LABEL`/`RSTRING`，2 字节 `cch` + CODEPAGE 字节）、`FONT`/`XF` 16 字节布局、`BOUNDSHEET`/`NOTE` 单字节 `cch`、`FORMAT` 无 Unicode 标志、`STRING` 结果 2 字节 `cch`；BIFF5 下 `BOOLERR`/`RK`/`MULRK`/`BLANK`/`MULBLANK`/`ROW`/`COLINFO`/`MERGEDCELLS`/`WINDOW2`/`PANE` 与 BIFF8 字段一致；`FORMULA` `rgce` 用同一 `ptg` 解码器并求值；编码按 CODEPAGE 解码。差异说明：Excel 5.0/95（BIFF5）格式不存在条件格式 `CONDFMT/CF` 与数据验证 `DVAL/DV` 记录，解析层保守忽略 |
 | 加密 | — | 容错：`FILEPASS` 直接抛 `ENCRYPTED` |
+
+## csv（plugin-excel）
+
+| 元素 | 支持度 | 说明 |
+|---|---|---|
+| 格式识别 | 一级 | 仅对 `csv` 扩展名且内容判定为文本时返回权重 60（高于文本插件），二进制内容返回 0；无 `csv` 扩展名时不抢占 |
+| 编码解码 | 一级 | core `detectTextEncoding` + `decodeTextBytes`：UTF-8 BOM、UTF-16LE / UTF-16BE BOM，严格 UTF-8 失败回退 GBK |
+| 分隔符识别 | 一级 | 前 10 行在引号外统计 `,` / `\t` / `;` / `|` 出现次数，按一致性优先自动确定分隔符，引号内的分隔符不参与计数 |
+| 字段解析 | 一级 | RFC 4180 状态机：引号包裹字段、`""` 转义双引号、字段内分隔符与换行、CRLF / LF / CR、空字段跳过；未闭合引号容错解析并提示 `csv.quote` |
+| 单元格类型 | 一级 | 严格数字正则且有限值识别为数值并保留原始文本（`type: "n"`），前导零（如 `001`）保持文本；其余按文本 |
+| 布局估算 | 一级 | 单工作表 `Sheet1`；列宽按显示宽度估算（CJK 13px、其他 7px，另加单元格边距，夹取 64~360px），默认列宽 64、行高 20；0 起始 `maxRow` / `maxCol` |
+| 渲染 | — | 复用虚拟滚动表格渲染器；空输入为空白工作簿；非文本输入抛 `UNSUPPORTED_FORMAT`；解析响应取消信号；单趟解析直接构建单元格，仅物化前 200000 行（超出部分仍计入 `maxRow` / `maxCol`）；简单网格滚动复用单元格与表头节点 |
 
 ## 公式函数覆盖表（xlsx / xls 共用）
 
@@ -107,7 +121,7 @@
 | 组合 | 一级 | `grpSp` 旋转 / 翻转 / 缩放 / 平移仿射矩阵（围绕中心，含嵌套组合）递归应用；子形状 `a:grpFill` 引用最近一层 `grpSpPr` 组填充（嵌套继承，显式填充优先） |
 | 图表 / SmartArt | 一级 | `graphicFrame` 识别 `c:chart` 与 `dgm:relIds`：图表经 rel 读 `ppt/charts/chartN.xml`（及其 rels 的 chartStyle / chartColorStyle 回填背景与调色板），`parseChartSpace` → `SlideChart.spec` 由 `paintChart` 绘制；SmartArt 优先读 `ppt/diagrams/drawingN.xml` 的 `dsp:spTree` 预渲染形状树（复用形状解析：几何 / 填充 / 文本），drawing 缺失时回退 `dataN.xml` 节点文本简易布局块；缺数据提示 `chart.data`、未知类型提示 `chart.type` |
 | 嵌入对象与媒体 | 一级 | 解析为 `SlideOle` / `SlideMedia` 元素：OLE 对象（`graphicFrame` 的 `p:oleObj`，兼容 `mc:AlternateContent` 包裹）优先取预览图（`graphicData/p:pic` 或 `oleObj` 内 `p:pic`，EMF/WMF 经 metafile 光栅化）按框裁切绘制，完全无可用预览图时以占位框呈现并提示 `slide.unsupported`（每个 deck 一次）；视频 / 音频（`a:videoFile` / `a:audioFile` / `p14:media` / `p:media`）绘制 poster 封面（按框裁切）并叠加矢量播放三角 / 音符图标，不播放媒体本身；无 poster 时占位框呈现（不告警） |
-| 渲染 | — | Canvas 逐页绘制，缩放（默认 100%，可选适应宽度 / 固定比例）、翻页、DPR 适配 |
+| 渲染 | — | Canvas 逐页绘制，缩放（默认按视口与内容动态判断：移动端或 PC 下内容宽或高超渲染区域 1.5 倍时默认适应窗口，否则 100%；可选适应窗口 / 固定比例）、翻页与页码输入跳转（输入页码回车或点击跳转，越界夹取）、当前页图片异步加载期间悬浮加载提示、DPR 适配 |
 
 ## ppt（plugin-ppt）
 
@@ -141,7 +155,7 @@
 | SmartArt | 一级 | `w:drawing` 的 diagram graphic → `r:dm` → `word/diagrams/drawingN.xml` 预渲染形状树（几何 / 填充 / 文本）绘制到 canvas 图块；drawing 缺失或无可用形状时回退 `dataN.xml` 节点文本简易布局块 |
 | 嵌入对象（OLE） | 一级 | `w:object` 优先取 VML `v:imagedata` 预览图（EMF/WMF 由 core metafile 引擎光栅化）；`w:drawing` 的 OLE graphic（含 `mc:AlternateContent` 包裹，Choice 优先、无产出回退 Fallback）优先取 `p:oleObj` / `p:pic` 预览图，按图片参与排版（含浮动定位）；无可用预览图时以 `[嵌入对象]`（可读取 ProgID 时带 ProgID）占位并提示 `word.object` |
 | 图片格式 / 缺失 | — | 容错：外链加载失败、数据损坏或格式未知的图片按占位展示并提示 `word.image` |
-| 渲染 | — | 分页 DOM，每页固定尺寸容器 + 页面虚拟化（仅填充视口附近页）、缩放（默认 100%，可选适应宽度 / 固定比例）、文字可选中复制 |
+| 渲染 | — | 分页 DOM，每页固定尺寸容器 + 页面虚拟化（仅填充视口附近页，进入视口的页面填充期间显示页面级加载占位）、当前页页码显示与滚动同步、输入页码跳转（回车或点击跳转，越界夹取）、缩放（默认按视口与内容动态判断：移动端或 PC 下页面宽或高超渲染区域 1.5 倍时默认适应窗口，否则 100%；可选适应窗口 / 固定比例）、文字可选中复制 |
 
 ## doc（plugin-word）
 
@@ -160,7 +174,20 @@
 | 换行与分页 | 一级 | 手动换行（`\x0b`）与分页符（`\x0c`） |
 | 图表 / SmartArt | 一级 | 二进制 doc 中通常以 OLE 对象存在：优先取 PICF 预览图（含 EMF/WMF，由 core metafile 引擎光栅化）按图片绘制，否则以占位框呈现并提示 `doc.object` |
 | EMF/WMF 矢量图 | 一级 | 由 core metafile 引擎解析绘制（MS-EMF / MS-WMF 常用绘图、文本、位图，EMF 路径 BeginPath/EndPath/CloseFigure/FillPath/StrokePath/StrokeAndFillPath/AbortPath、EMF/WMF 区域 FillRgn/FrameRgn/InvertRgn/PaintRgn、EMF 渐变 GradientFill、位图 BitBlt/StretchBlt/AlphaBlend 等记录光栅化到 canvas；未识别记录跳过并经 `metafile.record` 一次性告警），PICF 中按 `dxaGoal` / `dyaGoal` 尺寸排版 |
-| 渲染 | — | 与 docx 共用排版引擎与分页 DOM 渲染器（虚拟页、缩放、文字可选中） |
+| 渲染 | — | 与 docx 共用排版引擎与分页 DOM 渲染器（虚拟页、页面级加载占位、滚动同步页码与页码跳转、默认动态缩放、文字可选中） |
+
+## rtf（plugin-word）
+
+| 元素 | 支持度 | 说明 |
+|---|---|---|
+| 格式识别 | 一级 | 魔数 `{\rtf`（允许 UTF-8 BOM 与前导空白）返回 100；`rtf` 扩展名兜底权重 60；由 word 插件解析并复用分页渲染器 |
+| 字体与颜色 | 一级 | `fonttbl` 字体表 `\fN`；`colortbl` 颜色表（开头分号表示自动色索引 0；无前导分号时首个 RGB 按索引 0 处理） |
+| 字符格式 | 一级 | 粗体、斜体、下划线、删除线、`\fsN`（半磅）、前景色与高亮色、`\super` / `\sub` / `\nosupersub`、`\plain` 复位、`\v` 隐藏文本 |
+| 段落与页面 | 一级 | 对齐（左/中/右/两端）、左右与首行缩进、段前段后距（twip→pt）、行距（`\slN\slmult1` 按 N/240 倍）、页面尺寸与页边距（twip→px）、分页符 |
+| 文本编码与转义 | 一级 | `\uN` Unicode 与 `\ucN` 回退字符跳过；`\'hh` 与原始字节按 `\ansicpg` 解码（gbk / big5 / shift_jis / euc-kr / utf-8 / windows-*）；`\\` `\{` `\}` `\~` `\_` `\tab` `\line` `\page`；`\binN` 跳过二进制段 |
+| 域与忽略目标 | 一级 | 忽略域指令 `fldinst` 并保留域结果；忽略 `pict` / `object` / `shp` / 样式表 / 文档信息 / 页眉页脚等 destination 与 `{\*...}` 可忽略目标；`\pict` 与 `\object` 各告警一次 `rtf.image` / `rtf.object` |
+| 表格 | 一级 | 基础表格 `\trowd` / `\cellx` / `\cell` / `\row` / `\trrh`：列宽边界、合并列宽、行高、单元格内段落；缺省 `\row` 时按新 `\trowd` 隐式收尾上一行 |
+| 渲染 | — | 复用 docx / doc 共用排版引擎与分页 DOM 渲染器；空文档至少生成一个空段落；非 RTF 输入抛 `UNSUPPORTED_FORMAT` |
 
 ## pdf（plugin-pdf）
 
@@ -175,7 +202,7 @@
 | 图像 | 一级 | JPEG 直通（DCT）；原始图像支持灰度 / RGB / CMYK / Indexed / ICC / ImageMask，BPC 1/2/4/8/16、Decode 与 SMask；内联图像（`BI`）；不支持编码（JPX/CCITT/JBIG2 等）跳过并提示 `pdf.image`；单图超过 16384px 或 3200 万像素、文档图像总量超过 6400 万像素时跳过（`pdf.image`） |
 | 表单 XObject | 一级 | `Do` 调用 Form XObject：Matrix、BBox 裁剪、Resources 继承，最多 12 层嵌套（超限 `pdf.truncated`） |
 | 字体与文本 | 一级 | Type1 / TrueType / Type3 / MMType1 简单字体经系统字体近似（Type3 提示 `pdf.font`）；WinAnsi / MacRoman / Standard 编码与 Differences、ToUnicode；Type0 支持 Identity、UCS2、UTF16、嵌入 CMap、GBK、Big5、Shift_JIS、EUC-KR；`Tc/Tw/Tz/TL/Ts/Tr/Tf/Td/TD/Tm/T*/Tj/'/"/TJ`；文字渲染模式 3 与 7 不绘制，4–7 不做文字裁剪；不解析嵌入字形轮廓 |
-| 渲染与交互 | — | Canvas 单页显示（DPR ≤ 2、画布 ≤ 2400 万像素，ResizeObserver 适配）；工具栏按钮、←/→、PageUp/PageDown、空格、滚轮在滚动边缘翻页、触屏横滑翻页；缩放默认 100%（PDF pt 按 96dpi 换算 CSS 像素），可选「适应窗口」与 50%–300% 预设；页面旋转；页面解析失败按空白页或提示呈现；`destroy` 释放监听与待处理图像 |
+| 渲染与交互 | — | Canvas 单页显示（DPR ≤ 2、画布 ≤ 2400 万像素，ResizeObserver 适配）；工具栏按钮、页码输入跳转（回车或点击跳转，越界夹取）、←/→、PageUp/PageDown、空格、滚轮在滚动边缘翻页、触屏横滑翻页；缩放默认动态判定（移动端或 PC 下页面宽或高超渲染区域 1.5 倍时默认适应窗口，否则 100%，PDF pt 按 96dpi 换算 CSS 像素），可选「适应窗口」与 50%–300% 预设；页面旋转；当前页图片异步加载期间悬浮加载提示；页面解析失败按空白页或提示呈现；`destroy` 释放监听与待处理图像 |
 | 加密 | — | 容错：存在 `/Encrypt` 直接抛 `ENCRYPTED` |
 
 ## 图片（plugin-image）
@@ -185,7 +212,7 @@
 | 格式识别 | 一级 | 魔数优先（core `sniffImageMime` 覆盖 PNG/JPEG/GIF/BMP/WebP/TIFF/SVG/EMF/WMF/PICT，插件补充 ICO/CUR 的 ICONDIR 与 AVIF 的 `ftyp`），扩展名兜底（魔数命中权重 100、扩展名 1） |
 | 尺寸解析 | 一级 | PNG 读 IHDR；GIF 读逻辑屏幕；JPEG 读 SOF；BMP 读文件头；WebP 支持 VP8 / VP8L / VP8X；TIFF / BigTIFF 读首个 IFD；SVG 读 width/height（含单位换算）或 viewBox，默认 300×150；ICO / CUR 取首个目录项（0 表示 256）；AVIF 读 `ispe` box；EMF / WMF / PICT 经 core 解析 |
 | 渲染路径 | 一级 | PNG / JPEG / GIF / BMP / WebP / SVG / ICO / CUR / AVIF 经浏览器原生 `<img>` 解码；TIFF 经 core `decodeTiff` + `rasterToCanvas`；EMF / WMF 经 core `renderMetafileToCanvas`；PICT 经 core `renderPictToCanvas`（未识别记录沿用 `metafile.record` / `pict.opcode` 告警） |
-| 交互与信息栏 | — | 信息栏显示「格式 · 宽 × 高」；缩放「适应窗口」与 25%–400% 预设；旋转 90°；双击切换适应 / 100%；键盘 `+`/`-`/`0`/`1`/`R`；ResizeObserver 适配；`destroy` 清理 DOM 与监听 |
+| 交互与信息栏 | — | 信息栏显示「格式 · 宽 × 高」；默认缩放动态判定（移动端或 PC 下图片宽或高超渲染区域 1.5 倍时默认适应窗口，否则 100%）；缩放「适应窗口」与 25%–400% 预设；旋转 90°；双击切换适应 / 100%；键盘 `+`/`-`/`0`/`1`/`R`；ResizeObserver 适配；`destroy` 清理 DOM 与监听 |
 | 解码失败 | — | 原生解码失败、无可用地址或 core 解码/光栅化失败时显示错误文案并提示 `image.decode` |
 
 ## 压缩包（plugin-archive）
@@ -197,7 +224,7 @@
 | RAR | 一级（解压） | `node-unrar-js`（MIT，内联由官方 unRAR 6.1.7 编译的 WASM，仅用于解压）列出条目并按名称抽取；RAR4 / RAR5 常规压缩包；分卷 RAR 抛 `UNSUPPORTED_FORMAT`，头部加密抛 `ENCRYPTED`，条目加密标记并在点击时提示不支持 |
 | TAR | 一级 | 自研解析：支持 ustar prefix（155 字节前缀）、GNU longname（`L`）与 PAX path（`x`）长路径；校验每块 checksum（有符号/无符号两种口径）；链接/设备等特殊条目仅列名不持有数据；校验失败抛 `CORRUPT` |
 | GZ / TGZ | 一级 | GZIP 解压后内容为 TAR 时按 TGZ 展示目录树；单文件 GZ 取 GZIP 头 FNAME（支持 GBK 回退）为文件名，缺失时取宿主文件名去掉 `.gz`/`.tgz` 后缀；解压前校验 ISIZE 与压缩比（防压缩炸弹） |
-| 目录树 | 一级 | 左侧概要（格式徽标、文件数、文件夹数、总大小）与树形目录：目录优先、同级按名称排序、隐式目录自动补齐、同名冲突保留先出现的条目、路径反斜杠规范化；文件条目显示大小；条目较多（>300 文件）时仅展开顶层目录，其余按需展开并懒构建子节点 DOM；节点为可聚焦按钮，支持键盘操作；移动端窄屏改为上下布局 |
+| 目录树 | 一级 | 左侧概要（格式徽标、文件数、文件夹数、总大小）与树形目录：目录优先、同级按名称排序、隐式目录自动补齐、同名冲突保留先出现的条目、路径反斜杠规范化；文件条目按类别显示图标并着色（压缩包、文本 / 配置 / 源码、图片、PDF、Word、Excel / 表格、PPT、音频、视频，同类扩展共用同一图标，未知类型使用通用文件图标）；文件条目显示大小；条目较多（>300 文件）时仅展开顶层目录，其余按需展开并懒构建子节点 DOM；节点为可聚焦按钮，支持键盘操作；移动端窄屏改为上下布局 |
 | 包内预览 | 一级 | 点击文件后按条目按需解压（不整包解开），把字节交给宿主内嵌预览服务渲染到右侧；支持懒加载对应格式插件（如包内 PDF / 图片 / Office 文档），子预览继承各自插件的缩放与翻页能力；未被插件认领但内容判定为文本的条目自动回退到 core `textPlugin` 文本预览（INI / JSON / SQL / 日志与源码高亮、JSON 美化、日志级别高亮、Markdown 默认渲染与原文切换、大文本虚拟滚动）；其余未知类型、二进制内容、加密条目显示“不支持预览”，无法解压显示“不支持预览”，解压异常或超限显示“预览失败”；切换文件或销毁时自动销毁上一个子预览；初始显示“点击左侧文件进行预览” |
 | 7z | — | 暂不支持：浏览器端解压 7z 需内联体积较大的第三方 WASM 库（且 BCJ2、固实压缩、加密头等 7z 变体兼容与许可维护成本较高），会显著增大插件体积并偏离本库“轻量自研 + 少量依赖”的定位，因此暂未引入。识别到 7z 魔数时仅展示“不支持预览”占位，不列入插件 `formats` |
 | 安全限额 | — | 复用 `Limits`：条目数 `maxZipEntries`、单条目 `maxZipEntryBytes`、累计解压 `maxZipTotalBytes`、GZIP 压缩比 `maxZipRatio`；超限抛 `LIMIT_EXCEEDED`。目录浏览不受单条目大小上限影响，仅解析阶段限制条目数；单条目与累计解压限额在抽取/预览时校验 |
@@ -208,7 +235,7 @@
 | 元素 | 支持度 | 说明 |
 |---|---|---|
 | 内容识别与编码 | 一级 | 先按文件头魔数排除二进制（PNG / JPEG / GIF / ZIP / RAR / GZIP / 7z / XZ / OLE2 / ELF / PDF / SQLite / 音频视频等），再按 BOM 识别 UTF-8 / UTF-16LE / UTF-16BE，检查前 1KB 是否含 NUL 或异常控制字节，随后严格 UTF-8 解码、失败回退 GBK；空文件按 UTF-8 文本处理；确认不是文本时抛 `UNSUPPORTED_FORMAT` |
-| 语言识别 | 一级 | 特殊文件名（Dockerfile* / Makefile / GNUmakefile / `.bashrc` / `.zshrc` / `.profile` / `.env*` / `.editorconfig` / `.npmrc` / `.gitconfig` / Rakefile / Gemfile / Vagrantfile / Jenkinsfile* 等）优先；其次扩展名映射（ini / cfg / conf / properties / toml、json / jsonc / json5 / geojson、sql、log、txt / csv / tsv 等纯文本，以及常见编程语言、脚本、样式与标记后缀）；未知后缀或纯文本后缀按内容嗅探 shebang、XML/HTML、JSON、日志头与 INI 形态 |
+| 语言识别 | 一级 | 特殊文件名（Dockerfile* / Makefile / GNUmakefile / `.bashrc` / `.zshrc` / `.profile` / `.env*` / `.editorconfig` / `.npmrc` / `.gitconfig` / Rakefile / Gemfile / Vagrantfile / Jenkinsfile* 等）优先；其次扩展名映射（ini / cfg / conf / properties / toml、json / jsonc / json5 / geojson、sql、log、txt / tsv 等纯文本，以及常见编程语言、脚本、样式与标记后缀）；未知后缀或纯文本后缀按内容嗅探 shebang、XML/HTML、JSON、日志头与 INI 形态 |
 | 语法高亮 | 一级 | 按行分词且 token 不重叠：JavaScript / TypeScript / Java / Kotlin / Groovy / Python / Go / Rust / C / C++ / C# / PHP / Ruby / Shell / PowerShell / Batch / VB / Swift / Dart / Scala / Lua / R / Perl、SQL（大小写不敏感）、INI（节 / 键 / 值 / 行内注释）、JSON（键与字符串值区分）、日志（级别词与时间戳）、CSS、HTML/XML、YAML、Markdown、Dockerfile、Makefile；所有文本以 `textContent` / 文本节点写入 DOM，不解析 HTML；样式通过 `<style id="openloom-fileviewer-text-style">` 幂等注入 |
 | JSON 美化 | 一级 | 合法 JSON 在未截断且长度不超过 `TEXT_JSON_PRETTY_MAX_CHARS`（4MB）时以 2 空格缩进美化后高亮展示，工具栏标注“已美化”；超过 4MB、被截断或解析失败时保留原文并触发 `text.json` 告警，解析失败显示“JSON 解析失败”降级横幅；空 JSON 不报错也不美化 |
 | 日志级别高亮 | 一级 | 兼容 openloom 日志格式（头行 `LEVEL  YYYY-MM-DD HH:mm:ss.SSS #pid ...`，消息在下一行，ERROR 后接异常堆栈续行）、`[时间戳] [LEVEL]`、`时间戳 LEVEL` 与行首 `LEVEL:` / `LEVEL `；逐行预计算级别，续行与堆栈继承最近一条日志头级别；WARN 行橙色、ERROR 行红色，整行底色 + 左边框 + 文字色与级别词多重区分；内容嗅探要求级别词大写，避免把普通英文句子误判为日志 |
@@ -238,6 +265,8 @@
 - **独立图片的原生解码**：AVIF / WebP / SVG 等由浏览器原生解码，支持程度取决于浏览器版本；不支持的浏览器显示解码失败文案并提示 `image.decode`。
 - **压缩包范围边界**：7z 暂不支持（浏览器端解压需内联体积较大的第三方 WASM 库，变体兼容与许可维护成本高，仅识别魔数并提示不支持）；不支持 ZIP64、非 stored/deflate 的 ZIP 压缩算法、分卷 RAR、加密 ZIP 解压与需密码的 RAR（仅提示不支持）；单文件 GZ 仅保留 GZIP 头部记录的文件名；`tar.gz`/`tgz` 依赖解压后 TAR 识别；包内未被插件认领的文本内容自动回退文本预览，其余不支持类型显示“不支持预览”；压缩包只读浏览，不支持编辑、解压导出或嵌套压缩包的递归展开（包内压缩包可作为普通文件继续预览其目录）。
 - **文本预览边界**：超过 `maxTextBytes`（默认 16MB）的文本被截断展示并告警 `text.truncated`，不提供全文分页加载；单行超过 2000 字符截断渲染并提示总字符数；语法高亮按行独立分词，不维护跨行状态（多行块注释 / 三引号字符串内部按普通文本或行内规则近似）；JSON 超过 4MB 或被截断时不美化，仅按原文高亮；GBK 仅在 UTF-8 失败后回退，其他编码（Big5 / Shift_JIS 等）不保证正确解码；日志级别识别依赖常见头行格式，不含级别的续行沿用上一条头行级别；Markdown 渲染覆盖常见 GFM 子集，不解析原始 HTML、不执行内嵌脚本、不自动加载图片，渲染视图超过 20 万字符时仅展示前部并提示切换原文查看完整内容；Markdown 代码块语言标签映射不到已知语言时按纯文本展示。
+- **CSV 范围边界**：CSV 仅按单个工作表 `Sheet1` 预览，不解析公式、样式与多表；分隔符自动识别范围为 `,` / `\t` / `;` / `|`，编码支持 UTF-8、UTF-16 BOM 与 GBK 回退；无法识别的二进制内容抛 `UNSUPPORTED_FORMAT`。
+- **RTF 范围边界**：RTF 支持常用排版子集（字体 / 颜色 / 段落与页面设置 / 字符格式 / 基础表格），不支持内嵌图片、嵌入对象、自动编号列表、页眉页脚、脚注尾注、完整样式表继承与域计算；`\pict` 与 `\object` 跳过并分别告警 `rtf.image` / `rtf.object`，其余忽略目标（样式表 / 文档信息 / 页眉页脚等）静默跳过。
 
 ## 浏览器兼容与移动端
 
@@ -253,7 +282,7 @@
 | 面板惯性滚动（`-webkit-overflow-scrolling`） | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 触屏左右滑动翻页（横向位移 ≥48px 且明显大于纵向，纵向不误触；放大后横向可滚动时不翻页） | — | ✅ | — | ✅ | — | —（内嵌子预览继承对应插件能力） | — |
 | 拦截横向滑动到边缘后的浏览器默认手势（避免 Android Chrome 右滑返回上一页） | ✅ | ✅ | ✅ | ✅ | ✅ | —（内嵌子预览继承对应插件能力） | — |
-| 缩放方式 | 原生双向滚动（暂无缩放手势/控件） | 默认 100% + 工具栏缩放（适应宽度 / 固定比例） | 默认 100% + 工具栏缩放（适应宽度 / 固定比例） | 默认 100%（96dpi 换算）+ 工具栏缩放（适应窗口 / 50%–300%） | 适应窗口 / 预设缩放 + 工具栏缩放（25%–400%） | 目录树原生双向滚动（无缩放；内嵌子预览继承对应插件缩放能力） | 原生纵向滚动（行内过长截断，无缩放；Markdown 可在渲染视图与原文间切换） |
+| 缩放方式 | 原生双向滚动（暂无缩放手势/控件） | 默认动态（移动端或 PC 下内容超渲染区域 1.5 倍时适应窗口，否则 100%）+ 工具栏缩放（适应窗口 / 固定比例） | 默认动态（同上）+ 工具栏缩放（适应窗口 / 固定比例） | 默认动态（同上，96dpi 换算）+ 工具栏缩放（适应窗口 / 50%–300%） | 默认动态（移动端或 PC 下图片超渲染区域 1.5 倍时适应窗口，否则 100%）/ 预设缩放 + 工具栏缩放（25%–400%） | 目录树原生双向滚动（无缩放；内嵌子预览继承对应插件缩放能力） | 原生纵向滚动（行内过长截断，无缩放；Markdown 可在渲染视图与原文间切换） |
 
 playground 在 ≤820px 下改为纵向布局、查看区固定视口高度，≤480px 进一步收紧品牌区与按钮尺寸；playground 生产构建会把各插件已构建的 `dist/worker.js` 输出为 `assets/worker-<插件>.js` 并改写对应引用，因此需先完成 `pnpm build` 再 `pnpm --filter playground build`。已在桌面 Chrome 移动模拟视口（390×844，触控与 DPR 模拟）下实测上述行为，真机与其他内核未逐一实测。`@open-loom.com/fileviewer-element` 因动态 `import()` 懒加载插件，Firefox 最低 67+。压缩包插件窄屏（≤640px）下改为上下布局（左侧目录树占 38% 高度、右侧预览在下），触控粗指针下树节点最小高度 40px。未纳入一级范围：表格触控缩放（pinch-zoom）与缩放控件、移动端真机专项测试。
 
@@ -267,6 +296,7 @@ playground 在 ≤820px 下改为纵向布局、查看区固定视口高度，�
 | `sheet.missing` | 引用的工作表 / 部件缺失 |
 | `xls.sst` | BIFF8 SST 共享字符串表损坏或越界 |
 | `sheet.formula` | 未覆盖函数 / 解析失败且无缓存结果（显示 `#NAME?`）或循环引用 |
+| `csv.quote` | CSV 存在未闭合引号，已按剩余文本容错解析 |
 | `slide.truncated` | 幻灯片数量超过限额被截断 |
 | `slide.page_failed` | 某页解析异常，跳过该页 |
 | `slide.image` | 图片字节损坏或格式未知（占位），每个 deck 一次；ppt 的 BLIP 损坏/未知同样使用该码 |
@@ -278,6 +308,8 @@ playground 在 ≤820px 下改为纵向布局、查看区固定视口高度，�
 | `word.object` | docx 嵌入对象无可用预览图（占位，可带 ProgID） |
 | `doc.styles` | doc 的 STSH 样式表损坏时的容错 |
 | `doc.image` / `doc.object` | doc 图片损坏 / 嵌入对象无预览图（占位） |
+| `rtf.image` | RTF 内嵌图片（`\pict`）暂不支持，跳过并告警一次 |
+| `rtf.object` | RTF 内嵌对象（`\object`）暂不支持，跳过并告警一次 |
 | `metafile.record` | EMF / WMF 中的未识别记录被跳过（一次性，不影响其余记录） |
 | `pict.opcode` | PICT 遇到未识别 opcode 时安全停止并保留已解析内容绘制（一次性） |
 | `pdf.repair` | PDF 交叉引用表缺失或损坏时通过扫描文件结构重建；页面树存在循环引用时跳过 |

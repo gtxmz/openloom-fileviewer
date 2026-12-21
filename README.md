@@ -1,10 +1,12 @@
 # OpenLoom FileViewer
 
-浏览器端多格式文件**只读预览**库：支持 Office 文档（xlsx / xls / pptx / ppt / docx / doc）、PDF、常见图片格式、常见压缩包，以及文本/配置/源码/日志文件的识别、高亮与预览，采用一个主库 + 若干格式插件的架构。解析在 Web Worker 中完成，渲染在主线程，支持主流现代浏览器。
+浏览器端多格式文件**只读预览**库：支持 Office 文档（xlsx / xls / csv / pptx / ppt / docx / doc / rtf）、PDF、常见图片格式、常见压缩包，以及文本/配置/源码/日志文件的识别、高亮与预览，采用一个主库 + 若干格式插件的架构。解析在 Web Worker 中完成，渲染在主线程，支持主流现代浏览器。
 
 - 许可证：Apache-2.0
 - 运行时依赖：仅 [`fflate`](https://github.com/101arrowz/fflate)（ZIP/GZIP 解压）与 [`node-unrar-js`](https://github.com/YuJianrong/node-unrar.js)（RAR 解压，仅压缩包插件使用，内联编译自官方 unRAR 6.1.7 的 WASM）；CFB（OLE2）读取、XML 解析、TAR 解析、各格式解析器、排版与渲染全部自研
 - 设计目标：只渲染不编辑；首屏快、大文件不卡顿；未覆盖/损坏元素占位并通过 `warn` 事件可观测
+- 加载与翻页：打开文件从读取数据开始显示旋转加载遮罩直至渲染完成（core `loading: false` 可关闭）；分页渲染时按需显示页面级加载提示；PDF / Word / PPT 工具栏支持输入页码跳转到指定页
+- 默认缩放：PDF / PPT / Word / 图片按视口与内容动态决定初始缩放——移动端默认适应窗口；PC 端内容在 100% 下宽或高超过渲染区域对应尺寸的 1.5 倍时默认适应窗口，否则保持 100%，用户手动调整后不再自动覆盖
 
 ## 格式支持
 
@@ -12,13 +14,15 @@
 |---|---|---|
 | xlsx | `@open-loom.com/fileviewer-plugin-excel` | ✅ 已实现（工作簿模型 + 公式引擎求值 + 虚拟滚动表格渲染；图片支持 PNG/JPEG/GIF/BMP/WebP/SVG/TIFF/EMF/WMF/PICT，含 `mc:AlternateContent` 与 OLE 预览图；条件格式图标集为内联 SVG、标准 8×8 图案填充、3D 柱形/饼图/折线/面积图表） |
 | xls（BIFF8 / BIFF5） | `@open-loom.com/fileviewer-plugin-excel` | ✅ 已实现（公式求值、共享公式、条件格式、数据验证、批注、图片与 OLE 预览（BLIP 类型精确映射，含 EMF/WMF/PICT/DIB/TIFF）、图表） |
+| csv | `@open-loom.com/fileviewer-plugin-excel` | ✅ 已实现（自动识别逗号 / 制表符 / 分号 / 竖线分隔符，RFC 4180 引号字段与字段内换行，UTF-8 BOM / UTF-16 / GBK 解码，数值识别保留原文，单趟解析仅物化前 200000 行，接入虚拟滚动表格渲染器并复用单元格节点） |
 | pptx | `@open-loom.com/fileviewer-plugin-ppt` | ✅ 已实现（画布渲染，缩放/翻页，文本/全量几何与渐变/图片/表格/组合变换；竖排文本 vert/vert270、形状与文字外阴影/内阴影/光晕、12 个动作按钮精确路径；图表与 SmartArt 真实绘制；OLE 预览图、视频/音频 poster 静态封面与图标） |
 | ppt（PowerPoint 97 二进制） | `@open-loom.com/fileviewer-plugin-ppt` | ✅ 已实现（记录流、文字样式与母版继承、预设几何/渐变/虚线、组合变换、文本阴影与浮雕 2D 近似、BSE 图片映射（EMF/WMF/PICT/DIB/TIFF/OLE 预览）） |
 | docx | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（样式继承/列表/表格合并与逐格边框/两端对齐拉伸/图片与浮动绕排/文本框/多节与分栏/页眉页脚/脚注尾注/图表与 SmartArt，分页 DOM 渲染；EMF/WMF/TIFF/SVG 图片与 `w:object`/drawing OLE 预览图） |
 | doc（Word 97 二进制） | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（样式与字体表/9 级列表/合并与逐格边框表格/段落四边框与底纹/两端对齐拉伸/图片与 OLE 预览/脚注尾注/页眉页脚/多节与分栏，分页 DOM 渲染；PICF 支持 PNG/JPEG/GIF/BMP/TIFF/EMF/WMF） |
+| rtf | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（字体表 / 颜色表 / 段落格式与页面设置 / 字符格式与 Unicode 转义 / 基础表格，按 ansicpg 与 `\'hh` 字节解码；内嵌图片与对象跳过并告警，复用分页 DOM 渲染器） |
 | pdf | `@open-loom.com/fileviewer-plugin-pdf` | ✅ 已实现（自研 PDF 解析器 + Canvas 渲染器：交叉引用修复、对象流、内容流指令、矢量路径与填充描边、裁剪、轴向/径向渐变、图像 XObject / SMask / 内联图像、表单 XObject、字体与 ToUnicode 文本；翻页/缩放，旋转页面与透明混合） |
 | png / jpg / gif / bmp / webp / svg / ico / cur / tiff / emf / wmf / pict / avif | `@open-loom.com/fileviewer-plugin-image` | ✅ 已实现（PNG/JPEG/GIF/BMP/WebP/SVG/ICO/CUR/AVIF 经浏览器原生解码，TIFF 由 core 解码，EMF/WMF/PICT 由 core 图元引擎光栅化；缩放预设、旋转 90°、键盘 +/-/0/1/R 与双击切换） |
-| zip / rar / tar / gz / tgz | `@open-loom.com/fileviewer-plugin-archive` | ✅ 已实现（左侧目录树 + 右侧预览区，点击包内文件按需解压并交给宿主匹配插件渲染；未知类型的文本内容自动回退文本预览，其余不支持的文件显示“不支持预览”；ZIP/TAR/TGZ/GZ 自研解析，RAR 经 node-unrar-js 内联 unRAR WASM 解压；7z 暂不支持，仅显示提示） |
+| zip / rar / tar / gz / tgz | `@open-loom.com/fileviewer-plugin-archive` | ✅ 已实现（左侧目录树 + 右侧预览区，目录树按文件类别显示图标；点击包内文件按需解压并交给宿主匹配插件渲染；未知类型的文本内容自动回退文本预览，其余不支持的文件显示“不支持预览”；ZIP/TAR/TGZ/GZ 自研解析，RAR 经 node-unrar-js 内联 unRAR WASM 解压；7z 暂不支持，仅显示提示） |
 | 文本 / 配置 / 源码 / 日志 | core 内置 `textPlugin` | ✅ 已实现（按内容嗅探判定文本与编码，支持 INI/JSON/SQL/日志与常见编程语言后缀及内容识别高亮；Markdown 默认渲染并可一键切换原文；JSON 自动美化后展示；日志 WARN / ERROR 不同颜色整行高亮并继承续行/堆栈级别；超大文本按限额截断 + 虚拟滚动） |
 
 图片格式统一支持 PNG / JPEG / GIF / BMP / WebP / SVG / TIFF（core 内置基线解码）、EMF / WMF（core 内置 MS-EMF / MS-WMF 解析与 Canvas 光栅化，含路径/区域/渐变/位图记录，未识别记录跳过并经 `metafile.record` 告警一次）与 PICT（core 内置 QuickDraw v1/v2 解析与 Canvas 光栅化，未识别 opcode 安全停止并经 `pict.opcode` 告警一次）；Office 内嵌图片与独立图片文件预览（`plugin-image`，额外含 ICO / CUR / AVIF）共用这套解码与光栅化能力。
@@ -29,7 +33,7 @@
 
 - **文本预览**：core 内置 `textPlugin`（element 与 playground 已注册，可直接打开文本文件），压缩包等内嵌预览遇到未匹配插件的内容时也会自动回退到它。
   - **内容识别与编码**：先检查文件头魔数（PNG / JPEG / GIF / ZIP / RAR / GZIP / 7z / XZ / OLE2 / ELF / PDF / SQLite / 音频视频等）排除二进制，再检查 BOM / UTF-16、前 1KB 是否含 NUL 或异常控制字节，随后严格 UTF-8 → GBK 回退解码；空文件按 UTF-8 文本处理。确认不是文本时仍抛 `UNSUPPORTED_FORMAT`。
-  - **语言与高亮**：按特殊文件名（Dockerfile / Makefile / `.env*` / `.bashrc` 等）、后缀（ini / cfg / conf / properties / toml、json / jsonc / json5、sql、log、txt / csv 等纯文本，以及 JS / TS / Java / Kotlin / Groovy / Python / Go / Rust / C / C++ / C# / PHP / Ruby / Shell / PowerShell / Batch / VB / Swift / Dart / Scala / Lua / R / Perl / CSS / HTML / XML / YAML / Markdown 等）识别语言，未知后缀按内容嗅探（shebang、XML/HTML、JSON、日志、INI）；`txt` 等纯文本后缀仍会对明确的 JSON / 日志 / 标记内容做识别。高亮按行分词，所有内容仅以文本节点写入 DOM，不解析 HTML。
+  - **语言与高亮**：按特殊文件名（Dockerfile / Makefile / `.env*` / `.bashrc` 等）、suffix（ini / cfg / conf / properties / toml、json / jsonc / json5、sql、log、txt / tsv 等纯文本，以及 JS / TS / Java / Kotlin / Groovy / Python / Go / Rust / C / C++ / C# / PHP / Ruby / Shell / PowerShell / Batch / VB / Swift / Dart / Scala / Lua / R / Perl / CSS / HTML / XML / YAML / Markdown 等）识别语言，未知后缀按内容嗅探（shebang、XML/HTML、JSON、日志、INI）；`txt` 等纯文本后缀仍会对明确的 JSON / 日志 / 标记内容做识别。高亮按行分词，所有内容仅以文本节点写入 DOM，不解析 HTML。
   - **JSON 美化**：合法的 JSON（含 `.json` / `.jsonc` / `.json5` 等）以 2 空格缩进美化后高亮展示，工具栏标注“已美化”；截断、超过 4MB 或解析失败时保留原文并触发 `text.json` 告警，非法 JSON 显示降级横幅。
   - **日志分级高亮**：参考 openloom 日志格式（头行 `LEVEL  YYYY-MM-DD HH:mm:ss.SSS #pid ...`，消息在下一行，ERROR 后接异常堆栈续行）并兼容 `[时间戳] [LEVEL]`、`时间戳 LEVEL`、行首 `LEVEL:` / `LEVEL ` 等常见格式；WARN 行橙色、ERROR 行红色，整行底色 + 左边框 + 级别词多重区分，消息续行与异常堆栈继承最近一条日志头的级别。
   - **大文本渲染算法**：解析阶段按 `Limits.maxTextBytes`（默认 16MB，可调整）截断，UTF-16 保持偶数字节并尽量对齐行尾，触发 `text.truncated` 告警并在工具栏显示“已截断”与实际/总大小；行偏移用 `Uint32Array`、日志行级别用 `Uint8Array` 紧凑存储。行数超过 2000 或字符数超过 20 万时启用虚拟滚动，仅渲染可视区及上下 8 行缓冲，滚动经 rAF/setTimeout 节流并支持超长总高度压缩映射；单行超过 2000 字符时截断渲染并提示总字符数。
@@ -44,9 +48,9 @@
 | 包 | 说明 |
 |---|---|
 | `@open-loom.com/fileviewer-core` | 主库：输入源读取、格式嗅探、ZIP/CFB 解包、XML 解析、公式引擎、图表引擎（2D/3D）、图元文件引擎（EMF/WMF/PICT 解析与 Canvas 绘制，导出 `isPict` / `parsePict` / `renderPictToCanvas`）、位图解码（TIFF 基线 / BMP / DIB）、文本预览（内容嗅探、语言识别、语法高亮、Markdown 默认渲染与原文切换、JSON 美化、日志级别与虚拟滚动，内置 `textPlugin`）、Worker 调度、插件注册、单位/颜色/文本测量/Canvas/DOM 渲染原语 |
-| `@open-loom.com/fileviewer-plugin-excel` | 表格插件：xlsx / xls 解析 + 虚拟滚动表格渲染器 |
+| `@open-loom.com/fileviewer-plugin-excel` | 表格插件：xlsx / xls / csv 解析 + 虚拟滚动表格渲染器 |
 | `@open-loom.com/fileviewer-plugin-ppt` | 幻灯片插件：pptx / ppt 解析 + Canvas 渲染器 |
-| `@open-loom.com/fileviewer-plugin-word` | 文字处理插件：docx / doc 解析 + 排版引擎 + 分页 DOM 渲染器 |
+| `@open-loom.com/fileviewer-plugin-word` | 文字处理插件：docx / doc / rtf 解析 + 排版引擎 + 分页 DOM 渲染器 |
 | `@open-loom.com/fileviewer-plugin-pdf` | PDF 插件：PDF 解析（交叉引用/对象流/过滤器/页面树/字体/图像/着色） + Canvas 分页渲染器 |
 | `@open-loom.com/fileviewer-plugin-image` | 图片插件：独立图片文件（png/jpg/gif/bmp/webp/svg/ico/cur/tiff/emf/wmf/pict/avif）尺寸解析与预览渲染器 |
 | `@open-loom.com/fileviewer-plugin-archive` | 压缩包插件：压缩包目录树解析（zip/rar/tar/gz/tgz）与左侧目录树 + 右侧内嵌预览渲染器 |
