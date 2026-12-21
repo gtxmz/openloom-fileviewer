@@ -33,6 +33,7 @@ body {
 
 .topbar {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
   padding: 10px 20px;
@@ -101,6 +102,7 @@ body {
 
 .samples {
   display: flex;
+  flex: 0 0 auto;
   align-items: center;
   gap: 10px;
   padding: 8px 20px;

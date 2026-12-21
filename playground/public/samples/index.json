@@ -104,6 +104,16 @@
       "name": "ICO 图标（ico）",
       "file": "image-sample.ico",
       "desc": "64×64 内嵌 PNG 的 ICO 图标"
+    },
+    {
+      "name": "压缩包样例（zip）",
+      "file": "archive-sample.zip",
+      "desc": "目录树与包内按需预览：文本、PNG 图片、嵌套 xlsx（懒加载表格插件）与不支持预览的未知类型"
+    },
+    {
+      "name": "压缩包样例（tar.gz）",
+      "file": "archive-sample.tar.gz",
+      "desc": "tar.gz 目录树与包内按需预览：文本与 PDF 文档"
     }
   ]
 }

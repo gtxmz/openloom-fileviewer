@@ -1,9 +1,9 @@
 # OpenLoom FileViewer
 
-浏览器端多格式文件**只读预览**库：支持 Office 文档（xlsx / xls / pptx / ppt / docx / doc）、PDF 与常见图片格式，采用一个主库 + 若干格式插件的架构。解析在 Web Worker 中完成，渲染在主线程，支持主流现代浏览器。
+浏览器端多格式文件**只读预览**库：支持 Office 文档（xlsx / xls / pptx / ppt / docx / doc）、PDF、常见图片格式与常见压缩包，采用一个主库 + 若干格式插件的架构。解析在 Web Worker 中完成，渲染在主线程，支持主流现代浏览器。
 
 - 许可证：Apache-2.0
-- 运行时依赖：仅 [`fflate`](https://github.com/101arrowz/fflate)（ZIP 解压）；CFB（OLE2）读取、XML 解析、各格式解析器、排版与渲染全部自研
+- 运行时依赖：仅 [`fflate`](https://github.com/101arrowz/fflate)（ZIP/GZIP 解压）与 [`node-unrar-js`](https://github.com/YuJianrong/node-unrar.js)（RAR 解压，仅压缩包插件使用，内联编译自官方 unRAR 6.1.7 的 WASM）；CFB（OLE2）读取、XML 解析、TAR 解析、各格式解析器、排版与渲染全部自研
 - 设计目标：只渲染不编辑；首屏快、大文件不卡顿；未覆盖/损坏元素占位并通过 `warn` 事件可观测
 
 ## 格式支持
@@ -18,8 +18,11 @@
 | doc（Word 97 二进制） | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（样式与字体表/9 级列表/合并与逐格边框表格/段落四边框与底纹/两端对齐拉伸/图片与 OLE 预览/脚注尾注/页眉页脚/多节与分栏，分页 DOM 渲染；PICF 支持 PNG/JPEG/GIF/BMP/TIFF/EMF/WMF） |
 | pdf | `@open-loom.com/fileviewer-plugin-pdf` | ✅ 已实现（自研 PDF 解析器 + Canvas 渲染器：交叉引用修复、对象流、内容流指令、矢量路径与填充描边、裁剪、轴向/径向渐变、图像 XObject / SMask / 内联图像、表单 XObject、字体与 ToUnicode 文本；翻页/缩放，旋转页面与透明混合） |
 | png / jpg / gif / bmp / webp / svg / ico / cur / tiff / emf / wmf / pict / avif | `@open-loom.com/fileviewer-plugin-image` | ✅ 已实现（PNG/JPEG/GIF/BMP/WebP/SVG/ICO/CUR/AVIF 经浏览器原生解码，TIFF 由 core 解码，EMF/WMF/PICT 由 core 图元引擎光栅化；缩放预设、旋转 90°、键盘 +/-/0/1/R 与双击切换） |
+| zip / rar / tar / gz / tgz | `@open-loom.com/fileviewer-plugin-archive` | ✅ 已实现（左侧目录树 + 右侧预览区，点击包内文件按需解压并交给宿主匹配插件渲染，不支持的文件显示“不支持预览”；ZIP/TAR/TGZ/GZ 自研解析，RAR 经 node-unrar-js 内联 unRAR WASM 解压；7z 暂不支持，仅显示提示） |
 
 图片格式统一支持 PNG / JPEG / GIF / BMP / WebP / SVG / TIFF（core 内置基线解码）、EMF / WMF（core 内置 MS-EMF / MS-WMF 解析与 Canvas 光栅化，含路径/区域/渐变/位图记录，未识别记录跳过并经 `metafile.record` 告警一次）与 PICT（core 内置 QuickDraw v1/v2 解析与 Canvas 光栅化，未识别 opcode 安全停止并经 `pict.opcode` 告警一次）；Office 内嵌图片与独立图片文件预览（`plugin-image`，额外含 ICO / CUR / AVIF）共用这套解码与光栅化能力。
+
+压缩包插件按条目按需解压（不整包解开），包内文件由宿主预览服务按格式匹配已加载或懒加载的插件渲染（如压缩包内的图片、PDF、Office 文档），无法识别的类型、加密条目与 7z 压缩包显示“不支持预览”；TAR/TGZ 支持 ustar 前缀、GNU longname 与 PAX path 长路径；未标记 UTF-8 的旧 ZIP 文件名按 GBK 回退解码。分卷 RAR、加密 RAR（头部或条目加密）、ZIP64 与加密 ZIP 条目暂不支持。
 
 详细的元素级支持度与已知限制见 [docs/support-matrix.md](docs/support-matrix.md)。
 
@@ -33,6 +36,7 @@
 | `@open-loom.com/fileviewer-plugin-word` | 文字处理插件：docx / doc 解析 + 排版引擎 + 分页 DOM 渲染器 |
 | `@open-loom.com/fileviewer-plugin-pdf` | PDF 插件：PDF 解析（交叉引用/对象流/过滤器/页面树/字体/图像/着色） + Canvas 分页渲染器 |
 | `@open-loom.com/fileviewer-plugin-image` | 图片插件：独立图片文件（png/jpg/gif/bmp/webp/svg/ico/cur/tiff/emf/wmf/pict/avif）尺寸解析与预览渲染器 |
+| `@open-loom.com/fileviewer-plugin-archive` | 压缩包插件：压缩包目录树解析（zip/rar/tar/gz/tgz）与左侧目录树 + 右侧内嵌预览渲染器 |
 | `@open-loom.com/fileviewer-element` | 推荐入口：`<openloom-fileviewer>` Web Component，按格式懒加载对应插件包 |
 
 非发布目录：`playground/`（Vite 调试与演示站）、`scripts/`（打包、交付与样本生成脚本）、`test-utils/`（合成 zip/cfb 样本的测试辅助）、`docs/`。
@@ -62,7 +66,7 @@ el.addEventListener("openloom-fileviewer-error", e => console.log(e.detail.code,
 ```
 
 - 属性：`src`（设置/变更自动打开）、`name`（文件名提示）、`format`（显式格式提示）、`no-worker`（关闭 Worker 解析）。
-- 懒加载：按扩展名或 ZIP/CFB 条目结构只动态导入命中的插件包（`@open-loom.com/fileviewer-plugin-excel` / `plugin-ppt` / `plugin-word` / `plugin-pdf` / `plugin-image`），其余插件不下载；插件包声明为可选 `peerDependencies`，用到哪个装哪个。
+- 懒加载：按扩展名或 ZIP/CFB 条目结构（及 RAR / GZIP / TAR 魔数）只动态导入命中的插件包（`@open-loom.com/fileviewer-plugin-excel` / `plugin-ppt` / `plugin-word` / `plugin-pdf` / `plugin-image` / `plugin-archive`），其余插件不下载；压缩包内被点击的文件也会按格式懒加载对应插件；插件包声明为可选 `peerDependencies`，用到哪个装哪个。
 - 自定义插件：`el.plugins = [myPlugin]`，或 `[{ formats: ["docx"], load: async () => myPlugin }]`（带格式声明的懒加载器优先于内置加载器），也支持无格式信息的加载函数作为兜底。
 - 事件（`CustomEvent`，均冒泡）：`openloom-fileviewer-progress` / `openloom-fileviewer-warn` / `openloom-fileviewer-rendered` / `openloom-fileviewer-error`。
 - 方法：`open(source, opts?)`、`destroy()`。
@@ -440,7 +444,7 @@ readSource → sniffContainer（ZIP / OLE2 / 加密检测）→ PluginRegistry.r
 
 - 主库不含任何格式知识；格式识别通过插件的 `detect(buf, hint)` 返回权重（结构确认 100，扩展名兜底 1）。
 - 解析产物为纯数据对象（可结构化克隆），渲染器在主线程按虚拟视口/分页按需创建 DOM 或 Canvas 元素。
-- 安全限额（条目数、单条目与总解压大小、压缩比、XML 深度等）统一由 `Limits` 控制，超限报 `LIMIT_EXCEEDED`。
+- 安全限额（条目数、单条目与总解压大小、压缩比、XML 深度等）统一由 `Limits` 控制，超限报 `LIMIT_EXCEEDED`；压缩包目录浏览不受单条目解压大小上限影响，读取/预览超限条目时才报错。
 
 ## 浏览器要求
 
@@ -467,3 +471,5 @@ readSource → sniffContainer（ZIP / OLE2 / 加密检测）→ PluginRegistry.r
 ## 许可证
 
 [Apache-2.0](LICENSE)
+
+压缩包插件（`@open-loom.com/fileviewer-plugin-archive`）使用 MIT 许可的 `node-unrar-js`，其内联的 `unrar.wasm` 由官方 unRAR 6.1.7 源码编译而成；按 unRAR 许可，该组件仅可用于解压用途，不得用于开发 RAR 兼容压缩工具。

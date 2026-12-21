@@ -10,7 +10,7 @@ import { mkdirSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
-import { strToU8, zipSync } from "fflate";
+import { gzipSync, strToU8, zipSync } from "fflate";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = join(root, "playground", "public", "samples");
@@ -5456,6 +5456,62 @@ function makePdfSample() {
 const pdfSample = makePdfSample();
 writeFileSync(join(outDir, "pdf-sample.pdf"), pdfSample);
 
+/* ───────────────────────── 压缩包样本 ───────────────────────── */
+
+function makeTar(files) {
+  const blocks = [];
+  for (const [name, data] of Object.entries(files)) {
+    const bytes = typeof data === "string" ? strToU8(data) : data;
+    const header = new Uint8Array(512);
+    header.set(strToU8(name).subarray(0, 100), 0);
+    const writeOctal = (off, len, value) => {
+      const s = value.toString(8).padStart(len - 1, "0");
+      for (let i = 0; i < s.length; i++) header[off + i] = s.charCodeAt(i);
+      header[off + len - 1] = 0;
+    };
+    writeOctal(100, 8, 0o644);
+    writeOctal(108, 8, 0);
+    writeOctal(116, 8, 0);
+    writeOctal(124, 12, bytes.length);
+    writeOctal(136, 12, 0);
+    header[156] = 0x30;
+    header.set(strToU8("ustar\0"), 257);
+    header.set(strToU8("00"), 263);
+    for (let i = 148; i < 156; i++) header[i] = 0x20;
+    let sum = 0;
+    for (let i = 0; i < 512; i++) sum += header[i];
+    const checksum = sum.toString(8).padStart(6, "0");
+    for (let i = 0; i < 6; i++) header[148 + i] = checksum.charCodeAt(i);
+    header[154] = 0;
+    header[155] = 0x20;
+    blocks.push(Buffer.from(header));
+    if (bytes.length > 0) {
+      const padded = Buffer.alloc(Math.ceil(bytes.length / 512) * 512);
+      padded.set(bytes, 0);
+      blocks.push(padded);
+    }
+  }
+  blocks.push(Buffer.alloc(1024));
+  return Buffer.concat(blocks);
+}
+
+const archiveZip = zipFiles({
+  "文档/说明.txt":
+    "OpenLoom FileViewer 压缩包示例\r\n点击左侧文件在右侧预览：\r\n- images/image-sample.png（图片）\r\n- data/sheet-sample.xlsx（表格，按需懒加载插件）\r\n- bin/unknown.xyz（不支持预览示例）\r\n",
+  "images/image-sample.png": imgPng,
+  "data/sheet-sample.xlsx": xlsx,
+  "bin/unknown.xyz": Uint8Array.from([0, 1, 2, 3])
+});
+writeFileSync(join(outDir, "archive-sample.zip"), archiveZip);
+
+const archiveTgz = gzipSync(
+  makeTar({
+    "readme.txt": "tar.gz 示例：包含文本与 PDF 文档\r\n",
+    "pdf/sample.pdf": pdfSample
+  })
+);
+writeFileSync(join(outDir, "archive-sample.tar.gz"), archiveTgz);
+
 /* ───────────────────────── index.json ───────────────────────── */
 
 const samples = [
@@ -5479,7 +5535,9 @@ const samples = [
   { name: "EMF 图元文件（emf）", file: "image-sample.emf", desc: "矩形 + 椭圆 + 文本 EMF（core 自研渲染）" },
   { name: "WMF 图元文件（wmf）", file: "image-sample.wmf", desc: "矩形 + 椭圆 + 文本 WMF（core 自研渲染）" },
   { name: "PICT 图元文件（pict）", file: "image-sample.pict", desc: "矩形 + 椭圆 + 文本 PICT（core 自研渲染）" },
-  { name: "ICO 图标（ico）", file: "image-sample.ico", desc: "64×64 内嵌 PNG 的 ICO 图标" }
+  { name: "ICO 图标（ico）", file: "image-sample.ico", desc: "64×64 内嵌 PNG 的 ICO 图标" },
+  { name: "压缩包样例（zip）", file: "archive-sample.zip", desc: "目录树与包内按需预览：文本、PNG 图片、嵌套 xlsx（懒加载表格插件）与不支持预览的未知类型" },
+  { name: "压缩包样例（tar.gz）", file: "archive-sample.tar.gz", desc: "tar.gz 目录树与包内按需预览：文本与 PDF 文档" }
 ];
 writeFileSync(join(outDir, "index.json"), JSON.stringify({ samples }, null, 2));
 
@@ -5505,4 +5563,6 @@ console.log(`- image-sample.emf  ${imgEmf.length} 字节`);
 console.log(`- image-sample.wmf  ${imgWmf.length} 字节`);
 console.log(`- image-sample.pict  ${imgPict.length} 字节`);
 console.log(`- image-sample.ico  ${imgIco.length} 字节`);
+console.log(`- archive-sample.zip  ${archiveZip.length} 字节`);
+console.log(`- archive-sample.tar.gz  ${archiveTgz.length} 字节`);
 console.log(`- index.json  ${samples.length} 条`);

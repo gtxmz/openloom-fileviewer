@@ -17,6 +17,7 @@ import {
   isZipMagic,
   readSource,
   toOpenLoomFileViewerError,
+  type DetectHint,
   type DocumentSource,
   type Limits,
   type OpenOptions,
@@ -91,6 +92,11 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
       "tif", "tiff", "emf", "wmf", "pict", "pct", "avif"
     ],
     load: () => import("@open-loom.com/fileviewer-plugin-image").then(m => m.imagePlugin)
+  },
+  {
+    name: "archive",
+    formats: ["zip", "rar", "tar", "gz", "tgz"],
+    load: () => import("@open-loom.com/fileviewer-plugin-archive").then(m => m.archivePlugin)
   }
 ];
 
@@ -140,7 +146,7 @@ export function probeContainerFormats(buf: ArrayBuffer): string[] {
     } catch {
       return [];
     }
-    return [];
+    return ["zip"];
   }
   if (isCfb(bytes)) {
     try {
@@ -151,6 +157,17 @@ export function probeContainerFormats(buf: ArrayBuffer): string[] {
     } catch {
       return [];
     }
+    return [];
+  }
+  // 非 ZIP/CFB 的压缩包魔数：RAR / GZIP / TAR（ustar 头）
+  if (bytes.length >= 7 && bytes[0] === 0x52 && bytes[1] === 0x61 && bytes[2] === 0x72 && bytes[3] === 0x21 && bytes[4] === 0x1a && bytes[5] === 0x07) {
+    return ["rar"];
+  }
+  if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
+    return ["gz"];
+  }
+  if (bytes.length >= 262 && bytes[257] === 0x75 && bytes[258] === 0x73 && bytes[259] === 0x74 && bytes[260] === 0x61 && bytes[261] === 0x72) {
+    return ["tar"];
   }
   return [];
 }
@@ -354,7 +371,13 @@ export class OpenLoomFileViewerElement extends HTMLElement {
     if (plugins.length === 0) {
       throw new OpenLoomFileViewerError("UNSUPPORTED_FORMAT", "没有可用插件，无法打开该文档");
     }
-    const viewer = new OpenLoomFileViewer({ container: mount, plugins, useWorker, limits: this._limits });
+    const viewer = new OpenLoomFileViewer({
+      container: mount,
+      plugins,
+      useWorker,
+      limits: this._limits,
+      resolvePlugin: (buf, hint) => this.loadPluginForEmbedded(buf, hint)
+    });
     viewer.on("progress", p => this.emit("openloom-fileviewer-progress", p));
     viewer.on("warn", w => this.emit("openloom-fileviewer-warn", w));
     viewer.on("rendered", r => this.emit("openloom-fileviewer-rendered", r));
@@ -400,6 +423,21 @@ export class OpenLoomFileViewerElement extends HTMLElement {
     }
     this.installedPlugins.set(plugin.name, plugin);
     return plugin;
+  }
+
+  /** 内嵌文件预览的懒加载入口：按扩展名或容器结构找到对应插件并加载（用于压缩包内文件等） */
+  private async loadPluginForEmbedded(buf: ArrayBuffer, hint: DetectHint): Promise<OpenLoomFileViewerPlugin<any> | null> {
+    const specs = this.collectSpecs();
+    const format = hint.ext?.toLowerCase();
+    let spec: ResolvedSpec | undefined = format ? specs.find(s => s.formats.includes(format)) : undefined;
+    if (!spec) {
+      for (const probe of probeContainerFormats(buf)) {
+        spec = specs.find(s => s.formats.includes(probe));
+        if (spec) break;
+      }
+    }
+    if (!spec) return null;
+    return this.loadSpec(spec);
   }
 
   private async loadPluginsFor(buf: ArrayBuffer, ext: string | undefined, signal: AbortSignal): Promise<void> {

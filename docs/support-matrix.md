@@ -27,6 +27,7 @@
 | doc | plugin-word | Word 97 二进制（FIB → 0Table/1Table 表流 → CHPX/PAPX FKP、STSH、PlfLst/PlfLfo、PlcfFtn/Edn、PlcfSed/SEPX、PlcfHdd、Data 流） | 分页 DOM（虚拟页 + 文字可选中） | ✅ |
 | pdf | plugin-pdf | PDF（交叉引用表与对象流、损坏后扫描重建、Flate 等流过滤器、页面树、内容流、字体/图像/着色资源） | Canvas 分页（虚拟页 + DPR 适配、旋转页面） | ✅ |
 | 图片（png/jpg/gif/bmp/webp/svg/ico/cur/tiff/emf/wmf/pict/avif） | plugin-image | 魔数与扩展名识别；PNG/JPEG/GIF/BMP/WebP/SVG/ICO/CUR/AVIF 读取尺寸头，TIFF 由 core 解码，EMF/WMF/PICT 由 core 图元引擎解析 | DOM + `<img>`（原生解码）/ `<canvas>`（core 解码与光栅化），缩放与旋转 | ✅ |
+| 压缩包（zip/rar/tar/gz/tgz） | plugin-archive | ZIP 中央目录（core `ZipArchive`）、RAR（node-unrar-js 内联 WASM）、TAR 自研解析、GZIP 解压与 TGZ 识别 | 左侧目录树 + 右侧预览区（按条目按需解压后交给宿主内嵌预览，懒加载对应格式插件） | ✅ |
 
 ## xlsx（plugin-excel）
 
@@ -186,6 +187,21 @@
 | 交互与信息栏 | — | 信息栏显示「格式 · 宽 × 高」；缩放「适应窗口」与 25%–400% 预设；旋转 90°；双击切换适应 / 100%；键盘 `+`/`-`/`0`/`1`/`R`；ResizeObserver 适配；`destroy` 清理 DOM 与监听 |
 | 解码失败 | — | 原生解码失败、无可用地址或 core 解码/光栅化失败时显示错误文案并提示 `image.decode` |
 
+## 压缩包（plugin-archive）
+
+| 元素 | 支持度 | 说明 |
+|---|---|---|
+| 格式识别 | 一级 | 魔数优先（ZIP `PK\x03\x04`、RAR `Rar!\x1a\x07`、GZIP `1f 8b`、TAR ustar 魔数或首块校验和；7z 魔数权重 100 但仅返回不支持占位），含 OOXML 条目的 ZIP 返回 0 交由 Office 插件；扩展名兜底（zip / rar / tar / gz / tgz 权重 1） |
+| ZIP | 一级 | core `ZipArchive` 读取中央目录，按条目按需解压 stored / deflate（method 0/8）；文件名支持 UTF-8，未设置 UTF-8 标志位时先严格 UTF-8 再回退 GBK；加密条目在树中标记“加密”且点击提示不支持；ZIP64、其他压缩算法与加密 ZIP 解压不支持 |
+| RAR | 一级（解压） | `node-unrar-js`（MIT，内联由官方 unRAR 6.1.7 编译的 WASM，仅用于解压）列出条目并按名称抽取；RAR4 / RAR5 常规压缩包；分卷 RAR 抛 `UNSUPPORTED_FORMAT`，头部加密抛 `ENCRYPTED`，条目加密标记并在点击时提示不支持 |
+| TAR | 一级 | 自研解析：支持 ustar prefix（155 字节前缀）、GNU longname（`L`）与 PAX path（`x`）长路径；校验每块 checksum（有符号/无符号两种口径）；链接/设备等特殊条目仅列名不持有数据；校验失败抛 `CORRUPT` |
+| GZ / TGZ | 一级 | GZIP 解压后内容为 TAR 时按 TGZ 展示目录树；单文件 GZ 取 GZIP 头 FNAME（支持 GBK 回退）为文件名，缺失时取宿主文件名去掉 `.gz`/`.tgz` 后缀；解压前校验 ISIZE 与压缩比（防压缩炸弹） |
+| 目录树 | 一级 | 左侧概要（格式徽标、文件数、文件夹数、总大小）与树形目录：目录优先、同级按名称排序、隐式目录自动补齐、同名冲突保留先出现的条目、路径反斜杠规范化；文件条目显示大小；条目较多（>300 文件）时仅展开顶层目录，其余按需展开并懒构建子节点 DOM；节点为可聚焦按钮，支持键盘操作；移动端窄屏改为上下布局 |
+| 包内预览 | 一级 | 点击文件后按条目按需解压（不整包解开），把字节交给宿主内嵌预览服务渲染到右侧；支持懒加载对应格式插件（如包内 PDF / 图片 / Office 文档），子预览继承各自插件的缩放与翻页能力；未知类型、加密条目、无法解压显示“不支持预览”，解压异常或超限显示“预览失败”；切换文件或销毁时自动销毁上一个子预览；初始显示“点击左侧文件进行预览” |
+| 7z | — | 暂不支持（不引入 7z 解压库）：识别到 7z 魔数时仅展示“不支持预览”占位，不列入插件 `formats` |
+| 安全限额 | — | 复用 `Limits`：条目数 `maxZipEntries`、单条目 `maxZipEntryBytes`、累计解压 `maxZipTotalBytes`、GZIP 压缩比 `maxZipRatio`；超限抛 `LIMIT_EXCEEDED`。目录浏览不受单条目大小上限影响，仅解析阶段限制条目数；单条目与累计解压限额在抽取/预览时校验 |
+| 损坏与加密 | — | 损坏压缩包抛 `CORRUPT`（TAR 校验失败、RAR 目录读取失败、非法 GZIP 头等）；需密码解压的 RAR 抛出 `ENCRYPTED`，渲染阶段映射为“不支持预览” |
+
 ## 不适用范围与口径边界
 
 以下内容明确不在「一级」范围内，属于静态只读预览的口径边界：
@@ -204,6 +220,7 @@
 - **PDF 字体与字形**：不解析嵌入字体的字形轮廓，简单字体与 Type3 均按系统字体近似（Type3 提示 `pdf.font`）；逐像素字距与精确字形由系统字体度量近似。缺少 ToUnicode 的复合字体文字留空但保留排版占位。
 - **PDF 图像编码与颜色管理**：JPX（JPEG 2000）、CCITT、JBIG2 等编码与平铺图案不渲染（跳过并告警）；ICC / Indexed / Separation 颜色空间近似处理，不做色彩管理。
 - **独立图片的原生解码**：AVIF / WebP / SVG 等由浏览器原生解码，支持程度取决于浏览器版本；不支持的浏览器显示解码失败文案并提示 `image.decode`。
+- **压缩包范围边界**：7z 暂不支持；不支持 ZIP64、非 stored/deflate 的 ZIP 压缩算法、分卷 RAR、加密 ZIP 解压与需密码的 RAR（仅提示不支持）；单文件 GZ 仅保留 GZIP 头部记录的文件名；`tar.gz`/`tgz` 依赖解压后 TAR 识别；压缩包只读浏览，不支持编辑、解压导出或嵌套压缩包的递归展开（包内压缩包可作为普通文件继续预览其目录）。
 
 ## 浏览器兼容与移动端
 
@@ -221,7 +238,7 @@
 | 拦截横向滑动到边缘后的浏览器默认手势（避免 Android Chrome 右滑返回上一页） | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 缩放方式 | 原生双向滚动（暂无缩放手势/控件） | 适应宽度缩放 + 工具栏缩放 | 适应宽度缩放 + 工具栏缩放 | 适应窗口缩放 + 工具栏缩放（50%–300%） | 适应窗口 / 预设缩放 + 工具栏缩放（25%–400%） |
 
-playground 在 ≤820px 下改为纵向布局、查看区固定视口高度，≤480px 进一步收紧品牌区与按钮尺寸；playground 生产构建会把各插件已构建的 `dist/worker.js` 输出为 `assets/worker-<插件>.js` 并改写对应引用，因此需先完成 `pnpm build` 再 `pnpm --filter playground build`。已在桌面 Chrome 移动模拟视口（390×844，触控与 DPR 模拟）下实测上述行为，真机与其他内核未逐一实测。`@open-loom.com/fileviewer-element` 因动态 `import()` 懒加载插件，Firefox 最低 67+。未纳入一级范围：表格触控缩放（pinch-zoom）与缩放控件、移动端真机专项测试。
+playground 在 ≤820px 下改为纵向布局、查看区固定视口高度，≤480px 进一步收紧品牌区与按钮尺寸；playground 生产构建会把各插件已构建的 `dist/worker.js` 输出为 `assets/worker-<插件>.js` 并改写对应引用，因此需先完成 `pnpm build` 再 `pnpm --filter playground build`。已在桌面 Chrome 移动模拟视口（390×844，触控与 DPR 模拟）下实测上述行为，真机与其他内核未逐一实测。`@open-loom.com/fileviewer-element` 因动态 `import()` 懒加载插件，Firefox 最低 67+。压缩包插件窄屏（≤640px）下改为上下布局（左侧目录树占 38% 高度、右侧预览在下），触控粗指针下树节点最小高度 40px。未纳入一级范围：表格触控缩放（pinch-zoom）与缩放控件、移动端真机专项测试。
 
 ## 容错告警码清单
 

@@ -30,7 +30,8 @@
     "@open-loom.com/fileviewer-plugin-image": "workspace:*",
     "@open-loom.com/fileviewer-plugin-pdf": "workspace:*",
     "@open-loom.com/fileviewer-plugin-ppt": "workspace:*",
-    "@open-loom.com/fileviewer-plugin-word": "workspace:*"
+    "@open-loom.com/fileviewer-plugin-word": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-archive": "workspace:*"
   },
   "peerDependenciesMeta": {
     "@open-loom.com/fileviewer-plugin-excel": {
@@ -47,6 +48,9 @@
     },
     "@open-loom.com/fileviewer-plugin-word": {
       "optional": true
+    },
+    "@open-loom.com/fileviewer-plugin-archive": {
+      "optional": true
     }
   },
   "devDependencies": {
@@ -56,6 +60,7 @@
     "@open-loom.com/fileviewer-plugin-pdf": "workspace:*",
     "@open-loom.com/fileviewer-plugin-ppt": "workspace:*",
     "@open-loom.com/fileviewer-plugin-word": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-archive": "workspace:*",
     "typescript": "^6.0.3",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"

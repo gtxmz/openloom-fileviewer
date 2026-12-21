@@ -117,6 +117,53 @@ describe("OpenLoom FileViewer 门面", () => {
     viewer.destroy();
   });
 
+  it("内嵌预览数据不再受外层输入大小上限拦截", async () => {
+    let embeddedResult: Promise<void> | null = null;
+    const payload = "x".repeat(200);
+    const innerPlugin = createDemoPlugin();
+    const outerPlugin: OpenLoomFileViewerPlugin<DemoDoc> = {
+      name: "outer",
+      formats: ["outer"],
+      detect(buf) {
+        const head = new TextDecoder().decode(new Uint8Array(buf, 0, Math.min(4, buf.byteLength)));
+        return head === "OUTR" ? 100 : 0;
+      },
+      parse(buf) {
+        return { format: "outer", payload: new TextDecoder().decode(new Uint8Array(buf, 4)) };
+      },
+      createRenderer(_doc, host) {
+        return {
+          render() {
+            const child = document.createElement("div");
+            child.className = "embedded-container";
+            host.container.appendChild(child);
+            embeddedResult = host.embedded!.preview({
+              container: child,
+              data: new TextEncoder().encode("DEMO" + payload),
+              name: "inner.demo"
+            }).result;
+          }
+        };
+      }
+    };
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const viewer = new OpenLoomFileViewer({
+      container,
+      plugins: [innerPlugin, outerPlugin],
+      useWorker: false,
+      limits: { maxInputBytes: 64 }
+    });
+    const outerBytes = new TextEncoder().encode("OUTRhi");
+    const outerBuf = outerBytes.buffer.slice(outerBytes.byteOffset, outerBytes.byteOffset + outerBytes.byteLength) as ArrayBuffer;
+    await viewer.open(outerBuf, { name: "outer.outer" });
+    const result = embeddedResult as Promise<void> | null;
+    expect(result).not.toBeNull();
+    await result;
+    expect(container.querySelector(".embedded-container .demo-content")?.textContent).toBe(payload);
+    viewer.destroy();
+  });
+
   it("destroy 后 open 抛错，渲染结果被移除", async () => {
     const { container, viewer } = setup();
     await viewer.open(demoBuf(" bye"));

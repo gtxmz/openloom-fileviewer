@@ -6,12 +6,42 @@ const EOCD_SIG = 0x06054b50;
 const CD_SIG = 0x02014b50;
 const LOCAL_SIG = 0x04034b50;
 
+const utf8Decoder = new TextDecoder("utf-8");
+const utf8StrictDecoder = new TextDecoder("utf-8", { fatal: true });
+let gbkDecoder: TextDecoder | null | undefined;
+
+/** 未设置 UTF-8 标志位（bit 11）的旧 ZIP 文件名：先严格 UTF-8，失败回退 GBK */
+function decodeZipName(bytes: Uint8Array, utf8Flag: boolean): string {
+  if (utf8Flag) return utf8Decoder.decode(bytes);
+  try {
+    return utf8StrictDecoder.decode(bytes);
+  } catch {
+    if (gbkDecoder === undefined) {
+      try {
+        gbkDecoder = new TextDecoder("gbk");
+      } catch {
+        gbkDecoder = null;
+      }
+    }
+    if (gbkDecoder) {
+      try {
+        return gbkDecoder.decode(bytes);
+      } catch {
+        /* ignore */
+      }
+    }
+    return utf8Decoder.decode(bytes);
+  }
+}
+
 export interface ZipEntryInfo {
   name: string;
   method: number;
   compressedSize: number;
   size: number;
   localHeaderOffset: number;
+  /** 条目已加密（通用标志位 bit 0） */
+  encrypted?: boolean;
 }
 
 export function isZipMagic(buf: ArrayBuffer | Uint8Array): boolean {
@@ -72,12 +102,12 @@ export class ZipArchive {
       throw new OpenLoomFileViewerError("LIMIT_EXCEEDED", `ZIP 条目数超过上限（${this.limits.maxZipEntries}）`);
     }
     if (cdOffset + cdSize > len) throw new OpenLoomFileViewerError("CORRUPT", "ZIP 中央目录越界");
-    const decoder = new TextDecoder("utf-8");
     let pos = cdOffset;
     for (let i = 0; i < total; i++) {
       if (pos + 46 > len || this.u32(pos) !== CD_SIG) {
         throw new OpenLoomFileViewerError("CORRUPT", "ZIP 中央目录条目损坏");
       }
+      const flags = this.u16(pos + 8);
       const method = this.u16(pos + 10);
       const compressedSize = this.u32(pos + 20);
       const size = this.u32(pos + 24);
@@ -87,12 +117,16 @@ export class ZipArchive {
       const localHeaderOffset = this.u32(pos + 42);
       const nameStart = pos + 46;
       if (nameStart + nameLen > len) throw new OpenLoomFileViewerError("CORRUPT", "ZIP 文件名越界");
-      const name = decoder.decode(this.bytes.subarray(nameStart, nameStart + nameLen));
+      const name = decodeZipName(this.bytes.subarray(nameStart, nameStart + nameLen), (flags & 0x800) !== 0);
       pos = nameStart + nameLen + extraLen + commentLen;
-      if (size > this.limits.maxZipEntryBytes) {
-        throw new OpenLoomFileViewerError("LIMIT_EXCEEDED", `ZIP 条目 ${name} 大小超过上限（${this.limits.maxZipEntryBytes}）`);
-      }
-      const info: ZipEntryInfo = { name, method, compressedSize, size, localHeaderOffset };
+      const info: ZipEntryInfo = {
+        name,
+        method,
+        compressedSize,
+        size,
+        localHeaderOffset,
+        encrypted: (flags & 1) !== 0
+      };
       this.entries.push(info);
       if (!this.index.has(name)) this.index.set(name, info);
     }
@@ -115,6 +149,10 @@ export class ZipArchive {
     if (cached) return cached;
     const e = this.index.get(name);
     if (!e) throw new OpenLoomFileViewerError("CORRUPT", `ZIP 中缺少条目：${name}`);
+    if (e.encrypted) throw new OpenLoomFileViewerError("ENCRYPTED", `ZIP 条目 ${name} 已加密，暂不支持解密`);
+    if (e.size > this.limits.maxZipEntryBytes) {
+      throw new OpenLoomFileViewerError("LIMIT_EXCEEDED", `ZIP 条目 ${name} 大小超过上限（${this.limits.maxZipEntryBytes}）`);
+    }
     const off = e.localHeaderOffset;
     if (off + 30 > this.bytes.byteLength || this.u32(off) !== LOCAL_SIG) {
       throw new OpenLoomFileViewerError("CORRUPT", `ZIP 条目 ${name} 的本地头损坏`);

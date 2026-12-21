@@ -4,6 +4,7 @@ import { slidePlugin } from "@open-loom.com/fileviewer-plugin-ppt";
 import { wordPlugin } from "@open-loom.com/fileviewer-plugin-word";
 import { pdfPlugin } from "@open-loom.com/fileviewer-plugin-pdf";
 import { imagePlugin } from "@open-loom.com/fileviewer-plugin-image";
+import { archivePlugin } from "@open-loom.com/fileviewer-plugin-archive";
 import { setChildren } from "./dom";
 import "./style.css";
 
@@ -35,7 +36,7 @@ const warningsEl = $("warnings");
 const warningsCount = $("warnings-count");
 const warningsList = $("warnings-list");
 
-const plugins = [sheetPlugin, slidePlugin, wordPlugin, pdfPlugin, imagePlugin];
+const plugins = [sheetPlugin, slidePlugin, wordPlugin, pdfPlugin, imagePlugin, archivePlugin];
 const supportedFormats = [...new Set(plugins.flatMap(p => p.formats))];
 fileInput.accept = supportedFormats.map(f => `.${f}`).join(",");
 const formatsText = supportedFormats.join(" / ");

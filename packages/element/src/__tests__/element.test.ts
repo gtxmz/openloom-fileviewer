@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import { describe, expect, it, vi } from "vitest";
-import type { OpenLoomFileViewerPlugin } from "@open-loom.com/fileviewer-core";
+import type { EmbeddedPreviewHandle, OpenLoomFileViewerPlugin, RenderHost } from "@open-loom.com/fileviewer-core";
 import { buildCfb } from "../../../../test-utils/cfb-writer";
 import { buildZip } from "../../../../test-utils/zip-builder";
 import {
+  BUILTIN_FORMATS,
   OPEN_LOOM_FILEVIEWER_TAG,
   OpenLoomFileViewerElement,
   defineOpenLoomFileViewer,
@@ -132,6 +133,64 @@ describe("openloom-fileviewer 元素", () => {
     const result = await el.open(toArrayBuffer(buildZip({ "word/document.xml": "<w:document/>" })));
     expect(result.plugin).toBe("w");
     expect(loaded).toEqual(["word"]);
+    el.destroy();
+    el.remove();
+  });
+
+  it("容器探测识别普通 ZIP 与压缩包魔数，7z 不列入内置格式", () => {
+    expect(BUILTIN_FORMATS).toEqual(expect.arrayContaining(["zip", "rar", "tar", "gz", "tgz"]));
+    expect(BUILTIN_FORMATS.includes("7z")).toBe(false);
+    expect(probeContainerFormats(toArrayBuffer(buildZip({ "a.txt": "hi" })))).toEqual(["zip"]);
+    const rar = Uint8Array.from([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00]);
+    expect(probeContainerFormats(toArrayBuffer(rar))).toEqual(["rar"]);
+    const gz = Uint8Array.from([0x1f, 0x8b, 8, 0, 0, 0, 0, 0, 0, 0]);
+    expect(probeContainerFormats(toArrayBuffer(gz))).toEqual(["gz"]);
+    const tar = new Uint8Array(512);
+    tar.set([0x75, 0x73, 0x74, 0x61, 0x72], 257);
+    expect(probeContainerFormats(toArrayBuffer(tar))).toEqual(["tar"]);
+    const sevenZ = Uint8Array.from([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0, 0]);
+    expect(probeContainerFormats(toArrayBuffer(sevenZ))).toEqual([]);
+  });
+
+  it("压缩包内嵌文件按扩展名懒加载对应插件并渲染", async () => {
+    const el = mount();
+    const loaded: string[] = [];
+    let handle: EmbeddedPreviewHandle | undefined;
+    const archivePlugin: OpenLoomFileViewerPlugin<FakeDoc> = {
+      name: "fake-archive",
+      formats: ["zip"],
+      detect: (_buf, hint) => (hint.ext === "zip" ? 100 : 0),
+      parse: async () => ({ format: "archive" }),
+      createRenderer: (_doc, host: RenderHost) => ({
+        render() {
+          const child = document.createElement("div");
+          child.className = "embedded-child";
+          host.container.appendChild(child);
+          handle = host.embedded?.preview({
+            container: child,
+            data: new TextEncoder().encode("inner"),
+            name: "inner.docx"
+          });
+        }
+      })
+    };
+    el.plugins = [
+      archivePlugin,
+      {
+        formats: ["docx"],
+        load: async () => {
+          loaded.push("word");
+          return fakePlugin("fake-word", "docx");
+        }
+      }
+    ];
+    const result = await el.open(new ArrayBuffer(16), { name: "pack.zip" });
+    expect(result.plugin).toBe("fake-archive");
+    expect(handle).toBeTruthy();
+    await handle!.result;
+    // 内嵌文件触发懒加载 word 插件，并在压缩包渲染器提供的容器内渲染
+    expect(loaded).toEqual(["word"]);
+    expect(el.querySelector(".embedded-child .fake-render")?.textContent).toBe("rendered:docx");
     el.destroy();
     el.remove();
   });

@@ -16,7 +16,8 @@
     "@open-loom.com/fileviewer-plugin-image": "workspace:*",
     "@open-loom.com/fileviewer-plugin-pdf": "workspace:*",
     "@open-loom.com/fileviewer-plugin-ppt": "workspace:*",
-    "@open-loom.com/fileviewer-plugin-word": "workspace:*"
+    "@open-loom.com/fileviewer-plugin-word": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-archive": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^6.0.3",

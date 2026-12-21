@@ -6,7 +6,7 @@ import { defineConfig } from "vite";
 
 const resolveFromHere = (p: string): string => fileURLToPath(new URL(p, import.meta.url));
 
-const PLUGIN_WORKERS = ["excel", "ppt", "word", "pdf", "image"] as const;
+const PLUGIN_WORKERS = ["excel", "ppt", "word", "pdf", "image", "archive"] as const;
 
 /**
  * 生产构建：别名直连的是插件源码，打包后各插件的 createWorker() 里 `./worker.js`
@@ -99,6 +99,7 @@ export default defineConfig({
       { find: /^@open-loom\.com\/fileviewer-plugin-word$/, replacement: resolveFromHere("../packages/plugin-word/src/index.ts") },
       { find: /^@open-loom\.com\/fileviewer-plugin-pdf$/, replacement: resolveFromHere("../packages/plugin-pdf/src/index.ts") },
       { find: /^@open-loom\.com\/fileviewer-plugin-image$/, replacement: resolveFromHere("../packages/plugin-image/src/index.ts") },
+      { find: /^@open-loom\.com\/fileviewer-plugin-archive$/, replacement: resolveFromHere("../packages/plugin-archive/src/index.ts") },
       { find: /^@open-loom\.com\/fileviewer-element$/, replacement: resolveFromHere("../packages/element/src/index.ts") }
     ]
   },

@@ -7,7 +7,17 @@ import { createAssetStore, type AssetStore } from "./render/assets";
 import { clearElement, setStyles } from "./render/dom";
 import { createAbortController } from "./util/abort";
 import { OpenLoomFileViewerError, toOpenLoomFileViewerError } from "./errors";
-import type { OpenLoomFileViewerPlugin, Renderer, RenderHost, Warning } from "./plugin";
+import type {
+  DetectHint,
+  EmbeddedPreviewHandle,
+  EmbeddedPreviewOptions,
+  EmbeddedPreviewService,
+  OpenLoomFileViewerPlugin,
+  PluginResolver,
+  Renderer,
+  RenderHost,
+  Warning
+} from "./plugin";
 
 export interface OpenOptions {
   /** 显式指定格式提示（小写扩展名），缺省从文件名推断；插件仍以内容嗅探为准 */
@@ -53,6 +63,8 @@ export interface OpenLoomFileViewerOptions {
   /** 是否使用 Worker 解析（默认 true；无 Worker 环境自动回退主线程） */
   useWorker?: boolean;
   limits?: Partial<Limits>;
+  /** 懒加载插件解析器：已安装插件均不匹配时调用（Web Component 按格式动态导入） */
+  resolvePlugin?: PluginResolver;
 }
 
 type AnyHandler = (payload: any) => void;
@@ -81,10 +93,12 @@ export class OpenLoomFileViewer {
   private readonly container: HTMLElement;
   private readonly limits: Limits;
   private readonly useWorker: boolean;
+  private readonly resolvePlugin?: PluginResolver;
   private readonly handlers = new Map<keyof ViewerEvents, Set<AnyHandler>>();
   private root: HTMLElement | null = null;
   private renderer: Renderer | null = null;
   private assets: AssetStore = createAssetStore();
+  private embeddedHandles = new Set<EmbeddedPreviewHandle>();
   private runSeq = 0;
   private currentAbort: AbortController | null = null;
   private destroyed = false;
@@ -98,6 +112,7 @@ export class OpenLoomFileViewer {
     this.container = container;
     this.limits = resolveLimits(options.limits);
     this.useWorker = options.useWorker !== false;
+    this.resolvePlugin = options.resolvePlugin;
     this.registry = new PluginRegistry(options.plugins ?? []);
   }
 
@@ -172,7 +187,8 @@ export class OpenLoomFileViewer {
         throw new OpenLoomFileViewerError("ENCRYPTED", "文件已加密，暂不支持预览加密文档");
       }
       const ext = (opts.ext ?? extFromName(name))?.toLowerCase();
-      const plugin = this.registry.resolve(buf, { ext });
+      const plugin = await this.resolvePluginForOpen(buf, { ext });
+      ensureCurrent();
 
       // 3) 解析（Worker 优先，不可用时自动回退主线程）
       this.emit("progress", { phase: "parse", ratio: 0 });
@@ -211,7 +227,11 @@ export class OpenLoomFileViewer {
           warnings.push(w);
           if (runId === this.runSeq) this.emit("warn", w);
         },
-        signal: abortCtrl.signal
+        signal: abortCtrl.signal,
+        source: new Uint8Array(buf),
+        embedded: this.createEmbeddedService(),
+        limits: this.limits,
+        name
       };
       this.emit("progress", { phase: "render", ratio: 0 });
       const renderer = plugin.createRenderer(doc, host);
@@ -246,7 +266,109 @@ export class OpenLoomFileViewer {
     }
   }
 
+  private async resolvePluginForOpen(buf: ArrayBuffer, hint: DetectHint): Promise<OpenLoomFileViewerPlugin<any>> {
+    try {
+      return this.registry.resolve(buf, hint);
+    } catch (err) {
+      if (!this.resolvePlugin || !(err instanceof OpenLoomFileViewerError) || err.code !== "UNSUPPORTED_FORMAT") throw err;
+      const loaded = await this.resolvePlugin(buf, hint);
+      if (!loaded) throw err;
+      this.registry.add(loaded);
+      return this.registry.resolve(buf, hint);
+    }
+  }
+
+  private createEmbeddedService(): EmbeddedPreviewService {
+    return {
+      preview: (options: EmbeddedPreviewOptions) => this.openEmbedded(options)
+    };
+  }
+
+  /** 在调用方指定容器内预览一个内嵌文件：匹配插件（必要时经懒加载器加载）并用子查看器渲染 */
+  private openEmbedded(options: EmbeddedPreviewOptions): EmbeddedPreviewHandle {
+    const childContainer = document.createElement("div");
+    childContainer.className = "openloom-fileviewer-embedded";
+    setStyles(childContainer, {
+      position: "relative",
+      width: "100%",
+      height: "100%",
+      minHeight: "0px",
+      boxSizing: "border-box"
+    });
+    options.container.appendChild(childContainer);
+
+    const data = options.data;
+    const buf = data.buffer.slice(data.byteOffset, data.byteOffset + data.byteLength) as ArrayBuffer;
+    const ext = (options.ext ?? extFromName(options.name))?.toLowerCase();
+    const childAbort = createAbortController();
+    const onOptionAbort = (): void => childAbort.abort();
+    if (options.signal) {
+      if (options.signal.aborted) childAbort.abort();
+      else options.signal.addEventListener("abort", onOptionAbort, { once: true });
+    }
+
+    let child: OpenLoomFileViewer | null = null;
+    let destroyed = false;
+    const cleanup = (): void => {
+      options.signal?.removeEventListener("abort", onOptionAbort);
+      this.embeddedHandles.delete(handle);
+      try {
+        child?.destroy();
+      } catch {
+        /* ignore */
+      }
+      child = null;
+      try {
+        childContainer.remove();
+      } catch {
+        /* ignore */
+      }
+    };
+
+    const result = (async (): Promise<void> => {
+      if (childAbort.signal.aborted) throw new OpenLoomFileViewerError("ABORTED", "操作已取消");
+      await this.resolvePluginForOpen(buf, { ext });
+      if (destroyed || childAbort.signal.aborted) throw new OpenLoomFileViewerError("ABORTED", "操作已取消");
+      const viewer = new OpenLoomFileViewer({
+        container: childContainer,
+        plugins: [...this.registry.list()],
+        useWorker: this.useWorker,
+        // 内嵌数据由宿主按已解压字节传入，不再受外层输入大小上限拦截
+        limits: { ...this.limits, maxInputBytes: Math.max(this.limits.maxInputBytes, buf.byteLength) },
+        resolvePlugin: this.resolvePlugin
+      });
+      child = viewer;
+      await viewer.open(buf, { ext, name: options.name, signal: childAbort.signal });
+    })();
+    // 调用方可能不订阅 result（如预览切换时直接被销毁），避免未处理的 rejection 告警
+    result.catch(() => undefined);
+
+    const handle: EmbeddedPreviewHandle = {
+      result,
+      destroy: () => {
+        if (destroyed) return;
+        destroyed = true;
+        childAbort.abort();
+        cleanup();
+      }
+    };
+    this.embeddedHandles.add(handle);
+    return handle;
+  }
+
+  private destroyEmbeddedHandles(): void {
+    for (const handle of [...this.embeddedHandles]) {
+      try {
+        handle.destroy();
+      } catch {
+        /* ignore */
+      }
+    }
+    this.embeddedHandles.clear();
+  }
+
   private disposeRenderer(): void {
+    this.destroyEmbeddedHandles();
     if (this.renderer) {
       try {
         this.renderer.destroy?.();

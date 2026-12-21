@@ -51,6 +51,21 @@ describe("ZipArchive", () => {
       expect((err as OpenLoomFileViewerError).code).toBe("LIMIT_EXCEEDED");
     }
   });
+
+  it("单个条目超过大小限额时仍能列出目录，读取该条目抛 LIMIT_EXCEEDED", () => {
+    const zipBytes = buildZip({ "big.txt": "x".repeat(100), "small.txt": "y" });
+    const zip = new ZipArchive(zipBytes, { maxZipEntryBytes: 10 });
+    expect(zip.names()).toEqual(["big.txt", "small.txt"]);
+    expect(zip.entry("big.txt")?.size).toBe(100);
+    expect(zip.text("small.txt")).toBe("y");
+    try {
+      zip.read("big.txt");
+      expect.unreachable();
+    } catch (err) {
+      expect(err).toBeInstanceOf(OpenLoomFileViewerError);
+      expect((err as OpenLoomFileViewerError).code).toBe("LIMIT_EXCEEDED");
+    }
+  });
 });
 
 describe("CfbReader", () => {

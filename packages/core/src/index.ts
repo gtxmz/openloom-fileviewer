@@ -11,7 +11,19 @@ export type { Limits } from "./options";
 export { createAbortController } from "./util/abort";
 
 export { PluginRegistry } from "./registry";
-export type { OpenLoomFileViewerPlugin, DetectHint, ParseContext, RenderHost, Renderer, Warning, AssetStore } from "./plugin";
+export type {
+  OpenLoomFileViewerPlugin,
+  PluginResolver,
+  DetectHint,
+  ParseContext,
+  RenderHost,
+  Renderer,
+  Warning,
+  AssetStore,
+  EmbeddedPreviewOptions,
+  EmbeddedPreviewHandle,
+  EmbeddedPreviewService
+} from "./plugin";
 
 // 输入与容器
 export { readSource, extFromName } from "./io/source";
