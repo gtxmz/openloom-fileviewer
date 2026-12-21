@@ -2,10 +2,13 @@ import * as core from "@open-loom.com/fileviewer-core";
 import {
   cssFontFamily,
   ptToPx,
+  createLoadingIndicator,
   createScaledCanvas,
   decodeBmp,
   decodeTiff,
+  getScrollContentSize,
   hexToRgb,
+  isMobileViewport,
   openImageLightbox,
   paintChart,
   paintPath,
@@ -17,6 +20,7 @@ import {
   renderMetafileToCanvas,
   resolveCustomGeometry,
   resolvePresetGeometry,
+  shouldDefaultFit,
   transformPath,
   translateMatrix,
   type ImageLightboxSource,
@@ -858,6 +862,8 @@ interface DrawEnv {
   /** 当前画布缩放倍率（zoom），用于把命中区域换算到 CSS 像素 */
   zoom: number;
   imageHits: PptImageHit[];
+  /** 当前页绘制中遇到仍在异步加载的图片资源键，用于页面加载提示 */
+  pendingImages?: Set<string>;
 }
 
 /** 记录图片元素的命中四边形（与 drawImage/drawShape 的旋转、翻转、组变换及画布 zoom 保持一致） */
@@ -1018,6 +1024,7 @@ function ensureImageLoaded(assetKey: string, env: DrawEnv): ImageState | undefin
 /** 图片填充（blipFill）：stretch / tile，调用方已按形状路径裁剪 */
 function drawBlipFill(ctx: CanvasRenderingContext2D, fill: SlideBlipFill, x: number, y: number, w: number, h: number, env: DrawEnv): void {
   const state = ensureImageLoaded(fill.asset, env);
+  if (state === "loading") env.pendingImages?.add(fill.asset);
   if (!state || state === "failed" || state === "loading") return;
   const img = state;
   const { w: nw, h: nh } = imageSourceSize(img);
@@ -1250,6 +1257,7 @@ function drawImage(el: SlideImage, env: DrawEnv): void {
   }
   if (el.opacity !== undefined) ctx.globalAlpha = Math.max(0, Math.min(1, el.opacity));
   const state = ensureImageLoaded(el.asset, env);
+  if (state === "loading") env.pendingImages?.add(el.asset);
   if (state && state !== "failed" && state !== "loading") {
     const img = state;
     const { w: nw, h: nh } = imageSourceSize(img);
@@ -1592,22 +1600,6 @@ function clearChildren(el: Element): void {
   while (el.firstChild) el.removeChild(el.firstChild);
 }
 
-/** 读取滚动容器的左右内边距之和（兼容窄屏媒体查询下的 8px；无计算样式时按桌面 16px×2 兜底） */
-function scrollPaddingX(el: HTMLElement): number {
-  if (typeof getComputedStyle === "function") {
-    try {
-      const cs = getComputedStyle(el);
-      const l = parseFloat(cs.paddingLeft);
-      const r = parseFloat(cs.paddingRight);
-      const sum = (isNaN(l) ? 0 : l) + (isNaN(r) ? 0 : r);
-      if (sum > 0) return sum;
-    } catch {
-      /* ignore */
-    }
-  }
-  return 32;
-}
-
 function ensureStyle(): void {
   if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
   const style = document.createElement("style");
@@ -1620,6 +1612,9 @@ function ensureStyle(): void {
 .openloom-fileviewer-slide-toolbar button:hover:not(:disabled) { border-color:#1a6dff; color:#1a6dff; background:#eaf1ff; }
 .openloom-fileviewer-slide-toolbar button:disabled { opacity:0.45; cursor:default; }
 .openloom-fileviewer-slide-toolbar select { height:28px; padding:0 4px; border:1px solid #dfe3ea; border-radius:5px; background:#fff; color:#1c2430; font-size:12px; }
+.openloom-fileviewer-slide-toolbar input { width:52px; height:28px; padding:0 6px; border:1px solid #dfe3ea; border-radius:5px; background:#fff; color:#1c2430; font-size:12px; box-sizing:border-box; }
+.openloom-fileviewer-slide-toolbar input:focus { outline:none; border-color:#1a6dff; }
+.openloom-fileviewer-slide-toolbar input:disabled { opacity:0.45; cursor:default; }
 .openloom-fileviewer-slide-page { min-width:60px; text-align:center; color:#667085; }
 .openloom-fileviewer-slide-scroll { flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; overscroll-behavior-x:none; }
 .openloom-fileviewer-slide-holder { margin:0 auto; background:#fff; box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10); }
@@ -1630,12 +1625,14 @@ function ensureStyle(): void {
   .openloom-fileviewer-slide-toolbar > * { margin:3px 6px 3px 0; }
   .openloom-fileviewer-slide-toolbar button { height:34px; padding:0 12px; font-size:13px; }
   .openloom-fileviewer-slide-toolbar select { height:34px; font-size:13px; }
+  .openloom-fileviewer-slide-toolbar input { height:34px; font-size:13px; }
   .openloom-fileviewer-slide-scroll { padding:8px; }
   .openloom-fileviewer-slide-hint { display:none; }
 }
 @media (pointer: coarse) {
   .openloom-fileviewer-slide-toolbar button { min-height:38px; }
   .openloom-fileviewer-slide-toolbar select { min-height:38px; }
+  .openloom-fileviewer-slide-toolbar input { min-height:38px; }
 }
 `;
   document.head.appendChild(style);
@@ -1646,6 +1643,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
   let destroyed = false;
   let current = 0;
   let zoomMode: "fit" | number = 1;
+  let zoomInitialized = false;
   let currentCanvas: HTMLCanvasElement | null = null;
   let frameHandle: number | null = null;
 
@@ -1664,9 +1662,18 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
   nextBtn.textContent = "下一页";
   const pageLabel = document.createElement("span");
   pageLabel.className = "openloom-fileviewer-slide-page";
+  const gotoInput = document.createElement("input");
+  gotoInput.type = "text";
+  gotoInput.inputMode = "numeric";
+  gotoInput.className = "openloom-fileviewer-slide-goto-input";
+  gotoInput.placeholder = "页码";
+  gotoInput.setAttribute("aria-label", "跳转到页码");
+  const gotoBtn = document.createElement("button");
+  gotoBtn.type = "button";
+  gotoBtn.textContent = "跳转";
   const zoomSelect = document.createElement("select");
   for (const [label, value] of [
-    ["适应宽度", "fit"],
+    ["适应窗口", "fit"],
     ["100%", "1"],
     ["150%", "1.5"]
   ] as const) {
@@ -1679,7 +1686,9 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
   const hint = document.createElement("span");
   hint.className = "openloom-fileviewer-slide-hint";
   hint.textContent = "← → 翻页 · 滚轮翻页 · 双击图片放大";
-  toolbar.append(prevBtn, pageLabel, nextBtn, zoomSelect, hint);
+  toolbar.append(prevBtn, pageLabel, nextBtn, gotoInput, gotoBtn, zoomSelect, hint);
+
+  const pageLoading = createLoadingIndicator({ variant: "floating", label: "正在渲染页面…" });
 
   const scroll = document.createElement("div");
   scroll.className = "openloom-fileviewer-slide-scroll";
@@ -1695,6 +1704,14 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
   const warnedPresets = new Set<string>();
   const imageHits: PptImageHit[] = [];
 
+  function setPageLoading(show: boolean): void {
+    if (show) {
+      if (pageLoading.element.parentNode !== root) root.appendChild(pageLoading.element);
+    } else if (pageLoading.element.parentNode) {
+      pageLoading.element.parentNode.removeChild(pageLoading.element);
+    }
+  }
+
   const pages = doc.pages;
   if (current >= pages.length) current = 0;
 
@@ -1702,6 +1719,8 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
     pageLabel.textContent = pages.length > 0 ? `第 ${current + 1} / ${pages.length} 页` : "无页面";
     prevBtn.disabled = current <= 0;
     nextBtn.disabled = current >= pages.length - 1;
+    gotoInput.disabled = pages.length <= 1;
+    gotoBtn.disabled = pages.length <= 1;
   }
 
   function redraw(): void {
@@ -1712,6 +1731,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
     imageHits.length = 0;
     updateToolbar();
     if (pages.length === 0) {
+      setPageLoading(false);
       const empty = document.createElement("div");
       empty.className = "openloom-fileviewer-slide-empty";
       empty.style.cssText = "display:flex;align-items:center;justify-content:center;height:100%;color:#667085;font-size:13px;";
@@ -1721,14 +1741,30 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
       return;
     }
     const page = pages[current];
-    const availW = scroll.clientWidth > 0 ? scroll.clientWidth - scrollPaddingX(scroll) : 0;
-    const zoom = zoomMode === "fit" ? Math.min(2, Math.max(0.1, availW > 0 ? availW / page.width : 1)) : zoomMode;
+    const viewport = getScrollContentSize(scroll);
+    if (!zoomInitialized && page.width > 0 && page.height > 0) {
+      if (isMobileViewport() || (viewport.width > 0 && viewport.height > 0)) {
+        zoomInitialized = true;
+        zoomMode = shouldDefaultFit({ width: page.width, height: page.height }, viewport) ? "fit" : 1;
+        zoomSelect.value = zoomMode === "fit" ? "fit" : "1";
+      }
+    }
+    let zoom: number;
+    if (zoomMode === "fit") {
+      const zw = viewport.width > 0 ? viewport.width / page.width : Infinity;
+      const zh = viewport.height > 0 ? viewport.height / page.height : Infinity;
+      const z = Math.min(zw, zh);
+      zoom = isFinite(z) && z > 0 ? Math.min(2, Math.max(0.1, z)) : 1;
+    } else {
+      zoom = zoomMode;
+    }
     const cssW = Math.max(1, Math.round(page.width * zoom));
     const scaled = createScaledCanvas(cssW, Math.max(1, Math.round(page.height * zoom)));
     holder.style.width = `${cssW}px`;
     currentCanvas = scaled.canvas;
     holder.appendChild(scaled.canvas);
     const ctx = scaled.ctx;
+    const pendingImages = new Set<string>();
     ctx.save();
     ctx.scale(zoom, zoom);
     drawPage(ctx, page, {
@@ -1741,9 +1777,11 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
       },
       destroyed: () => destroyed,
       zoom,
-      imageHits
+      imageHits,
+      pendingImages
     });
     ctx.restore();
+    setPageLoading(pendingImages.size > 0);
   }
 
   function scheduleRedraw(): void {
@@ -1757,15 +1795,42 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
 
   function go(delta: number): void {
     if (pages.length === 0) return;
-    const next = Math.max(0, Math.min(pages.length - 1, current + delta));
-    if (next === current) return;
+    goTo(current + delta);
+  }
+
+  function goTo(index: number): void {
+    if (pages.length === 0) return;
+    const next = Math.max(0, Math.min(pages.length - 1, Math.trunc(index)));
+    if (next === current) {
+      updateToolbar();
+      return;
+    }
     current = next;
     redraw();
     scroll.scrollTop = 0;
   }
 
+  function commitGoto(): void {
+    const raw = gotoInput.value.trim();
+    if (!raw || pages.length === 0) return;
+    const n = Number(raw);
+    if (!isFinite(n)) {
+      gotoInput.value = "";
+      return;
+    }
+    goTo(Math.round(n) - 1);
+    gotoInput.value = "";
+  }
+
   prevBtn.addEventListener("click", () => go(-1));
   nextBtn.addEventListener("click", () => go(1));
+  gotoInput.addEventListener("keydown", e => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commitGoto();
+    }
+  });
+  gotoBtn.addEventListener("click", commitGoto);
 
   function openImageAt(assetKey: string): void {
     const state = images.get(assetKey);
@@ -1797,6 +1862,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
   holder.addEventListener("dblclick", onHolderDblClick);
   zoomSelect.addEventListener("change", () => {
     const v = zoomSelect.value;
+    zoomInitialized = true;
     zoomMode = v === "fit" ? "fit" : parseFloat(v);
     redraw();
   });
@@ -1889,7 +1955,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
   if (typeof window !== "undefined") window.addEventListener("keydown", onKeyDown);
 
   const onResize = (): void => {
-    if (zoomMode === "fit") scheduleRedraw();
+    if (zoomMode === "fit" || !zoomInitialized) scheduleRedraw();
   };
   let ro: ResizeObserver | null = null;
   if (typeof ResizeObserver !== "undefined") {
@@ -1925,6 +1991,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
     currentCanvas = null;
     images.clear();
     imageHits.length = 0;
+    pageLoading.destroy();
   }
 
   return {

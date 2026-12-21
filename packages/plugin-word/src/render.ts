@@ -2,20 +2,25 @@
  * 文档分页 DOM 渲染器：排版结果 → 每页固定尺寸容器 + 绝对定位文本/图片/矩形/线条/文本框
  *
  * 特性：连续滚动、页面虚拟化（IntersectionObserver 按需填充，无 IO 时全量渲染）、
- * 文字为真实 DOM 文本可选中复制、缩放（默认 100%，可选适应宽度 / 75%~150%）、
+ * 文字为真实 DOM 文本可选中复制、缩放（默认按视口与内容动态判断适应窗口或 100%，可选适应窗口 / 75%~150%）、
  * 图片按格式分派：EMF/WMF 经 renderMetafileToCanvas、TIFF 经 decodeTiff+rasterToCanvas 栅格化为 canvas，
  * 其余位图/SVG 经 host.assets.resolve 转 URL（外链图片直接 src），失败或占位时显示虚线占位框；
  * 支持按页尺寸、层叠 z-index、文本框嵌套内容与表格对角线。
  */
 import {
   cssFontFamily,
+  createLoadingIndicator,
   decodeTiff,
+  getScrollContentSize,
+  isMobileViewport,
   openImageLightbox,
   paintChart,
   rasterToCanvas,
   renderMetafileToCanvas,
+  shouldDefaultFit,
   wrapText,
   type ImageLightboxSource,
+  type LoadingIndicator,
   type RenderHost,
   type Renderer
 } from "@open-loom.com/fileviewer-core";
@@ -44,22 +49,6 @@ function setChildren(el: Element, node: Node): void {
   el.appendChild(node);
 }
 
-/** 读取滚动容器的左右内边距之和（兼容窄屏媒体查询下的 8px；无计算样式时按桌面 16px×2 兜底） */
-function scrollPaddingX(el: HTMLElement): number {
-  if (typeof getComputedStyle === "function") {
-    try {
-      const cs = getComputedStyle(el);
-      const l = parseFloat(cs.paddingLeft);
-      const r = parseFloat(cs.paddingRight);
-      const sum = (isNaN(l) ? 0 : l) + (isNaN(r) ? 0 : r);
-      if (sum > 0) return sum;
-    } catch {
-      /* ignore */
-    }
-  }
-  return 32;
-}
-
 function ensureStyle(): void {
   if (typeof document === "undefined" || document.getElementById(STYLE_ID)) return;
   const style = document.createElement("style");
@@ -69,9 +58,16 @@ function ensureStyle(): void {
 .openloom-fileviewer-word-toolbar { flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap; padding:3px 12px 3px 8px; background:#fff; border-bottom:1px solid #dfe3ea; font-size:12px; line-height:1.2; color:#1c2430; -webkit-user-select:none; user-select:none; }
 .openloom-fileviewer-word-toolbar > * { margin:3px 8px 3px 0; }
 .openloom-fileviewer-word-toolbar select { height:28px; padding:0 4px; border:1px solid #dfe3ea; border-radius:5px; background:#fff; color:#1c2430; font-size:12px; }
+.openloom-fileviewer-word-toolbar button { height:28px; padding:0 12px; border:1px solid #dfe3ea; border-radius:5px; background:#fff; color:#1c2430; font-size:12px; cursor:pointer; -webkit-appearance:none; appearance:none; }
+.openloom-fileviewer-word-toolbar button:hover:not(:disabled) { border-color:#1a6dff; color:#1a6dff; background:#eaf1ff; }
+.openloom-fileviewer-word-toolbar button:disabled { opacity:0.45; cursor:default; }
+.openloom-fileviewer-word-toolbar input { width:52px; height:28px; padding:0 6px; border:1px solid #dfe3ea; border-radius:5px; background:#fff; color:#1c2430; font-size:12px; box-sizing:border-box; }
+.openloom-fileviewer-word-toolbar input:focus { outline:none; border-color:#1a6dff; }
+.openloom-fileviewer-word-toolbar input:disabled { opacity:0.45; cursor:default; }
 .openloom-fileviewer-word-count { min-width:52px; color:#667085; }
+.openloom-fileviewer-word-page-indicator { min-width:64px; color:#667085; }
 .openloom-fileviewer-word-hint { margin-left:auto; color:#98a2b3; font-size:11px; }
-.openloom-fileviewer-word-scroll { flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; overscroll-behavior-x:none; }
+.openloom-fileviewer-word-scroll { position:relative; flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; overscroll-behavior-x:none; }
 .openloom-fileviewer-word-page-wrap { position:relative; margin:0 auto 16px; background:#fff; box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10); overflow:hidden; }
 .openloom-fileviewer-word-page-wrap:last-child { margin-bottom:0; }
 .openloom-fileviewer-word-page { position:absolute; left:0; top:0; transform-origin:top left; background:#fff; overflow:hidden; tab-size:12; -moz-tab-size:12; }
@@ -88,12 +84,16 @@ function ensureStyle(): void {
   .openloom-fileviewer-word-toolbar { padding:2px 8px 2px 4px; font-size:13px; }
   .openloom-fileviewer-word-toolbar > * { margin:3px 6px 3px 0; }
   .openloom-fileviewer-word-toolbar select { height:34px; font-size:13px; }
+  .openloom-fileviewer-word-toolbar button { height:34px; font-size:13px; }
+  .openloom-fileviewer-word-toolbar input { height:34px; font-size:13px; }
   .openloom-fileviewer-word-scroll { padding:8px; }
   .openloom-fileviewer-word-page-wrap { margin-bottom:8px; }
   .openloom-fileviewer-word-hint { display:none; }
 }
 @media (pointer: coarse) {
   .openloom-fileviewer-word-toolbar select { min-height:38px; }
+  .openloom-fileviewer-word-toolbar button { min-height:38px; }
+  .openloom-fileviewer-word-toolbar input { min-height:38px; }
 }
 `;
   document.head.appendChild(style);
@@ -386,7 +386,10 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
   let destroyed = false;
   let layout: WordLayoutResult | null = null;
   let zoomMode: "fit" | number = 1;
+  let zoomInitialized = false;
   const pageEls: { wrap: HTMLDivElement; surface: HTMLDivElement; filled: boolean }[] = [];
+  const pageLoadings = new Map<number, LoadingIndicator>();
+  let currentPageIndex = 0;
   let io: IntersectionObserver | null = null;
   let ro: ResizeObserver | null = null;
 
@@ -397,9 +400,21 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
   toolbar.className = "openloom-fileviewer-word-toolbar";
   const countLabel = document.createElement("span");
   countLabel.className = "openloom-fileviewer-word-count";
+  const pageLabel = document.createElement("span");
+  pageLabel.className = "openloom-fileviewer-word-page-indicator";
+  const gotoInput = document.createElement("input");
+  gotoInput.type = "text";
+  gotoInput.inputMode = "numeric";
+  gotoInput.className = "openloom-fileviewer-word-goto-input";
+  gotoInput.placeholder = "页码";
+  gotoInput.setAttribute("aria-label", "跳转到页码");
+  const gotoBtn = document.createElement("button");
+  gotoBtn.type = "button";
+  gotoBtn.className = "openloom-fileviewer-word-goto-btn";
+  gotoBtn.textContent = "跳转";
   const zoomSelect = document.createElement("select");
   for (const [label, value] of [
-    ["适应宽度", "fit"],
+    ["适应窗口", "fit"],
     ["75%", "0.75"],
     ["100%", "1"],
     ["125%", "1.25"],
@@ -414,7 +429,7 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
   const hint = document.createElement("span");
   hint.className = "openloom-fileviewer-word-hint";
   hint.textContent = "文字可选中复制 · 双击图片放大";
-  toolbar.append(countLabel, zoomSelect, hint);
+  toolbar.append(countLabel, pageLabel, gotoInput, gotoBtn, zoomSelect, hint);
 
   const scroll = document.createElement("div");
   scroll.className = "openloom-fileviewer-word-scroll";
@@ -456,11 +471,35 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
   function currentZoom(): number {
     if (!layout) return 1;
     if (zoomMode !== "fit") return zoomMode;
-    const availW = scroll.clientWidth > 0 ? scroll.clientWidth - scrollPaddingX(scroll) : 0;
-    if (availW <= 0) return 1;
+    const viewport = getScrollContentSize(scroll);
     let maxW = 1;
-    for (let i = 0; i < layout.pages.length; i++) maxW = Math.max(maxW, pageSize(i).w);
-    return Math.min(2, Math.max(0.2, availW / maxW));
+    let maxH = 1;
+    for (let i = 0; i < layout.pages.length; i++) {
+      const { w, h } = pageSize(i);
+      maxW = Math.max(maxW, w);
+      maxH = Math.max(maxH, h);
+    }
+    const zw = viewport.width > 0 ? viewport.width / maxW : Infinity;
+    const zh = viewport.height > 0 ? viewport.height / maxH : Infinity;
+    const z = Math.min(zw, zh);
+    return isFinite(z) && z > 0 ? Math.min(2, Math.max(0.2, z)) : 1;
+  }
+
+  function initDefaultZoom(): void {
+    if (zoomInitialized || !layout || layout.pages.length === 0) return;
+    let maxW = 0;
+    let maxH = 0;
+    for (let i = 0; i < layout.pages.length; i++) {
+      const { w, h } = pageSize(i);
+      maxW = Math.max(maxW, w);
+      maxH = Math.max(maxH, h);
+    }
+    if (!(maxW > 0) || !(maxH > 0)) return;
+    const viewport = getScrollContentSize(scroll);
+    if (!isMobileViewport() && !(viewport.width > 0 && viewport.height > 0)) return;
+    zoomInitialized = true;
+    zoomMode = shouldDefaultFit({ width: maxW, height: maxH }, viewport) ? "fit" : 1;
+    zoomSelect.value = zoomMode === "fit" ? "fit" : "1";
   }
 
   function applyZoom(): void {
@@ -482,8 +521,111 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
     const page = layout.pages[index];
     if (!page) return;
     p.filled = true;
+    clearPageLoading(index);
     renderPageInto(page, p.surface, doc, host);
   }
+
+  function showPageLoading(index: number): void {
+    if (pageLoadings.has(index)) return;
+    const p = pageEls[index];
+    if (!p || p.filled) return;
+    const indicator = createLoadingIndicator({ variant: "page", label: "正在渲染页面…" });
+    p.wrap.appendChild(indicator.element);
+    pageLoadings.set(index, indicator);
+  }
+
+  function clearPageLoading(index: number): void {
+    const indicator = pageLoadings.get(index);
+    if (!indicator) return;
+    indicator.destroy();
+    pageLoadings.delete(index);
+  }
+
+  function clearAllPageLoadings(): void {
+    for (const indicator of pageLoadings.values()) indicator.destroy();
+    pageLoadings.clear();
+  }
+
+  function schedulePageFill(index: number): void {
+    if (typeof requestAnimationFrame !== "function") {
+      fillPage(index);
+      return;
+    }
+    // 先让加载占位绘制一帧再填充；页面渲染耗时长时用户能看到加载提示
+    requestAnimationFrame(() => {
+      if (destroyed) return;
+      requestAnimationFrame(() => {
+        if (!destroyed) fillPage(index);
+      });
+    });
+  }
+
+  function updateToolbar(): void {
+    const total = layout?.pages.length ?? 0;
+    countLabel.textContent = `共 ${total} 页`;
+    pageLabel.textContent = total > 0 ? `第 ${Math.min(total, currentPageIndex + 1)} / ${total} 页` : "无页面";
+    const canJump = total > 1;
+    gotoInput.disabled = !canJump;
+    gotoBtn.disabled = !canJump;
+  }
+
+  function updateCurrentPageFromScroll(): void {
+    if (!layout || pageEls.length === 0) return;
+    let hasGeometry = false;
+    for (const p of pageEls) {
+      if (p.wrap.offsetTop !== 0 || p.wrap.offsetHeight !== 0) {
+        hasGeometry = true;
+        break;
+      }
+    }
+    if (!hasGeometry) return;
+    const probe = scroll.scrollTop + Math.max(1, scroll.clientHeight * 0.35);
+    let idx = 0;
+    for (let i = 0; i < pageEls.length; i++) {
+      if (pageEls[i].wrap.offsetTop <= probe) idx = i;
+      else break;
+    }
+    if (idx !== currentPageIndex) {
+      currentPageIndex = idx;
+      updateToolbar();
+    }
+  }
+
+  function goToPage(index: number): void {
+    const total = layout?.pages.length ?? 0;
+    if (total === 0) return;
+    const next = Math.max(0, Math.min(total - 1, Math.trunc(index)));
+    currentPageIndex = next;
+    updateToolbar();
+    const wrap = pageEls[next]?.wrap;
+    if (wrap) {
+      const paddingTop =
+        typeof getComputedStyle === "function" ? parseFloat(getComputedStyle(scroll).paddingTop) || 0 : 0;
+      scroll.scrollTop = Math.max(0, wrap.offsetTop - paddingTop);
+    }
+  }
+
+  function commitGoto(): void {
+    const raw = gotoInput.value.trim();
+    const total = layout?.pages.length ?? 0;
+    if (!raw || total === 0) return;
+    const n = Number(raw);
+    if (!isFinite(n)) {
+      gotoInput.value = "";
+      return;
+    }
+    goToPage(Math.round(n) - 1);
+    gotoInput.value = "";
+  }
+
+  gotoInput.addEventListener("keydown", e => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commitGoto();
+    }
+  });
+  gotoBtn.addEventListener("click", commitGoto);
+  scroll.addEventListener("scroll", updateCurrentPageFromScroll, { passive: true });
 
   function build(): void {
     if (!layout || destroyed) return;
@@ -491,9 +633,11 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
       io.disconnect();
       io = null;
     }
+    clearAllPageLoadings();
     clearChildren(scroll);
     pageEls.length = 0;
-    countLabel.textContent = `共 ${layout.pages.length} 页`;
+    currentPageIndex = 0;
+    updateToolbar();
 
     const supportsIO = typeof IntersectionObserver !== "undefined";
     if (supportsIO) {
@@ -503,10 +647,13 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
           for (const e of entries) {
             if (!e.isIntersecting) continue;
             const idx = Number((e.target as HTMLElement).dataset.page ?? "-1");
-            if (idx >= 0) {
-              fillPage(idx);
-              io?.unobserve(e.target);
-            }
+            const p = pageEls[idx];
+            if (!p) continue;
+            io?.unobserve(e.target);
+            if (p.filled) continue;
+            // 仅对进入视口（含预取范围）的页面显示加载占位并按帧填充
+            showPageLoading(idx);
+            schedulePageFill(idx);
           }
         },
         { root: scroll, rootMargin: "600px 0px 600px 0px" }
@@ -525,6 +672,7 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
       if (supportsIO && io) io.observe(wrap);
       else fillPage(i);
     });
+    initDefaultZoom();
     applyZoom();
     // 首屏页面在 IO 回调前先填上（避免一帧空白）
     fillPage(0);
@@ -532,11 +680,13 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
 
   zoomSelect.addEventListener("change", () => {
     const v = zoomSelect.value;
+    zoomInitialized = true;
     zoomMode = v === "fit" ? "fit" : parseFloat(v);
     applyZoom();
   });
 
   const onResize = (): void => {
+    if (!zoomInitialized) initDefaultZoom();
     if (zoomMode === "fit") applyZoom();
   };
   if (typeof ResizeObserver !== "undefined") {
@@ -553,10 +703,12 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
       build();
     },
     resize() {
+      if (!zoomInitialized) initDefaultZoom();
       applyZoom();
     },
     destroy() {
       destroyed = true;
+      clearAllPageLoadings();
       if (io) {
         io.disconnect();
         io = null;
@@ -568,6 +720,7 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
       if (typeof window !== "undefined") window.removeEventListener("resize", onResize);
       scroll.removeEventListener("touchstart", onTouchStart);
       scroll.removeEventListener("touchmove", onTouchMove);
+      scroll.removeEventListener("scroll", updateCurrentPageFromScroll);
       root.remove();
     }
   };

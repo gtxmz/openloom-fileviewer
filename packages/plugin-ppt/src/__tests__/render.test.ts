@@ -625,6 +625,61 @@ describe("slide 渲染器", () => {
     renderer.destroy?.();
   });
 
+  it("页码跳转：输入回车或点击跳转，越界夹取、非数字清空，单页禁用", () => {
+    const renderer = mount(container);
+    renderer.render();
+    const input = container.querySelector<HTMLInputElement>(".openloom-fileviewer-slide-goto-input")!;
+    const jumpBtn = Array.from(container.querySelectorAll("button")).find(b => b.textContent === "跳转")!;
+    expect(input).not.toBeNull();
+    expect(input.disabled).toBe(false);
+    expect(jumpBtn.disabled).toBe(false);
+
+    input.value = "2";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(pageLabel(container)).toBe("第 2 / 2 页");
+    expect(input.value).toBe("");
+
+    // 输入框聚焦时方向键不触发翻页
+    input.value = "1";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true }));
+    expect(pageLabel(container)).toBe("第 2 / 2 页");
+
+    input.value = "99";
+    jumpBtn.click();
+    expect(pageLabel(container)).toBe("第 2 / 2 页");
+    input.value = "0";
+    jumpBtn.click();
+    expect(pageLabel(container)).toBe("第 1 / 2 页");
+    input.value = "abc";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(pageLabel(container)).toBe("第 1 / 2 页");
+    expect(input.value).toBe("");
+    renderer.destroy?.();
+
+    const singleContainer = document.createElement("div");
+    document.body.appendChild(singleContainer);
+    const base = makeDoc();
+    const singleRenderer = mount(singleContainer, { ...base, pages: [base.pages[0]] });
+    singleRenderer.render();
+    expect(singleContainer.querySelector<HTMLInputElement>(".openloom-fileviewer-slide-goto-input")?.disabled).toBe(true);
+    expect(
+      Array.from(singleContainer.querySelectorAll("button")).find(b => b.textContent === "跳转")?.disabled
+    ).toBe(true);
+    singleRenderer.destroy?.();
+    singleContainer.remove();
+  });
+
+  it("当前页图片异步加载期间显示页面级加载提示，加载完成后移除", async () => {
+    const renderer = mount(container);
+    renderer.render();
+    const loading = container.querySelector(".openloom-fileviewer-loading-floating");
+    expect(loading).not.toBeNull();
+    expect(loading?.textContent).toContain("正在渲染页面");
+    await flush();
+    expect(container.querySelector(".openloom-fileviewer-loading-floating")).toBeNull();
+    renderer.destroy?.();
+  });
+
   it("项目符号按 DrawingML 悬挂缩进定位：符号在 marL+indent，正文从 marL 开始", async () => {
     const doc: SlideDeckDoc = {
       format: "pptx",
@@ -913,7 +968,7 @@ describe("slide 渲染器", () => {
     renderer.render();
 
     const select = container.querySelector("select") as HTMLSelectElement;
-    expect(Array.from(select.options).map(o => o.textContent)).toEqual(["适应宽度", "100%", "150%"]);
+    expect(Array.from(select.options).map(o => o.textContent)).toEqual(["适应窗口", "100%", "150%"]);
     // 默认 100%：初始画布即 100% 尺寸
     expect(select.value).toBe("1");
     let canvas = container.querySelector("canvas") as HTMLCanvasElement;
@@ -932,13 +987,58 @@ describe("slide 渲染器", () => {
     expect(canvas.style.width).toBe("640px");
     expect(canvas.style.height).toBe("360px");
 
-    // 无布局宽度时适应宽度按 1 倍处理
+    // 无布局尺寸时适应窗口按 1 倍处理
     select.value = "fit";
     select.dispatchEvent(new Event("change"));
     canvas = container.querySelector("canvas") as HTMLCanvasElement;
     expect(canvas.style.width).toBe("640px");
 
     renderer.destroy?.();
+  });
+
+  it("默认缩放：PC 按 1.5 倍阈值判定、无尺寸延迟补判，移动端默认适应窗口", () => {
+    // PC 隐藏态无布局尺寸：保留 100%，不再自动覆盖
+    const c1 = document.createElement("div");
+    document.body.appendChild(c1);
+    const r1 = mount(c1);
+    const scroll1 = c1.querySelector(".openloom-fileviewer-slide-scroll") as HTMLElement;
+    r1.render();
+    const sel1 = c1.querySelector("select") as HTMLSelectElement;
+    expect(sel1.value).toBe("1");
+    // 尺寸就绪后：页面 640x360，可用区域 168x168，宽度超过 1.5 倍 → 适应窗口
+    Object.defineProperty(scroll1, "clientWidth", { value: 200, configurable: true });
+    Object.defineProperty(scroll1, "clientHeight", { value: 200, configurable: true });
+    r1.resize?.(200, 200);
+    expect(sel1.value).toBe("fit");
+    expect((c1.querySelector("canvas") as HTMLCanvasElement).style.width).toBe("168px");
+    r1.destroy?.();
+    c1.remove();
+
+    // PC 渲染区域足够大：保持 100%
+    const c2 = document.createElement("div");
+    document.body.appendChild(c2);
+    const r2 = mount(c2);
+    const scroll2 = c2.querySelector(".openloom-fileviewer-slide-scroll") as HTMLElement;
+    Object.defineProperty(scroll2, "clientWidth", { value: 2000, configurable: true });
+    Object.defineProperty(scroll2, "clientHeight", { value: 2000, configurable: true });
+    r2.render();
+    expect((c2.querySelector("select") as HTMLSelectElement).value).toBe("1");
+    expect((c2.querySelector("canvas") as HTMLCanvasElement).style.width).toBe("640px");
+    r2.destroy?.();
+    c2.remove();
+
+    // 移动端无尺寸也默认适应窗口
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({ matches: true, media: query }))
+    );
+    const c3 = document.createElement("div");
+    document.body.appendChild(c3);
+    const r3 = mount(c3);
+    r3.render();
+    expect((c3.querySelector("select") as HTMLSelectElement).value).toBe("fit");
+    r3.destroy?.();
+    c3.remove();
   });
 
   it("空文档显示提示文案且控件全部禁用", () => {
@@ -1090,7 +1190,7 @@ describe("slide 渲染器", () => {
     renderer.destroy?.();
   });
 
-  it("滚轮翻页：适应宽度下滚动翻页且同手势只翻一页；放大可滚动时优先滚动内容", async () => {
+  it("滚轮翻页：适应窗口下滚动翻页且同手势只翻一页；放大可滚动时优先滚动内容", async () => {
     const renderer = mount(container);
     renderer.render();
     await flush();

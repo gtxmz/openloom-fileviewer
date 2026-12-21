@@ -1,8 +1,11 @@
 import {
   decodeTiff,
+  getScrollContentSize,
+  isMobileViewport,
   rasterToCanvas,
   renderMetafileToCanvas,
   renderPictToCanvas,
+  shouldDefaultFit,
   type RenderHost,
   type Renderer
 } from "@open-loom.com/fileviewer-core";
@@ -56,7 +59,8 @@ function ensureStyle(): void {
 export function createImageRenderer(doc: ImageDoc, host: RenderHost): Renderer {
   ensureStyle();
   let destroyed = false;
-  let zoomMode: "fit" | number = "fit";
+  let zoomMode: "fit" | number = 1;
+  let zoomInitialized = false;
   let rotation = 0;
   let baseW = doc.width > 0 ? doc.width : 0;
   let baseH = doc.height > 0 ? doc.height : 0;
@@ -165,6 +169,7 @@ export function createImageRenderer(doc: ImageDoc, host: RenderHost): Renderer {
     clearChildren(frame);
     frame.appendChild(el);
     status = "ready";
+    initDefaultZoom();
     updateInfo();
     layout();
   }
@@ -226,10 +231,19 @@ export function createImageRenderer(doc: ImageDoc, host: RenderHost): Renderer {
     const rw = rotatedDims()[0];
     const rh = rotatedDims()[1];
     if (!(rw > 0) || !(rh > 0)) return 1;
-    const aw = scroll.clientWidth > 0 ? scroll.clientWidth - 32 : 0;
-    const ah = scroll.clientHeight > 0 ? scroll.clientHeight - 32 : 0;
-    if (!(aw > 0) || !(ah > 0)) return 1;
-    return Math.min(1, Math.max(0.05, Math.min(aw / rw, ah / rh)));
+    const viewport = getScrollContentSize(scroll);
+    if (!(viewport.width > 0) || !(viewport.height > 0)) return 1;
+    return Math.min(1, Math.max(MIN_ZOOM, Math.min(viewport.width / rw, viewport.height / rh)));
+  }
+
+  function initDefaultZoom(): void {
+    if (zoomInitialized) return;
+    if (!(baseW > 0) || !(baseH > 0)) return;
+    const viewport = getScrollContentSize(scroll);
+    if (!isMobileViewport() && !(viewport.width > 0 && viewport.height > 0)) return;
+    zoomInitialized = true;
+    const [rw, rh] = rotatedDims();
+    zoomMode = shouldDefaultFit({ width: rw, height: rh }, viewport) ? "fit" : 1;
   }
 
   function layout(): void {
@@ -280,6 +294,7 @@ export function createImageRenderer(doc: ImageDoc, host: RenderHost): Renderer {
     const before = frame.getBoundingClientRect();
     const rx = before.width > 0 ? (clientX - before.left) / before.width : 0.5;
     const ry = before.height > 0 ? (clientY - before.top) / before.height : 0.5;
+    zoomInitialized = true;
     zoomMode = next;
     layout();
     const after = frame.getBoundingClientRect();
@@ -349,6 +364,7 @@ export function createImageRenderer(doc: ImageDoc, host: RenderHost): Renderer {
   scroll.addEventListener("touchcancel", onTouchEnd, { passive: true });
 
   function setZoom(mode: "fit" | number): void {
+    zoomInitialized = true;
     zoomMode = mode;
     layout();
   }
@@ -406,6 +422,7 @@ export function createImageRenderer(doc: ImageDoc, host: RenderHost): Renderer {
 
   let resizeObserver: ResizeObserver | null = null;
   const onWindowResize = (): void => {
+    if (!zoomInitialized) initDefaultZoom();
     if (zoomMode === "fit") layout();
   };
   if (typeof ResizeObserver !== "undefined") {
@@ -416,6 +433,7 @@ export function createImageRenderer(doc: ImageDoc, host: RenderHost): Renderer {
       if (w === observedScrollW && h === observedScrollH) return;
       observedScrollW = w;
       observedScrollH = h;
+      if (!zoomInitialized) initDefaultZoom();
       if (zoomMode === "fit") layout();
     });
     resizeObserver.observe(scroll);
@@ -434,6 +452,7 @@ export function createImageRenderer(doc: ImageDoc, host: RenderHost): Renderer {
       layout();
     },
     resize(): void {
+      if (!zoomInitialized) initDefaultZoom();
       if (zoomMode === "fit") layout();
     },
     destroy(): void {

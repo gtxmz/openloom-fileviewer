@@ -1,8 +1,11 @@
 /** PDF 预览渲染器：工具栏翻页/缩放、Canvas 绘制 PDF 指令、异步图像解码 */
 import {
+  createLoadingIndicator,
   createScaledCanvas,
+  isMobileViewport,
   openImageLightbox,
   pointInQuad,
+  shouldDefaultFit,
   type ImageLightboxSource,
   type RenderHost,
   type Renderer
@@ -59,6 +62,9 @@ function ensureStyle(): void {
 .openloom-fileviewer-pdf-toolbar button:hover:not(:disabled) { border-color:#1a6dff; color:#1a6dff; background:#eaf1ff; }
 .openloom-fileviewer-pdf-toolbar button:disabled { opacity:0.45; cursor:default; }
 .openloom-fileviewer-pdf-toolbar select { height:28px; padding:0 4px; border:1px solid #dfe3ea; border-radius:5px; background:#fff; color:#1c2430; font-size:12px; }
+.openloom-fileviewer-pdf-toolbar input { width:52px; height:28px; padding:0 6px; border:1px solid #dfe3ea; border-radius:5px; background:#fff; color:#1c2430; font-size:12px; box-sizing:border-box; }
+.openloom-fileviewer-pdf-toolbar input:focus { outline:none; border-color:#1a6dff; }
+.openloom-fileviewer-pdf-toolbar input:disabled { opacity:0.45; cursor:default; }
 .openloom-fileviewer-pdf-page { min-width:72px; text-align:center; color:#667085; }
 .openloom-fileviewer-pdf-scroll { flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; overscroll-behavior-x:none; }
 .openloom-fileviewer-pdf-holder { margin:0 auto; background:#fff; box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10); }
@@ -69,12 +75,14 @@ function ensureStyle(): void {
   .openloom-fileviewer-pdf-toolbar > * { margin:3px 6px 3px 0; }
   .openloom-fileviewer-pdf-toolbar button { height:34px; padding:0 12px; font-size:13px; }
   .openloom-fileviewer-pdf-toolbar select { height:34px; font-size:13px; }
+  .openloom-fileviewer-pdf-toolbar input { height:34px; font-size:13px; }
   .openloom-fileviewer-pdf-scroll { padding:8px; }
   .openloom-fileviewer-pdf-hint { display:none; }
 }
 @media (pointer: coarse) {
   .openloom-fileviewer-pdf-toolbar button { min-height:38px; }
   .openloom-fileviewer-pdf-toolbar select { min-height:38px; }
+  .openloom-fileviewer-pdf-toolbar input { min-height:38px; }
 }
 `;
   document.head.appendChild(style);
@@ -448,6 +456,7 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
   let destroyed = false;
   let current = 0;
   let zoomMode: "fit" | number = 1;
+  let zoomInitialized = false;
   let frameHandle: number | null = null;
 
   const root = document.createElement("div");
@@ -465,6 +474,16 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
   nextBtn.textContent = "下一页";
   const pageLabel = document.createElement("span");
   pageLabel.className = "openloom-fileviewer-pdf-page";
+
+  const gotoInput = document.createElement("input");
+  gotoInput.type = "text";
+  gotoInput.inputMode = "numeric";
+  gotoInput.className = "openloom-fileviewer-pdf-goto-input";
+  gotoInput.placeholder = "页码";
+  gotoInput.setAttribute("aria-label", "跳转到页码");
+  const gotoBtn = document.createElement("button");
+  gotoBtn.type = "button";
+  gotoBtn.textContent = "跳转";
 
   const zoomSelect = document.createElement("select");
   zoomSelect.setAttribute("aria-label", "缩放比例");
@@ -489,7 +508,9 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
   hint.className = "openloom-fileviewer-pdf-hint";
   hint.textContent = "← → 翻页 · 滚轮翻页 · 双击图片放大";
 
-  toolbar.append(prevBtn, pageLabel, nextBtn, zoomSelect, hint);
+  toolbar.append(prevBtn, pageLabel, nextBtn, gotoInput, gotoBtn, zoomSelect, hint);
+
+  const pageLoading = createLoadingIndicator({ variant: "floating", label: "正在渲染页面…" });
 
   const scroll = document.createElement("div");
   scroll.className = "openloom-fileviewer-pdf-scroll";
@@ -515,6 +536,15 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
   const imageEntries = new Map<string, ImageEntry>();
   const pendingImgs: HTMLImageElement[] = [];
   const imageHits: PdfImageHit[] = [];
+  let pendingAssets = new Set<string>();
+
+  function setPageLoading(show: boolean): void {
+    if (show) {
+      if (pageLoading.element.parentNode !== root) root.appendChild(pageLoading.element);
+    } else if (pageLoading.element.parentNode) {
+      pageLoading.element.parentNode.removeChild(pageLoading.element);
+    }
+  }
 
   function applySmask(img: HTMLImageElement, w: number, h: number, smask: Uint8Array): CanvasImageSource {
     try {
@@ -539,7 +569,10 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
 
   function resolveImage(assetId: string): CanvasImageSource | null {
     const existing = imageEntries.get(assetId);
-    if (existing) return existing.state === "ready" ? existing.source : null;
+    if (existing) {
+      if (existing.state === "loading") pendingAssets.add(assetId);
+      return existing.state === "ready" ? existing.source : null;
+    }
     const asset = doc.images[assetId];
     if (!asset) {
       imageEntries.set(assetId, { state: "error" });
@@ -576,6 +609,7 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
     }
     // JPEG：异步通过 img 解码
     imageEntries.set(assetId, { state: "loading" });
+    pendingAssets.add(assetId);
     const url = host.assets.resolve(asset.data, "image/jpeg");
     if (!url) {
       imageEntries.set(assetId, { state: "error" });
@@ -618,6 +652,8 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
     pageLabel.textContent = pages.length > 0 ? `第 ${current + 1} / ${pages.length} 页` : "无页面";
     prevBtn.disabled = current <= 0;
     nextBtn.disabled = current >= pages.length - 1;
+    gotoInput.disabled = pages.length <= 1;
+    gotoBtn.disabled = pages.length <= 1;
   }
 
   function canvasScaleFor(w: number, h: number): number {
@@ -633,8 +669,10 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
     if (destroyed) return;
     clearChildren(holder);
     imageHits.length = 0;
+    pendingAssets = new Set<string>();
     updateToolbar();
     if (pages.length === 0) {
+      setPageLoading(false);
       const empty = document.createElement("div");
       empty.className = "openloom-fileviewer-pdf-empty";
       empty.style.cssText = "display:flex;align-items:center;justify-content:center;height:100%;color:#667085;font-size:13px;";
@@ -652,6 +690,15 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
     const availH = scroll.clientHeight > 0 ? scroll.clientHeight - pad.y : 0;
     const pageW = page.width * PT_TO_PX;
     const pageH = page.height * PT_TO_PX;
+    if (!zoomInitialized) {
+      if (isMobileViewport() || (availW > 0 && availH > 0)) {
+        zoomInitialized = true;
+        zoomMode = shouldDefaultFit({ width: pageW, height: pageH }, { width: availW, height: availH })
+          ? "fit"
+          : 1;
+        zoomSelect.value = zoomMode === "fit" ? "fit" : "1";
+      }
+    }
     let zoom: number;
     if (zoomMode === "fit") {
       const zw = availW > 0 ? availW / pageW : Infinity;
@@ -694,6 +741,7 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
       warnOnce("pdf.page_failed", "页面渲染失败，已显示空白页");
     }
     ctx.restore();
+    setPageLoading(pendingAssets.size > 0);
   }
 
   function scheduleRedraw(): void {
@@ -707,16 +755,43 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
 
   function go(delta: number): void {
     if (pages.length === 0) return;
-    const next = Math.max(0, Math.min(pages.length - 1, current + delta));
-    if (next === current) return;
+    goTo(current + delta);
+  }
+
+  function goTo(index: number): void {
+    if (pages.length === 0) return;
+    const next = Math.max(0, Math.min(pages.length - 1, Math.trunc(index)));
+    if (next === current) {
+      updateToolbar();
+      return;
+    }
     current = next;
     redraw();
     scroll.scrollTop = 0;
     scroll.scrollLeft = 0;
   }
 
+  function commitGoto(): void {
+    const raw = gotoInput.value.trim();
+    if (!raw || pages.length === 0) return;
+    const n = Number(raw);
+    if (!isFinite(n)) {
+      gotoInput.value = "";
+      return;
+    }
+    goTo(Math.round(n) - 1);
+    gotoInput.value = "";
+  }
+
   prevBtn.addEventListener("click", () => go(-1));
   nextBtn.addEventListener("click", () => go(1));
+  gotoInput.addEventListener("keydown", e => {
+    if (e.key === "Enter") {
+      e.preventDefault();
+      commitGoto();
+    }
+  });
+  gotoBtn.addEventListener("click", commitGoto);
 
   function openImageAt(hit: PdfImageHit): void {
     const entry = imageEntries.get(hit.asset);
@@ -748,6 +823,7 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
   holder.addEventListener("dblclick", onHolderDblClick);
   zoomSelect.addEventListener("change", () => {
     const v = zoomSelect.value;
+    zoomInitialized = true;
     zoomMode = v === "fit" ? "fit" : parseFloat(v);
     redraw();
     scroll.scrollTop = 0;
@@ -837,7 +913,7 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
   if (typeof window !== "undefined") window.addEventListener("keydown", onKeyDown);
 
   const onResize = (): void => {
-    if (zoomMode === "fit") scheduleRedraw();
+    if (zoomMode === "fit" || !zoomInitialized) scheduleRedraw();
   };
   let ro: ResizeObserver | null = null;
   if (typeof ResizeObserver !== "undefined") {
@@ -878,6 +954,7 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
     pendingImgs.length = 0;
     imageEntries.clear();
     imageHits.length = 0;
+    pageLoading.destroy();
   }
 
   return {

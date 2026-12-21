@@ -170,7 +170,8 @@ describe("image 渲染器", () => {
     expect(info().textContent).toBe("PNG · 120 × 80");
     const sel = zoomSel();
     expect(sel.getAttribute("aria-label")).toBe("缩放比例");
-    expect(sel.value).toBe("fit");
+    // PC 端未超出渲染区域 1.5 倍时默认 100%（jsdom 下无布局尺寸）
+    expect(sel.value).toBe("1");
     expect(Array.from(sel.options).map(o => o.textContent)).toEqual([
       "适应窗口",
       "25%",
@@ -391,8 +392,8 @@ describe("image 渲染器", () => {
 
     const scroll = container.querySelector(".openloom-fileviewer-image-scroll") as HTMLElement;
     const sel = zoomSel();
-    // 初始适应窗口（jsdom 下 scroll 尺寸为 0，fitZoom 返回 1）
-    expect(sel.value).toBe("fit");
+    // PC 端且无布局尺寸时默认 100%（fitZoom 在无布局尺寸下也返回 1）
+    expect(sel.value).toBe("1");
     expect(frame().style.width).toBe("120px");
 
     // 向上滚轮：放大到约 122%
@@ -460,6 +461,53 @@ describe("image 渲染器", () => {
     expect(sel.value).toBe("fit");
 
     renderer.destroy?.();
+  });
+
+  it("默认缩放：PC 小图保持 100%，超大图与移动端默认适应窗口，尺寸就绪后补判", async () => {
+    // PC 端无布局尺寸时不锁定默认值，保持 100%
+    const r1 = createImageRenderer(pngDoc(), makeHost(container));
+    const scroll1 = container.querySelector(".openloom-fileviewer-image-scroll") as HTMLElement;
+    r1.render();
+    await flush();
+    expect(zoomSel().value).toBe("1");
+    expect(frame().style.width).toBe("120px");
+
+    // 尺寸就绪后，100% 下图片宽 120 超过可用宽 68 的 1.5 倍 → 自动改为适应窗口
+    Object.defineProperty(scroll1, "clientWidth", { value: 100, configurable: true });
+    Object.defineProperty(scroll1, "clientHeight", { value: 100, configurable: true });
+    window.dispatchEvent(new Event("resize"));
+    expect(zoomSel().value).toBe("fit");
+    expect(frame().style.width).toBe("68px");
+    expect(frame().style.height).toBe("45px");
+    r1.destroy?.();
+
+    // PC 端渲染区域足够大时保持 100%
+    const c2 = document.createElement("div");
+    document.body.appendChild(c2);
+    const r2 = createImageRenderer(pngDoc(), makeHost(c2));
+    const scroll2 = c2.querySelector(".openloom-fileviewer-image-scroll") as HTMLElement;
+    Object.defineProperty(scroll2, "clientWidth", { value: 2000, configurable: true });
+    Object.defineProperty(scroll2, "clientHeight", { value: 2000, configurable: true });
+    r2.render();
+    await flush();
+    expect((c2.querySelector("select") as HTMLSelectElement).value).toBe("1");
+    expect((c2.querySelector(".openloom-fileviewer-image-frame") as HTMLElement).style.width).toBe("120px");
+    r2.destroy?.();
+
+    // 移动端即使无可用尺寸也默认适应窗口
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({ matches: true, media: query }))
+    );
+    const c3 = document.createElement("div");
+    document.body.appendChild(c3);
+    const r3 = createImageRenderer(pngDoc(), makeHost(c3));
+    r3.render();
+    await flush();
+    expect((c3.querySelector("select") as HTMLSelectElement).value).toBe("fit");
+    r3.destroy?.();
+    c2.remove();
+    c3.remove();
   });
 
   it("destroy 清理 DOM 并解绑键盘监听，重复调用无副作用", async () => {

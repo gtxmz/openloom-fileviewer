@@ -91,6 +91,7 @@ beforeEach(() => {
 afterEach(() => {
   container.remove();
   document.getElementById("openloom-fileviewer-word-style")?.remove();
+  vi.unstubAllGlobals();
 });
 
 describe("createWordRenderer", () => {
@@ -108,6 +109,127 @@ describe("createWordRenderer", () => {
     expect(texts).toContain("第二页文字");
     renderer.destroy?.();
     expect(container.querySelector(".openloom-fileviewer-word")).toBeNull();
+  });
+
+  it("页码跳转：输入回车或点击跳转，越界夹取、非数字清空，单页禁用", () => {
+    const renderer = createWordRenderer(makeDoc(), makeHost(container));
+    renderer.render();
+    const label = (): string | null => container.querySelector(".openloom-fileviewer-word-page-indicator")?.textContent ?? null;
+    const input = container.querySelector<HTMLInputElement>(".openloom-fileviewer-word-goto-input")!;
+    const jumpBtn = container.querySelector<HTMLButtonElement>(".openloom-fileviewer-word-goto-btn")!;
+    const count = container.querySelector(".openloom-fileviewer-word-count");
+    expect(label()).toBe("第 1 / 2 页");
+    expect(count?.textContent).toBe("共 2 页");
+    expect(input.disabled).toBe(false);
+    expect(jumpBtn.disabled).toBe(false);
+
+    input.value = "2";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(label()).toBe("第 2 / 2 页");
+    expect(input.value).toBe("");
+
+    input.value = "99";
+    jumpBtn.click();
+    expect(label()).toBe("第 2 / 2 页");
+    input.value = "0";
+    jumpBtn.click();
+    expect(label()).toBe("第 1 / 2 页");
+    input.value = "abc";
+    input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(label()).toBe("第 1 / 2 页");
+    expect(input.value).toBe("");
+    renderer.destroy?.();
+
+    const singleContainer = document.createElement("div");
+    document.body.appendChild(singleContainer);
+    const singleRenderer = createWordRenderer(
+      { ...makeDoc(), blocks: makeDoc().blocks.slice(0, 1) },
+      makeHost(singleContainer)
+    );
+    singleRenderer.render();
+    expect(singleContainer.querySelector<HTMLInputElement>(".openloom-fileviewer-word-goto-input")?.disabled).toBe(true);
+    expect(singleContainer.querySelector<HTMLButtonElement>(".openloom-fileviewer-word-goto-btn")?.disabled).toBe(true);
+    singleRenderer.destroy?.();
+    singleContainer.remove();
+  });
+
+  it("滚动时同步当前页码", () => {
+    const renderer = createWordRenderer(makeDoc(), makeHost(container));
+    renderer.render();
+    const label = (): string | null => container.querySelector(".openloom-fileviewer-word-page-indicator")?.textContent ?? null;
+    const wraps = Array.from(container.querySelectorAll<HTMLElement>(".openloom-fileviewer-word-page-wrap"));
+    Object.defineProperty(wraps[0], "offsetTop", { value: 16, configurable: true });
+    Object.defineProperty(wraps[0], "offsetHeight", { value: 600, configurable: true });
+    Object.defineProperty(wraps[1], "offsetTop", { value: 632, configurable: true });
+    Object.defineProperty(wraps[1], "offsetHeight", { value: 600, configurable: true });
+    const scroll = container.querySelector<HTMLElement>(".openloom-fileviewer-word-scroll")!;
+    Object.defineProperty(scroll, "clientHeight", { value: 500, configurable: true });
+    scroll.scrollTop = 600;
+    scroll.dispatchEvent(new Event("scroll"));
+    expect(label()).toBe("第 2 / 2 页");
+    scroll.scrollTop = 0;
+    scroll.dispatchEvent(new Event("scroll"));
+    expect(label()).toBe("第 1 / 2 页");
+    renderer.destroy?.();
+  });
+
+  it("页面进入可视区域时才渲染并显示页面级加载占位，离开视野不显示", () => {
+    let callback: IntersectionObserverCallback | null = null;
+    const fakeIO = class {
+      constructor(cb: IntersectionObserverCallback) {
+        callback = cb;
+      }
+      observe(): void {}
+      unobserve(): void {}
+      disconnect(): void {}
+    };
+    vi.stubGlobal("IntersectionObserver", fakeIO as unknown as typeof IntersectionObserver);
+    let frames: FrameRequestCallback[] = [];
+    vi.stubGlobal("requestAnimationFrame", (cb: FrameRequestCallback) => {
+      frames.push(cb);
+      return frames.length;
+    });
+    const runFrames = (): void => {
+      const list = frames;
+      frames = [];
+      for (const cb of list) cb(0);
+    };
+
+    const renderer = createWordRenderer(makeDoc(), makeHost(container));
+    renderer.render();
+    const wraps = Array.from(container.querySelectorAll<HTMLElement>(".openloom-fileviewer-word-page-wrap"));
+    expect(wraps).toHaveLength(2);
+    // 首屏页面已同步填充，其余页面暂不渲染
+    expect(wraps[0].querySelectorAll(".openloom-fileviewer-word-text").length).toBeGreaterThan(0);
+    expect(wraps[1].querySelectorAll(".openloom-fileviewer-word-text")).toHaveLength(0);
+    expect(wraps[1].querySelector(".openloom-fileviewer-loading-page")).toBeNull();
+
+    // 不可视页面：不显示 loading、不填充
+    callback!(
+      [{ isIntersecting: false, target: wraps[1] } as unknown as IntersectionObserverEntry],
+      {} as IntersectionObserver
+    );
+    expect(wraps[1].querySelector(".openloom-fileviewer-loading-page")).toBeNull();
+    expect(wraps[1].querySelectorAll(".openloom-fileviewer-word-text")).toHaveLength(0);
+
+    // 进入视口：先显示页面级 loading 占位，按帧填充后移除
+    callback!(
+      [{ isIntersecting: true, target: wraps[1] } as unknown as IntersectionObserverEntry],
+      {} as IntersectionObserver
+    );
+    const loading = wraps[1].querySelector(".openloom-fileviewer-loading-page");
+    expect(loading).not.toBeNull();
+    expect(loading?.textContent).toContain("正在渲染页面");
+    expect(wraps[1].querySelectorAll(".openloom-fileviewer-word-text")).toHaveLength(0);
+
+    runFrames();
+    expect(wraps[1].querySelectorAll(".openloom-fileviewer-word-text")).toHaveLength(0);
+    runFrames();
+    expect(wraps[1].querySelector(".openloom-fileviewer-loading-page")).toBeNull();
+    expect(Array.from(wraps[1].querySelectorAll(".openloom-fileviewer-word-text")).map(el => el.textContent)).toContain(
+      "第二页文字"
+    );
+    renderer.destroy?.();
   });
 
   it("文字样式：粗体 / 下划线 / 字号 / 斜体 / 高亮", () => {
@@ -168,10 +290,57 @@ describe("createWordRenderer", () => {
     expect(wrap.style.width).toBe("600px");
     expect(wrap.style.height).toBe("900px");
     expect(surface.style.transform).toBe("scale(1.5)");
-    // 回到适应宽度：jsdom 中 clientWidth 为 0 → 缩放回退为 1
+    // 回到适应窗口：jsdom 中 clientWidth/clientHeight 为 0 → 缩放回退为 1
     select.value = "fit";
     select.dispatchEvent(new Event("change"));
     expect(surface.style.transform).toBe("scale(1)");
+  });
+
+  it("默认缩放：PC 按 1.5 倍阈值判定、无尺寸延迟补判，移动端默认适应窗口", () => {
+    const c1 = document.createElement("div");
+    document.body.appendChild(c1);
+    const r1 = createWordRenderer(makeDoc(), makeHost(c1));
+    r1.render();
+    const sel1 = c1.querySelector<HTMLSelectElement>(".openloom-fileviewer-word-toolbar select")!;
+    const scroll1 = c1.querySelector<HTMLElement>(".openloom-fileviewer-word-scroll")!;
+    const surface1 = c1.querySelector<HTMLElement>(".openloom-fileviewer-word-page")!;
+    // 无布局尺寸：保留 100%
+    expect(sel1.value).toBe("1");
+    expect(surface1.style.transform).toBe("scale(1)");
+    // 尺寸就绪后：页面 400x600，可用区域 168x168，宽度超过 1.5 倍 → 适应窗口
+    Object.defineProperty(scroll1, "clientWidth", { value: 200, configurable: true });
+    Object.defineProperty(scroll1, "clientHeight", { value: 200, configurable: true });
+    window.dispatchEvent(new Event("resize"));
+    expect(sel1.value).toBe("fit");
+    expect(surface1.style.transform).toBe("scale(0.28)");
+    r1.destroy?.();
+    c1.remove();
+
+    // PC 渲染区域足够大：保持 100%
+    const c2 = document.createElement("div");
+    document.body.appendChild(c2);
+    const r2 = createWordRenderer(makeDoc(), makeHost(c2));
+    const scroll2 = c2.querySelector<HTMLElement>(".openloom-fileviewer-word-scroll")!;
+    Object.defineProperty(scroll2, "clientWidth", { value: 2000, configurable: true });
+    Object.defineProperty(scroll2, "clientHeight", { value: 2000, configurable: true });
+    r2.render();
+    expect(c2.querySelector<HTMLSelectElement>(".openloom-fileviewer-word-toolbar select")!.value).toBe("1");
+    expect(c2.querySelector<HTMLElement>(".openloom-fileviewer-word-page")!.style.transform).toBe("scale(1)");
+    r2.destroy?.();
+    c2.remove();
+
+    // 移动端无尺寸也默认适应窗口
+    vi.stubGlobal(
+      "matchMedia",
+      vi.fn((query: string) => ({ matches: true, media: query }))
+    );
+    const c3 = document.createElement("div");
+    document.body.appendChild(c3);
+    const r3 = createWordRenderer(makeDoc(), makeHost(c3));
+    r3.render();
+    expect(c3.querySelector<HTMLSelectElement>(".openloom-fileviewer-word-toolbar select")!.value).toBe("fit");
+    r3.destroy?.();
+    c3.remove();
   });
 
   it("重复渲染不重复堆积页面元素", () => {
