@@ -7,6 +7,7 @@ export * from "./model";
 export { detectWord, parseDocument } from "./parse";
 export { parseDocx } from "./docx/parse";
 export { parseDoc } from "./doc/parse";
+export { isRtf, parseRtf } from "./rtf/parse";
 export { layoutDocument } from "./layout";
 export type {
   TextStyleSpec,
@@ -20,13 +21,17 @@ export type {
 export { createWordRenderer } from "./render";
 
 /**
- * 文档插件：docx / doc 只读预览
+ * 文档插件：docx / doc / rtf 只读预览
  */
 export const wordPlugin: OpenLoomFileViewerPlugin<DocDocument> = {
   name: "word",
-  formats: ["docx", "doc"],
+  formats: ["docx", "doc", "rtf"],
   description: "Word 文档只读预览（分页 DOM 渲染，文字可选中复制）",
-  detect: buf => detectWord(buf),
+  detect: (buf, hint) => {
+    const score = detectWord(buf);
+    if (score > 0) return score;
+    return hint && hint.ext && hint.ext.toLowerCase() === "rtf" ? 60 : 0;
+  },
   parse: (buf, ctx) => parseDocument(buf, ctx),
   createRenderer: (doc, host) => createWordRenderer(doc, host),
   createWorker(): Worker {

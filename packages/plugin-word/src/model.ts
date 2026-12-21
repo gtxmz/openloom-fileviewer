@@ -1,8 +1,8 @@
-/** OpenLoom FileViewer 文档插件模型：docx / doc 统一为流式块模型（纯对象 + TypedArray，可结构化克隆） */
+/** OpenLoom FileViewer 文档插件模型：docx / doc / rtf 统一为流式块模型（纯对象 + TypedArray，可结构化克隆） */
 
 import type { ChartSpec } from "@open-loom.com/fileviewer-core";
 
-export type DocFormat = "docx" | "doc";
+export type DocFormat = "docx" | "doc" | "rtf";
 
 export interface DocAsset {
   data: Uint8Array;

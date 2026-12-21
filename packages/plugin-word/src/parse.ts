@@ -2,10 +2,12 @@ import { CfbReader, OpenLoomFileViewerError, ZipArchive, isCfb, isZipMagic, type
 import type { DocDocument } from "./model";
 import { parseDoc } from "./doc/parse";
 import { parseDocx } from "./docx/parse";
+import { isRtf, parseRtf } from "./rtf/parse";
 
-/** 内容嗅探：ZIP 内含 word/document.xml 或 OLE2 内含 WordDocument 流时返回 100 */
+/** 内容嗅探：RTF 魔数返回 100；ZIP 内含 word/document.xml 或 OLE2 内含 WordDocument 流时返回 100 */
 export function detectWord(buf: ArrayBuffer): number {
   try {
+    if (isRtf(buf)) return 100;
     if (isZipMagic(buf)) {
       const zip = new ZipArchive(buf);
       if (zip.has("word/document.xml")) return 100;
@@ -23,10 +25,11 @@ export function detectWord(buf: ArrayBuffer): number {
   return 0;
 }
 
-/** 解析 docx / doc 文档（内部按容器分发） */
+/** 解析 docx / doc / rtf 文档（内部按格式分发） */
 export function parseDocument(buf: ArrayBuffer, ctx: ParseContext): DocDocument {
   ctx.throwIfAborted();
   ctx.progress(0, "读取文档");
+  if (isRtf(buf)) return parseRtf(buf, ctx);
   if (isZipMagic(buf)) {
     const zip = new ZipArchive(buf, ctx.limits);
     if (zip.has("word/document.xml")) return parseDocx(zip, ctx);
@@ -38,5 +41,5 @@ export function parseDocument(buf: ArrayBuffer, ctx: ParseContext): DocDocument 
     }
     if (cfb.has("WordDocument")) return parseDoc(buf, ctx);
   }
-  throw new OpenLoomFileViewerError("UNSUPPORTED_FORMAT", "不是受支持的 Word 文档（docx / doc）");
+  throw new OpenLoomFileViewerError("UNSUPPORTED_FORMAT", "不是受支持的 Word 文档（docx / doc / rtf）");
 }
