@@ -184,7 +184,9 @@ describe("image 渲染器", () => {
     ]);
     expect(container.querySelectorAll("button")).toHaveLength(1);
     expect(rotateButton().textContent).toBe("旋转 90°");
-    expect(container.querySelector(".openloom-fileviewer-image-hint")?.textContent).toBe("双击切换适应 / 100% · +/- 缩放 · R 旋转");
+    expect(container.querySelector(".openloom-fileviewer-image-hint")?.textContent).toBe(
+      "双击切换适应 / 100% · 滚轮/双指缩放 · +/- 缩放 · R 旋转"
+    );
 
     // 加载完成后 loading 文案被媒体元素替换
     expect(container.querySelector(".openloom-fileviewer-image-status")).toBeNull();
@@ -380,6 +382,84 @@ describe("image 渲染器", () => {
     expect(statusNoUrl.textContent).toBe("当前环境无法创建图片地址，无法显示图片");
     expect(noUrlWarnings).toEqual(["image.decode"]);
     noUrl.destroy?.();
+  });
+
+  it("鼠标滚轮缩放：以 100% 为基准放大/缩小，并支持键盘复位", async () => {
+    const renderer = createImageRenderer(pngDoc(), makeHost(container));
+    renderer.render();
+    await flush();
+
+    const scroll = container.querySelector(".openloom-fileviewer-image-scroll") as HTMLElement;
+    const sel = zoomSel();
+    // 初始适应窗口（jsdom 下 scroll 尺寸为 0，fitZoom 返回 1）
+    expect(sel.value).toBe("fit");
+    expect(frame().style.width).toBe("120px");
+
+    // 向上滚轮：放大到约 122%
+    scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: -100, clientX: 50, clientY: 40, bubbles: true, cancelable: true }));
+    expect(sel.value).not.toBe("fit");
+    expect(Number(frame().style.width.replace("px", ""))).toBeGreaterThan(120);
+    expect(sel.options[sel.selectedIndex]?.textContent).toMatch(/^\d+%$/);
+
+    // 向下滚轮：缩小
+    const zoomedWidth = Number(frame().style.width.replace("px", ""));
+    scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: 200, clientX: 50, clientY: 40, bubbles: true, cancelable: true }));
+    expect(Number(frame().style.width.replace("px", ""))).toBeLessThan(zoomedWidth);
+
+    // 单次大幅滚动受最大倍率约束，不会无限缩小
+    for (let i = 0; i < 30; i++) {
+      scroll.dispatchEvent(new WheelEvent("wheel", { deltaY: 500, bubbles: true, cancelable: true }));
+    }
+    expect(Number(frame().style.width.replace("px", ""))).toBeGreaterThanOrEqual(6);
+
+    // 自定义比例不在预设中时，缩放选择框仍正确显示百分比
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "1", cancelable: true }));
+    expect(sel.value).toBe("1");
+    expect(frame().style.width).toBe("120px");
+
+    renderer.destroy?.();
+  });
+
+  it("移动端双指缩放：按两指距离比例缩放并在松开后结束", async () => {
+    const renderer = createImageRenderer(pngDoc(), makeHost(container));
+    renderer.render();
+    await flush();
+
+    const scroll = container.querySelector(".openloom-fileviewer-image-scroll") as HTMLElement;
+    const sel = zoomSel();
+    const touchEv = (type: string, touches: Array<{ clientX: number; clientY: number }>): Event => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "touches", { value: touches });
+      return ev;
+    };
+
+    // 初始两指距离 100，张开到 200 → 2 倍
+    scroll.dispatchEvent(touchEv("touchstart", [{ clientX: 100, clientY: 100 }, { clientX: 100, clientY: 200 }]));
+    const move = touchEv("touchmove", [{ clientX: 100, clientY: 150 }, { clientX: 100, clientY: 350 }]);
+    scroll.dispatchEvent(move);
+    expect(move.defaultPrevented).toBe(true);
+    expect(sel.value).toBe("2");
+    expect(frame().style.width).toBe("240px");
+    expect(frame().style.height).toBe("160px");
+
+    // 继续张开到 400 → 4 倍
+    scroll.dispatchEvent(touchEv("touchmove", [{ clientX: 100, clientY: 50 }, { clientX: 100, clientY: 450 }]));
+    expect(sel.value).toBe("4");
+    expect(frame().style.width).toBe("480px");
+
+    // 松开后不再响应触摸移动
+    scroll.dispatchEvent(touchEv("touchend", []));
+    scroll.dispatchEvent(touchEv("touchmove", [{ clientX: 100, clientY: 50 }, { clientX: 100, clientY: 450 }]));
+    expect(sel.value).toBe("4");
+
+    // 单指触摸不触发缩放，也不阻止默认滚动
+    const singleStart = touchEv("touchstart", [{ clientX: 100, clientY: 100 }]);
+    scroll.dispatchEvent(singleStart);
+    expect(singleStart.defaultPrevented).toBe(false);
+    document.dispatchEvent(new KeyboardEvent("keydown", { key: "0", cancelable: true }));
+    expect(sel.value).toBe("fit");
+
+    renderer.destroy?.();
   });
 
   it("destroy 清理 DOM 并解绑键盘监听，重复调用无副作用", async () => {

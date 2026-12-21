@@ -10,6 +10,8 @@ import type { ImageDoc } from "./model";
 
 const STYLE_ID = "openloom-fileviewer-image-style";
 const ZOOM_PRESETS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4] as const;
+const MIN_ZOOM = 0.05;
+const MAX_ZOOM = 16;
 
 function clearChildren(el: Element): void {
   while (el.firstChild) el.removeChild(el.firstChild);
@@ -29,7 +31,7 @@ function ensureStyle(): void {
 .openloom-fileviewer-image-toolbar select { height:28px; padding:0 4px; border:1px solid #dfe3ea; border-radius:5px; background:#fff; color:#1c2430; font-size:12px; }
 .openloom-fileviewer-image-info { color:#667085; }
 .openloom-fileviewer-image-hint { margin-left:auto; color:#98a2b3; font-size:11px; }
-.openloom-fileviewer-image-scroll { flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; overscroll-behavior-x:none; }
+.openloom-fileviewer-image-scroll { flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; overscroll-behavior-x:none; touch-action:pan-x pan-y; }
 .openloom-fileviewer-image-stage { display:flex; align-items:center; justify-content:center; min-width:100%; min-height:100%; box-sizing:border-box; }
 .openloom-fileviewer-image-frame { position:relative; flex:0 0 auto; overflow:hidden; background:#fff; box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10); }
 .openloom-fileviewer-image-media { position:absolute; left:50%; top:50%; display:block; max-width:none; -webkit-user-drag:none; user-select:none; }
@@ -93,7 +95,7 @@ export function createImageRenderer(doc: ImageDoc, host: RenderHost): Renderer {
 
   const hint = document.createElement("span");
   hint.className = "openloom-fileviewer-image-hint";
-  hint.textContent = "双击切换适应 / 100% · +/- 缩放 · R 旋转";
+  hint.textContent = "双击切换适应 / 100% · 滚轮/双指缩放 · +/- 缩放 · R 旋转";
   toolbar.append(infoLabel, zoomSelect, rotateBtn, hint);
 
   const scroll = document.createElement("div");
@@ -109,11 +111,30 @@ export function createImageRenderer(doc: ImageDoc, host: RenderHost): Renderer {
   root.append(toolbar, scroll);
   host.container.appendChild(root);
 
+  let customZoomOpt: HTMLOptionElement | null = null;
+
   function updateInfo(): void {
     const dimText = baseW > 0 && baseH > 0 ? ` · ${baseW} × ${baseH}` : "";
     infoLabel.textContent = `${doc.format.toUpperCase()}${dimText}`;
-    zoomSelect.value = zoomMode === "fit" ? "fit" : String(zoomMode);
-    if (zoomSelect.selectedIndex < 0) zoomSelect.value = "fit";
+    if (zoomMode === "fit") {
+      zoomSelect.value = "fit";
+      return;
+    }
+    const current: number = zoomMode;
+    const preset = ZOOM_PRESETS.find(z => Math.abs(z - current) < 0.005);
+    if (preset !== undefined) {
+      zoomSelect.value = String(preset);
+      if (zoomSelect.selectedIndex < 0) zoomSelect.value = "fit";
+      return;
+    }
+    if (!customZoomOpt) {
+      customZoomOpt = document.createElement("option");
+      zoomSelect.appendChild(customZoomOpt);
+    }
+    const value = String(Math.round(zoomMode * 10000) / 10000);
+    customZoomOpt.value = value;
+    customZoomOpt.textContent = `${Math.round(zoomMode * 100)}%`;
+    zoomSelect.value = value;
   }
 
   function fail(message: string): void {
@@ -243,6 +264,90 @@ export function createImageRenderer(doc: ImageDoc, host: RenderHost): Renderer {
     layout();
   }
 
+  function clampZoom(z: number): number {
+    return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
+  }
+
+  function currentZoom(): number {
+    return zoomMode === "fit" ? fitZoom() : zoomMode;
+  }
+
+  /** 以视口坐标 (clientX, clientY) 为锚点缩放到 target 比例：缩放前后锚点对应的图片位置保持在屏幕同一处 */
+  function zoomAround(target: number, clientX: number, clientY: number): void {
+    const cur = currentZoom();
+    const next = clampZoom(target);
+    if (!(next > 0) || Math.abs(next - cur) < 0.0005) return;
+    const before = frame.getBoundingClientRect();
+    const rx = before.width > 0 ? (clientX - before.left) / before.width : 0.5;
+    const ry = before.height > 0 ? (clientY - before.top) / before.height : 0.5;
+    zoomMode = next;
+    layout();
+    const after = frame.getBoundingClientRect();
+    scroll.scrollLeft += after.left + rx * after.width - clientX;
+    scroll.scrollTop += after.top + ry * after.height - clientY;
+  }
+
+  const onWheel = (e: WheelEvent): void => {
+    if (destroyed || status !== "ready") return;
+    if (e.deltaY === 0) return;
+    if (e.cancelable) e.preventDefault();
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? Math.max(1, scroll.clientHeight) : 1;
+    const raw = e.deltaY * unit;
+    const sensitivity = e.ctrlKey ? 0.01 : 0.002;
+    const factor = Math.min(2, Math.max(0.5, Math.exp(-raw * sensitivity)));
+    zoomAround(currentZoom() * factor, e.clientX, e.clientY);
+  };
+  scroll.addEventListener("wheel", onWheel, { passive: false });
+
+  interface PinchState {
+    dist: number;
+    zoom: number;
+  }
+  let pinch: PinchState | null = null;
+
+  function touchDistance(a: Touch, b: Touch): number {
+    const dx = a.clientX - b.clientX;
+    const dy = a.clientY - b.clientY;
+    return Math.sqrt(dx * dx + dy * dy);
+  }
+
+  function touchMidpoint(a: Touch, b: Touch): [number, number] {
+    return [(a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2];
+  }
+
+  const onTouchStart = (e: TouchEvent): void => {
+    if (destroyed || status !== "ready") return;
+    if (e.touches.length !== 2) {
+      pinch = null;
+      return;
+    }
+    const dist = touchDistance(e.touches[0], e.touches[1]);
+    if (!(dist > 0)) return;
+    pinch = { dist, zoom: currentZoom() };
+    if (e.cancelable) e.preventDefault();
+  };
+
+  const onTouchMove = (e: TouchEvent): void => {
+    if (destroyed || status !== "ready" || !pinch) return;
+    if (e.touches.length < 2) {
+      pinch = null;
+      return;
+    }
+    if (e.cancelable) e.preventDefault();
+    const dist = touchDistance(e.touches[0], e.touches[1]);
+    if (!(dist > 0)) return;
+    const mid = touchMidpoint(e.touches[0], e.touches[1]);
+    zoomAround(pinch.zoom * (dist / pinch.dist), mid[0], mid[1]);
+  };
+
+  const onTouchEnd = (e: TouchEvent): void => {
+    if (e.touches.length < 2) pinch = null;
+  };
+  scroll.addEventListener("touchstart", onTouchStart, { passive: false });
+  scroll.addEventListener("touchmove", onTouchMove, { passive: false });
+  scroll.addEventListener("touchend", onTouchEnd, { passive: true });
+  scroll.addEventListener("touchcancel", onTouchEnd, { passive: true });
+
   function setZoom(mode: "fit" | number): void {
     zoomMode = mode;
     layout();
@@ -341,6 +446,11 @@ export function createImageRenderer(doc: ImageDoc, host: RenderHost): Renderer {
         resizeObserver = null;
       }
       scroll.removeEventListener("dblclick", onDblClick);
+      scroll.removeEventListener("wheel", onWheel);
+      scroll.removeEventListener("touchstart", onTouchStart);
+      scroll.removeEventListener("touchmove", onTouchMove);
+      scroll.removeEventListener("touchend", onTouchEnd);
+      scroll.removeEventListener("touchcancel", onTouchEnd);
       clearChildren(root);
       root.remove();
     }
