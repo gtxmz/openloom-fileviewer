@@ -914,10 +914,15 @@ describe("slide 渲染器", () => {
 
     const select = container.querySelector("select") as HTMLSelectElement;
     expect(Array.from(select.options).map(o => o.textContent)).toEqual(["适应宽度", "100%", "150%"]);
+    // 默认 100%：初始画布即 100% 尺寸
+    expect(select.value).toBe("1");
+    let canvas = container.querySelector("canvas") as HTMLCanvasElement;
+    expect(canvas.style.width).toBe("640px");
+    expect(canvas.style.height).toBe("360px");
 
     select.value = "1.5";
     select.dispatchEvent(new Event("change"));
-    let canvas = container.querySelector("canvas") as HTMLCanvasElement;
+    canvas = container.querySelector("canvas") as HTMLCanvasElement;
     expect(canvas.style.width).toBe("960px");
     expect(canvas.style.height).toBe("540px");
 

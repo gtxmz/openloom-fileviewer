@@ -521,12 +521,13 @@ describe("pdf 渲染器", () => {
     expect(a!.y).toBe(0);
     expect(a!.font).toBe("12px Helvetica");
     expect(a!.fill).toBe("rgb(0,0,0)");
-    expect(a!.mat.a).toBeCloseTo(1, 5);
+    // 累积矩阵含 100% 的 pt→px 换算（96/72 = 4/3）
+    expect(a!.mat.a).toBeCloseTo(4 / 3, 5);
     expect(a!.mat.b).toBeCloseTo(0, 5);
     expect(a!.mat.c).toBeCloseTo(0, 5);
-    expect(a!.mat.d).toBeCloseTo(1, 5);
-    expect(a!.mat.e).toBeCloseTo(20, 5);
-    expect(a!.mat.f).toBeCloseTo(70, 5);
+    expect(a!.mat.d).toBeCloseTo(4 / 3, 5);
+    expect(a!.mat.e).toBeCloseTo(80 / 3, 5);
+    expect(a!.mat.f).toBeCloseTo(280 / 3, 5);
     const b = rec.texts.find(t => t.text === "B");
     expect(b).toBeTruthy();
     expect(b!.x).toBe(8);
@@ -582,14 +583,14 @@ describe("pdf 渲染器", () => {
     expect(fillP2!.fill).toBe("rgb(0,0,0)");
     expect(strokeP2!.stroke).toBe("rgb(0,0,255)");
     expect(strokeP2!.lineWidth).toBe(1.5);
-    // rotation 90：applyPageTransform 施加 (0,1,1,0,-y0,-x0)
+    // rotation 90：applyPageTransform 施加 (0,1,1,0,-y0,-x0)，累积矩阵含 100% 的 pt→px 换算
     expect(rec.transforms.some(t => t.op === "transform" && t.args.join(",") === "0,1,1,0,0,0")).toBe(true);
     expect(fillP2!.mat.a).toBeCloseTo(0, 5);
-    expect(fillP2!.mat.b).toBeCloseTo(1, 5);
-    expect(fillP2!.mat.c).toBeCloseTo(-1, 5);
+    expect(fillP2!.mat.b).toBeCloseTo(4 / 3, 5);
+    expect(fillP2!.mat.c).toBeCloseTo(-4 / 3, 5);
     expect(fillP2!.mat.d).toBeCloseTo(0, 5);
-    expect(fillP2!.mat.e).toBeCloseTo(10, 5);
-    expect(fillP2!.mat.f).toBeCloseTo(10, 5);
+    expect(fillP2!.mat.e).toBeCloseTo(40 / 3, 5);
+    expect(fillP2!.mat.f).toBeCloseTo(40 / 3, 5);
     expect(rec.texts.some(t => t.text === "A")).toBe(false);
 
     // 第二页继续向后无变化
@@ -664,32 +665,34 @@ describe("pdf 渲染器", () => {
       "200%",
       "300%"
     ]);
+    // 默认 100%：PDF 用户单位 pt 按 96dpi 换算 CSS 像素（× 4/3）
+    expect(sel.value).toBe("1");
     const holder = container.querySelector(".openloom-fileviewer-pdf-holder") as HTMLElement;
-    // 无布局宽高时适应窗口按 1 倍处理
-    expect(holder.style.width).toBe("200px");
-    expect(holder.style.height).toBe("100px");
+    expect(holder.style.width).toBe("267px");
+    expect(holder.style.height).toBe("133px");
 
     sel.value = "2";
     sel.dispatchEvent(new Event("change"));
     let canvas = container.querySelector("canvas") as HTMLCanvasElement;
-    expect(canvas.style.width).toBe("400px");
-    expect(canvas.style.height).toBe("200px");
-    expect(canvas.width).toBe(400);
-    expect(canvas.height).toBe(200);
-    expect(holder.style.width).toBe("400px");
-    expect(holder.style.height).toBe("200px");
+    expect(canvas.style.width).toBe("533px");
+    expect(canvas.style.height).toBe("267px");
+    expect(canvas.width).toBe(533);
+    expect(canvas.height).toBe(267);
+    expect(holder.style.width).toBe("533px");
+    expect(holder.style.height).toBe("267px");
 
     sel.value = "0.5";
     sel.dispatchEvent(new Event("change"));
     canvas = container.querySelector("canvas") as HTMLCanvasElement;
-    expect(canvas.style.width).toBe("100px");
-    expect(canvas.style.height).toBe("50px");
+    expect(canvas.style.width).toBe("133px");
+    expect(canvas.style.height).toBe("67px");
 
+    // 无布局宽高时适应窗口按 100% 处理
     sel.value = "fit";
     sel.dispatchEvent(new Event("change"));
     canvas = container.querySelector("canvas") as HTMLCanvasElement;
-    expect(canvas.style.width).toBe("200px");
-    expect(canvas.style.height).toBe("100px");
+    expect(canvas.style.width).toBe("267px");
+    expect(canvas.style.height).toBe("133px");
 
     renderer.destroy?.();
   });
@@ -739,14 +742,14 @@ describe("pdf 渲染器", () => {
     await flush();
     const holder = container.querySelector(".openloom-fileviewer-pdf-holder") as HTMLElement;
     holder.getBoundingClientRect = () =>
-      ({ left: 0, top: 0, width: 600, height: 400, right: 600, bottom: 400, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+      ({ left: 0, top: 0, width: 800, height: 533, right: 800, bottom: 533, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
 
     // 空白区域不命中
-    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 520, clientY: 40 }));
+    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 700, clientY: 60 }));
     expect(lightboxMock).not.toHaveBeenCalled();
 
-    // 图片区域（PDF 坐标 50..250 × 60..210 → holder 50..250 × 190..340）
-    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 150, clientY: 260 }));
+    // 图片区域：PDF 坐标 50..250 × 60..210，100% 下按 96dpi 换算 → holder 66.7..333.3 × 253.3..453.3
+    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 150, clientY: 300 }));
     expect(lightboxMock).toHaveBeenCalledTimes(1);
     const opts = lightboxMock.mock.calls[0][0];
     expect(opts.title).toBe("图片预览 · 第 1 页");
@@ -755,21 +758,21 @@ describe("pdf 渲染器", () => {
     // 空 holder 尺寸（无布局）时不命中
     holder.getBoundingClientRect = () =>
       ({ left: 0, top: 0, width: 0, height: 0, right: 0, bottom: 0, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
-    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 150, clientY: 260 }));
+    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 150, clientY: 300 }));
     expect(lightboxMock).toHaveBeenCalledTimes(1);
     holder.getBoundingClientRect = () =>
-      ({ left: 0, top: 0, width: 600, height: 400, right: 600, bottom: 400, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+      ({ left: 0, top: 0, width: 800, height: 533, right: 800, bottom: 533, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
 
     // 切换到无图第 2 页后，同坐标不再命中
     const [, next] = buttons(container);
     next.click();
     await flush();
-    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 150, clientY: 260 }));
+    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 150, clientY: 300 }));
     expect(lightboxMock).toHaveBeenCalledTimes(1);
 
     // destroy 后解绑
     renderer.destroy?.();
-    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 150, clientY: 260 }));
+    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 150, clientY: 300 }));
     expect(lightboxMock).toHaveBeenCalledTimes(1);
   });
 

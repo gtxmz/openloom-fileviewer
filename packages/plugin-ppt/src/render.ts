@@ -1645,7 +1645,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
   ensureStyle();
   let destroyed = false;
   let current = 0;
-  let zoomMode: "fit" | number = "fit";
+  let zoomMode: "fit" | number = 1;
   let currentCanvas: HTMLCanvasElement | null = null;
   let frameHandle: number | null = null;
 
@@ -1675,6 +1675,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
     opt.textContent = label;
     zoomSelect.appendChild(opt);
   }
+  zoomSelect.value = "1";
   const hint = document.createElement("span");
   hint.className = "openloom-fileviewer-slide-hint";
   hint.textContent = "← → 翻页 · 滚轮翻页 · 双击图片放大";

@@ -107,7 +107,7 @@
 | 组合 | 一级 | `grpSp` 旋转 / 翻转 / 缩放 / 平移仿射矩阵（围绕中心，含嵌套组合）递归应用；子形状 `a:grpFill` 引用最近一层 `grpSpPr` 组填充（嵌套继承，显式填充优先） |
 | 图表 / SmartArt | 一级 | `graphicFrame` 识别 `c:chart` 与 `dgm:relIds`：图表经 rel 读 `ppt/charts/chartN.xml`（及其 rels 的 chartStyle / chartColorStyle 回填背景与调色板），`parseChartSpace` → `SlideChart.spec` 由 `paintChart` 绘制；SmartArt 优先读 `ppt/diagrams/drawingN.xml` 的 `dsp:spTree` 预渲染形状树（复用形状解析：几何 / 填充 / 文本），drawing 缺失时回退 `dataN.xml` 节点文本简易布局块；缺数据提示 `chart.data`、未知类型提示 `chart.type` |
 | 嵌入对象与媒体 | 一级 | 解析为 `SlideOle` / `SlideMedia` 元素：OLE 对象（`graphicFrame` 的 `p:oleObj`，兼容 `mc:AlternateContent` 包裹）优先取预览图（`graphicData/p:pic` 或 `oleObj` 内 `p:pic`，EMF/WMF 经 metafile 光栅化）按框裁切绘制，完全无可用预览图时以占位框呈现并提示 `slide.unsupported`（每个 deck 一次）；视频 / 音频（`a:videoFile` / `a:audioFile` / `p14:media` / `p:media`）绘制 poster 封面（按框裁切）并叠加矢量播放三角 / 音符图标，不播放媒体本身；无 poster 时占位框呈现（不告警） |
-| 渲染 | — | Canvas 逐页绘制，缩放（适应宽度 / 固定比例）、翻页、DPR 适配 |
+| 渲染 | — | Canvas 逐页绘制，缩放（默认 100%，可选适应宽度 / 固定比例）、翻页、DPR 适配 |
 
 ## ppt（plugin-ppt）
 
@@ -141,7 +141,7 @@
 | SmartArt | 一级 | `w:drawing` 的 diagram graphic → `r:dm` → `word/diagrams/drawingN.xml` 预渲染形状树（几何 / 填充 / 文本）绘制到 canvas 图块；drawing 缺失或无可用形状时回退 `dataN.xml` 节点文本简易布局块 |
 | 嵌入对象（OLE） | 一级 | `w:object` 优先取 VML `v:imagedata` 预览图（EMF/WMF 由 core metafile 引擎光栅化）；`w:drawing` 的 OLE graphic（含 `mc:AlternateContent` 包裹，Choice 优先、无产出回退 Fallback）优先取 `p:oleObj` / `p:pic` 预览图，按图片参与排版（含浮动定位）；无可用预览图时以 `[嵌入对象]`（可读取 ProgID 时带 ProgID）占位并提示 `word.object` |
 | 图片格式 / 缺失 | — | 容错：外链加载失败、数据损坏或格式未知的图片按占位展示并提示 `word.image` |
-| 渲染 | — | 分页 DOM，每页固定尺寸容器 + 页面虚拟化（仅填充视口附近页）、缩放（适应宽度 / 固定比例）、文字可选中复制 |
+| 渲染 | — | 分页 DOM，每页固定尺寸容器 + 页面虚拟化（仅填充视口附近页）、缩放（默认 100%，可选适应宽度 / 固定比例）、文字可选中复制 |
 
 ## doc（plugin-word）
 
@@ -175,7 +175,7 @@
 | 图像 | 一级 | JPEG 直通（DCT）；原始图像支持灰度 / RGB / CMYK / Indexed / ICC / ImageMask，BPC 1/2/4/8/16、Decode 与 SMask；内联图像（`BI`）；不支持编码（JPX/CCITT/JBIG2 等）跳过并提示 `pdf.image`；单图超过 16384px 或 3200 万像素、文档图像总量超过 6400 万像素时跳过（`pdf.image`） |
 | 表单 XObject | 一级 | `Do` 调用 Form XObject：Matrix、BBox 裁剪、Resources 继承，最多 12 层嵌套（超限 `pdf.truncated`） |
 | 字体与文本 | 一级 | Type1 / TrueType / Type3 / MMType1 简单字体经系统字体近似（Type3 提示 `pdf.font`）；WinAnsi / MacRoman / Standard 编码与 Differences、ToUnicode；Type0 支持 Identity、UCS2、UTF16、嵌入 CMap、GBK、Big5、Shift_JIS、EUC-KR；`Tc/Tw/Tz/TL/Ts/Tr/Tf/Td/TD/Tm/T*/Tj/'/"/TJ`；文字渲染模式 3 与 7 不绘制，4–7 不做文字裁剪；不解析嵌入字形轮廓 |
-| 渲染与交互 | — | Canvas 单页显示（DPR ≤ 2、画布 ≤ 2400 万像素，ResizeObserver 适配）；工具栏按钮、←/→、PageUp/PageDown、空格、滚轮在滚动边缘翻页、触屏横滑翻页；缩放「适应窗口」与 50%–300% 预设；页面旋转；页面解析失败按空白页或提示呈现；`destroy` 释放监听与待处理图像 |
+| 渲染与交互 | — | Canvas 单页显示（DPR ≤ 2、画布 ≤ 2400 万像素，ResizeObserver 适配）；工具栏按钮、←/→、PageUp/PageDown、空格、滚轮在滚动边缘翻页、触屏横滑翻页；缩放默认 100%（PDF pt 按 96dpi 换算 CSS 像素），可选「适应窗口」与 50%–300% 预设；页面旋转；页面解析失败按空白页或提示呈现；`destroy` 释放监听与待处理图像 |
 | 加密 | — | 容错：存在 `/Encrypt` 直接抛 `ENCRYPTED` |
 
 ## 图片（plugin-image）

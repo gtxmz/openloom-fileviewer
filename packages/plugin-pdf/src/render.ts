@@ -20,6 +20,8 @@ import type {
 
 const STYLE_ID = "openloom-fileviewer-pdf-style";
 const MAX_CANVAS_PIXELS = 24_000_000;
+/** PDF 用户单位 1pt = 1/72 in，CSS 像素 1px = 1/96 in；100% 缩放按 96dpi 换算 */
+const PT_TO_PX = 96 / 72;
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -445,7 +447,7 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
   ensureStyle();
   let destroyed = false;
   let current = 0;
-  let zoomMode: "fit" | number = "fit";
+  let zoomMode: "fit" | number = 1;
   let frameHandle: number | null = null;
 
   const root = document.createElement("div");
@@ -481,6 +483,7 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
     opt.textContent = label;
     zoomSelect.appendChild(opt);
   }
+  zoomSelect.value = "1";
 
   const hint = document.createElement("span");
   hint.className = "openloom-fileviewer-pdf-hint";
@@ -647,26 +650,29 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
     const pad = scrollPadding(scroll);
     const availW = scroll.clientWidth > 0 ? scroll.clientWidth - pad.x : 0;
     const availH = scroll.clientHeight > 0 ? scroll.clientHeight - pad.y : 0;
+    const pageW = page.width * PT_TO_PX;
+    const pageH = page.height * PT_TO_PX;
     let zoom: number;
     if (zoomMode === "fit") {
-      const zw = availW > 0 ? availW / page.width : Infinity;
-      const zh = availH > 0 ? availH / page.height : Infinity;
+      const zw = availW > 0 ? availW / pageW : Infinity;
+      const zh = availH > 0 ? availH / pageH : Infinity;
       const z = Math.min(zw, zh);
       zoom = isFinite(z) && z > 0 ? Math.min(4, Math.max(0.1, z)) : 1;
     } else {
       zoom = zoomMode;
     }
-    const cssW = Math.max(1, Math.round(page.width * zoom));
-    const cssH = Math.max(1, Math.round(page.height * zoom));
+    const drawScale = zoom * PT_TO_PX;
+    const cssW = Math.max(1, Math.round(page.width * drawScale));
+    const cssH = Math.max(1, Math.round(page.height * drawScale));
     const scaled = createScaledCanvas(cssW, cssH, { scale: canvasScaleFor(cssW, cssH) });
     holder.style.width = `${cssW}px`;
     holder.style.height = `${cssH}px`;
     holder.appendChild(scaled.canvas);
     const ctx = scaled.ctx;
-    const baseMatrix = mulMat([zoom, 0, 0, zoom, 0, 0], pageTransformMatrix(page));
+    const baseMatrix = mulMat([drawScale, 0, 0, drawScale, 0, 0], pageTransformMatrix(page));
     ctx.save();
     try {
-      ctx.scale(zoom, zoom);
+      ctx.scale(drawScale, drawScale);
       ctx.fillStyle = "#fff";
       ctx.fillRect(0, 0, page.width, page.height);
       ctx.save();

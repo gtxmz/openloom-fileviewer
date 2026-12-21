@@ -158,10 +158,13 @@ describe("createWordRenderer", () => {
     renderer.render();
     const select = container.querySelector<HTMLSelectElement>(".openloom-fileviewer-word-toolbar select")!;
     expect(select).not.toBeNull();
-    select.value = "1.5";
-    select.dispatchEvent(new Event("change"));
+    // 默认 100%
+    expect(select.value).toBe("1");
     const wrap = container.querySelector<HTMLElement>(".openloom-fileviewer-word-page-wrap")!;
     const surface = wrap.querySelector<HTMLElement>(".openloom-fileviewer-word-page")!;
+    expect(surface.style.transform).toBe("scale(1)");
+    select.value = "1.5";
+    select.dispatchEvent(new Event("change"));
     expect(wrap.style.width).toBe("600px");
     expect(wrap.style.height).toBe("900px");
     expect(surface.style.transform).toBe("scale(1.5)");

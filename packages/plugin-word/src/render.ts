@@ -2,7 +2,7 @@
  * 文档分页 DOM 渲染器：排版结果 → 每页固定尺寸容器 + 绝对定位文本/图片/矩形/线条/文本框
  *
  * 特性：连续滚动、页面虚拟化（IntersectionObserver 按需填充，无 IO 时全量渲染）、
- * 文字为真实 DOM 文本可选中复制、缩放（适应宽度 / 75%~150%）、
+ * 文字为真实 DOM 文本可选中复制、缩放（默认 100%，可选适应宽度 / 75%~150%）、
  * 图片按格式分派：EMF/WMF 经 renderMetafileToCanvas、TIFF 经 decodeTiff+rasterToCanvas 栅格化为 canvas，
  * 其余位图/SVG 经 host.assets.resolve 转 URL（外链图片直接 src），失败或占位时显示虚线占位框；
  * 支持按页尺寸、层叠 z-index、文本框嵌套内容与表格对角线。
@@ -385,7 +385,7 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
   ensureStyle();
   let destroyed = false;
   let layout: WordLayoutResult | null = null;
-  let zoomMode: "fit" | number = "fit";
+  let zoomMode: "fit" | number = 1;
   const pageEls: { wrap: HTMLDivElement; surface: HTMLDivElement; filled: boolean }[] = [];
   let io: IntersectionObserver | null = null;
   let ro: ResizeObserver | null = null;
@@ -410,6 +410,7 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
     opt.textContent = label;
     zoomSelect.appendChild(opt);
   }
+  zoomSelect.value = "1";
   const hint = document.createElement("span");
   hint.className = "openloom-fileviewer-word-hint";
   hint.textContent = "文字可选中复制 · 双击图片放大";
