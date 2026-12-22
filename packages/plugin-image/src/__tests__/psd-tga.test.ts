@@ -1,4 +1,5 @@
 import { describe, expect, it } from "vitest";
+import { zlibSync } from "fflate";
 import { decodePsd, parsePsdSize } from "../psd";
 import { decodeTga, parseTgaSize } from "../tga";
 
@@ -46,6 +47,32 @@ function psdRle(): Uint8Array {
   return full;
 }
 
+/** 2×1 RGB 8 位合成图，ZIP 压缩（compression 2 / 3） */
+function psdZip(withPrediction: boolean): Uint8Array {
+  const head = new Uint8Array(40);
+  head.set([0x38, 0x42, 0x50, 0x53], 0);
+  const dv = new DataView(head.buffer);
+  dv.setUint16(4, 1);
+  dv.setUint16(12, 3);
+  dv.setUint32(14, 1);
+  dv.setUint32(18, 2);
+  dv.setUint16(22, 8);
+  dv.setUint16(24, 3);
+  dv.setUint32(26, 0);
+  dv.setUint32(30, 0);
+  dv.setUint32(34, 0);
+  dv.setUint16(38, withPrediction ? 3 : 2);
+  // R=[255,0]、G=[0,255]、B=[10,20]；带预测时每行首字节为预测器 1（行内差分）
+  const plain = withPrediction
+    ? [1, 255, 1, 1, 0, 255, 1, 10, 10]
+    : [255, 0, 0, 255, 10, 20];
+  const packed = zlibSync(Uint8Array.from(plain));
+  const out = new Uint8Array(40 + packed.length);
+  out.set(head, 0);
+  out.set(packed, 40);
+  return out;
+}
+
 function tga24(): Uint8Array {
   const out = new Uint8Array(18 + 6);
   const dv = new DataView(out.buffer);
@@ -91,10 +118,26 @@ describe("PSD 解码", () => {
     expect(Array.from(r!.data)).toEqual([255, 0, 10, 255, 0, 255, 20, 255]);
   });
 
-  it("不支持的 ZIP 压缩与损坏数据返回 null", () => {
-    const zip = psdRaw();
-    zip[39] = 2;
-    expect(decodePsd(zip)).toBeNull();
+  it("ZIP 无预测（compression=2）解码", () => {
+    const r = decodePsd(psdZip(false));
+    expect(r).not.toBeNull();
+    expect(Array.from(r!.data)).toEqual([255, 0, 10, 255, 0, 255, 20, 255]);
+  });
+
+  it("ZIP 带预测（compression=3）解码", () => {
+    const r = decodePsd(psdZip(true));
+    expect(r).not.toBeNull();
+    expect(Array.from(r!.data)).toEqual([255, 0, 10, 255, 0, 255, 20, 255]);
+  });
+
+  it("损坏数据返回 null", () => {
+    const broken = psdRaw();
+    broken[39] = 9;
+    expect(decodePsd(broken)).toBeNull();
+    const badZip = psdRaw();
+    badZip[39] = 2;
+    badZip[40] = 0xff;
+    expect(decodePsd(badZip)).toBeNull();
     expect(decodePsd(new Uint8Array(10))).toBeNull();
     expect(parsePsdSize(new Uint8Array(10))).toBeNull();
   });

@@ -1,6 +1,9 @@
+import { unzlibSync } from "fflate";
 import type { DecodedRaster } from "@open-loom.com/fileviewer-core";
 
 const MAX_PIXELS = 64 * 1024 * 1024;
+/** ZIP 压缩合成图解压后的字节上限（防止异常输入放大占用内存） */
+const MAX_ZIP_BYTES = 512 * 1024 * 1024;
 
 interface PsdHeader {
   version: number;
@@ -129,8 +132,58 @@ export function decodePsd(d: Uint8Array): DecodedRaster | null {
       }
       planes.push(plane);
     }
+  } else if (compression === 2 || compression === 3) {
+    // ZIP 压缩（2 无预测 / 3 带预测）：所有通道的行数据为一个 zlib 流，
+    // 带预测时每行首字节为预测器（0 原始 / 1 行内差分 / 2 行间差分 / 3 行内+行间）
+    const rowBytes = h.width * sampleBytes;
+    const rowStride = compression === 3 ? rowBytes + 1 : rowBytes;
+    const expected = h.channels * h.height * rowStride;
+    if (expected > MAX_ZIP_BYTES || pos >= d.length) return null;
+    let inflated: Uint8Array;
+    try {
+      inflated = unzlibSync(d.subarray(pos));
+    } catch {
+      return null;
+    }
+    if (inflated.length < expected) return null;
+    let ip = 0;
+    for (let c = 0; c < h.channels; c++) {
+      const plane = c < channels ? new Uint8Array(total) : null;
+      if (compression === 3) {
+        const prevRow = new Uint8Array(rowBytes);
+        const curRow = new Uint8Array(rowBytes);
+        for (let row = 0; row < h.height; row++) {
+          const pred = inflated[ip++];
+          if (ip + rowBytes > inflated.length) return null;
+          for (let b = 0; b < rowBytes; b++) {
+            let v = inflated[ip + b];
+            const left = b >= sampleBytes ? curRow[b - sampleBytes] : 0;
+            const up = prevRow[b];
+            const upLeft = b >= sampleBytes ? prevRow[b - sampleBytes] : 0;
+            if (pred === 1) v = (v + left) & 0xff;
+            else if (pred === 2) v = (v + up) & 0xff;
+            else if (pred === 3) v = (v + left + up - upLeft) & 0xff;
+            curRow[b] = v;
+          }
+          ip += rowBytes;
+          if (plane) {
+            for (let x = 0; x < h.width; x++) plane[row * h.width + x] = curRow[x * sampleBytes];
+          }
+          prevRow.set(curRow);
+        }
+      } else {
+        if (ip + rowBytes * h.height > inflated.length) return null;
+        if (plane) {
+          for (let row = 0; row < h.height; row++) {
+            const base = ip + row * rowBytes;
+            for (let x = 0; x < h.width; x++) plane[row * h.width + x] = inflated[base + x * sampleBytes];
+          }
+        }
+        ip += rowBytes * h.height;
+      }
+      if (plane) planes.push(plane);
+    }
   } else {
-    // ZIP 压缩的合成图（2 / 3）暂不支持
     return null;
   }
 

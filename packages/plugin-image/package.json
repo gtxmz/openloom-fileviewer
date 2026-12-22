@@ -25,6 +25,9 @@
     "build": "vite build && vite build --config vite.worker.config.ts && tsc -p tsconfig.build.json",
     "test": "pnpm -C ../.. exec vitest run packages/plugin-image"
   },
+  "dependencies": {
+    "fflate": "^0.8.4"
+  },
   "peerDependencies": {
     "@open-loom.com/fileviewer-core": "workspace:*"
   },
