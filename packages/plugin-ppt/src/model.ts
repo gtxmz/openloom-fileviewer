@@ -285,6 +285,8 @@ export interface SlideOle extends SlideBase {
 export interface SlideMedia extends SlideBase {
   kind: "media";
   mediaKind?: "video" | "audio";
+  /** 音视频资产键（assets 表中的 mime 为 audio/* 或 video/*） */
+  media?: string;
   /** 静态海报图资源键 */
   poster?: string;
   label?: string;

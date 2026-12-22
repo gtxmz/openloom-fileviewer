@@ -898,6 +898,9 @@ describe("pptx 解析（parsePptx）", () => {
     expect(video.poster).toBeTruthy();
     expect(doc.assets[video.poster!].mime).toBe("image/png");
     expect(video.crop).toEqual({ l: 0.1, t: 0.2, r: 0, b: 0 });
+    expect(video.media).toBeTruthy();
+    expect(doc.assets[video.media!].mime).toBe("video/mp4");
+    expect(doc.assets[video.media!].data).toEqual(new Uint8Array([0, 0, 0, 1]));
     // 同一 p:pic 不再额外产出普通图片（避免海报重复绘制）
     expect(page.elements.filter(e => e.id === "95")).toHaveLength(1);
     expect(page.elements.some(e => e.kind === "image" && e.id === "95")).toBe(false);
@@ -906,6 +909,9 @@ describe("pptx 解析（parsePptx）", () => {
     expect(audio.mediaKind).toBe("audio");
     expect(audio.poster).toBeTruthy();
     expect(doc.assets[audio.poster!].mime).toBe("image/png");
+    expect(audio.media).toBeTruthy();
+    expect(doc.assets[audio.media!].mime).toBe("audio/mpeg");
+    expect(doc.assets[audio.media!].data).toEqual(new Uint8Array([0, 0, 0, 2]));
     // slide2 既有坏图 rId3（foo.emf）产生 1 次 slide.image；媒体海报不额外告警
     expect(warnings.filter(w => w === "slide.image")).toHaveLength(1);
   });
@@ -932,6 +938,8 @@ describe("pptx 解析（parsePptx）", () => {
     expect(media.mediaKind).toBe("video");
     expect(media.poster).toBeTruthy();
     expect(doc.assets[media.poster!].mime).toBe("image/png");
+    expect(media.media).toBeTruthy();
+    expect(doc.assets[media.media!].mime).toBe("video/quicktime");
     expect(warnings.filter(w => w === "slide.image")).toHaveLength(1);
   });
 

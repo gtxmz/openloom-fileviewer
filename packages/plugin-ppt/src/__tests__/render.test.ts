@@ -669,14 +669,263 @@ describe("slide 渲染器", () => {
     singleContainer.remove();
   });
 
-  it("当前页图片异步加载期间显示页面级加载提示，加载完成后移除", async () => {
+  it("图片异步加载期间仅在对应页面显示加载资源提示，加载完成后移除", async () => {
     const renderer = mount(container);
     renderer.render();
-    const loading = container.querySelector(".openloom-fileviewer-loading-floating");
-    expect(loading).not.toBeNull();
-    expect(loading?.textContent).toContain("正在渲染页面");
+    const holders = container.querySelectorAll(".openloom-fileviewer-slide-holder");
+    const loading = holders[0]?.querySelector(".openloom-fileviewer-loading-floating");
+    expect(loading).toBeTruthy();
+    expect(loading?.textContent).toContain("正在加载资源");
+    expect(holders[1]?.querySelector(".openloom-fileviewer-loading-floating")).toBeNull();
     await flush();
     expect(container.querySelector(".openloom-fileviewer-loading-floating")).toBeNull();
+    renderer.destroy?.();
+  });
+
+  it("稀疏延迟资源未取回时仅在待加载页面显示提示，不遮挡已加载页面", async () => {
+    let release!: () => void;
+    const lazyBytes = new Promise<Uint8Array>(resolve => {
+      release = () => resolve(Uint8Array.from([137, 80, 78, 71, 13, 10, 26, 10]));
+    });
+    const host: RenderHost = {
+      container,
+      assets: {
+        resolve: (data: Uint8Array) => (data[0] === 1 ? "blob:mock-bad" : "blob:mock-ok"),
+        revokeAll: () => {},
+        load: () => lazyBytes
+      },
+      warn: () => {},
+      signal: new AbortController().signal
+    };
+    const doc: SlideDeckDoc = {
+      format: "pptx",
+      width: 640,
+      height: 360,
+      assets: {
+        lazyImg: { mime: "image/png", lazy: { lazy: true, container: "zip", entry: "ppt/media/a.png", mime: "image/png" } }
+      },
+      pages: [
+        {
+          width: 640,
+          height: 360,
+          background: "#FFFFFF",
+          elements: [{ kind: "image", id: "img1", x: 20, y: 30, w: 100, h: 50, asset: "lazyImg" }]
+        },
+        {
+          width: 640,
+          height: 360,
+          background: "#FFFFFF",
+          elements: [{ kind: "shape", id: "s1", x: 10, y: 10, w: 100, h: 40, preset: "rect", fill: "#22AA66" }]
+        }
+      ]
+    };
+    const renderer = createSlideRenderer(doc, host);
+    renderer.render();
+    const holders = container.querySelectorAll(".openloom-fileviewer-slide-holder");
+    const loading = holders[0]?.querySelector(".openloom-fileviewer-loading-floating");
+    expect(loading?.textContent).toContain("正在加载资源");
+    expect(holders[1]?.querySelector(".openloom-fileviewer-loading-floating")).toBeNull();
+    release();
+    await flush();
+    expect(container.querySelector(".openloom-fileviewer-loading-floating")).toBeNull();
+    renderer.destroy?.();
+  });
+
+  it("内嵌音视频渲染为带控制条的原生播放器并随缩放同步几何，不支持的格式保持静态降级", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockImplementation((mime: string) =>
+      /^(video\/mp4|audio\/mpeg)$/.test(mime) ? "maybe" : ""
+    );
+    const host: RenderHost = {
+      container,
+      assets: {
+        resolve: (data: Uint8Array, mime?: string) => `blob:mock-${mime ?? "unknown"}-${data[0]}`,
+        revokeAll: () => {}
+      },
+      warn: () => {},
+      signal: new AbortController().signal
+    };
+    const doc: SlideDeckDoc = {
+      format: "pptx",
+      width: 640,
+      height: 360,
+      assets: {
+        vid: { data: new Uint8Array([1, 0, 0, 0]), mime: "video/mp4" },
+        aud: { data: new Uint8Array([2, 0, 0, 0]), mime: "audio/mpeg" },
+        bad: { data: new Uint8Array([3, 0, 0, 0]), mime: "video/x-ms-wmv" },
+        poster: { data: new Uint8Array([137, 80]), mime: "image/png" }
+      },
+      pages: [
+        {
+          width: 640,
+          height: 360,
+          background: "#FFFFFF",
+          elements: [
+            { kind: "media", id: "m1", mediaKind: "video", media: "vid", poster: "poster", x: 100, y: 50, w: 320, h: 180 },
+            { kind: "media", id: "m2", mediaKind: "audio", media: "aud", x: 20, y: 300, w: 40, h: 40 },
+            { kind: "media", id: "m3", mediaKind: "video", media: "bad", x: 400, y: 50, w: 100, h: 60 }
+          ]
+        }
+      ]
+    };
+    const renderer = createSlideRenderer(doc, host);
+    renderer.render();
+    await flush();
+
+    const holder = container.querySelector(".openloom-fileviewer-slide-holder")!;
+    const videoWrap = holder.querySelector<HTMLElement>(".openloom-fileviewer-slide-media-video[data-media-id='m1']");
+    expect(videoWrap).not.toBeNull();
+    const video = videoWrap!.querySelector("video") as HTMLVideoElement;
+    expect(video).not.toBeNull();
+    expect(video.controls).toBe(true);
+    expect(video.preload).toBe("metadata");
+    expect(video.getAttribute("controlslist")).toContain("nodownload");
+    expect(video.getAttribute("playsinline")).not.toBeNull();
+    expect(video.getAttribute("src")).toBe("blob:mock-video/mp4-1");
+    expect(video.poster).toContain("blob:mock-image/png-137");
+    expect(videoWrap!.style.width).toBe("320px");
+    expect(videoWrap!.style.height).toBe("180px");
+    expect(videoWrap!.style.transform).toBe("matrix(1, 0, 0, 1, 100, 50)");
+
+    const audioWrap = holder.querySelector<HTMLElement>(".openloom-fileviewer-slide-media-audio[data-media-id='m2']");
+    expect(audioWrap).not.toBeNull();
+    const audio = audioWrap!.querySelector("audio") as HTMLAudioElement;
+    expect(audio).not.toBeNull();
+    expect(audio.controls).toBe(true);
+    expect(audio.getAttribute("controlslist")).toContain("nodownload");
+    expect(audio.getAttribute("src")).toBe("blob:mock-audio/mpeg-2");
+    // 小尺寸音频图标按最小可操作尺寸展开
+    expect(audioWrap!.style.width).toBe("240px");
+    expect(audioWrap!.style.height).toBe("48px");
+    // 浏览器不支持格式不创建播放器
+    expect(holder.querySelector("[data-media-id='m3']")).toBeNull();
+
+    // 缩放只更新几何变换，不重建播放器（避免打断播放）
+    const select = container.querySelector<HTMLSelectElement>(".openloom-fileviewer-slide-toolbar select")!;
+    select.value = "1.5";
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(holder.querySelector("video")).toBe(video);
+    expect(videoWrap!.style.transform).toBe("matrix(1.5, 0, 0, 1.5, 150, 75)");
+
+    // 播放器上双击/方向键不触发图片灯箱或翻页
+    lightboxMock.mockClear();
+    video.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(lightboxMock).not.toHaveBeenCalled();
+    const labelBefore = pageLabel(container);
+    video.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true }));
+    expect(pageLabel(container)).toBe(labelBefore);
+
+    renderer.destroy?.();
+    expect(videoWrap!.isConnected).toBe(false);
+  });
+
+  it("稀疏延迟音视频按需加载：仅所在页面显示加载提示，完成后绑定播放源", async () => {
+    vi.spyOn(HTMLMediaElement.prototype, "canPlayType").mockImplementation((mime: string) =>
+      mime === "video/mp4" ? "maybe" : ""
+    );
+    let release!: () => void;
+    const pending = new Promise<Uint8Array>(resolve => {
+      release = () => resolve(new Uint8Array([7, 0, 0, 0]));
+    });
+    const load = vi.fn(() => pending);
+    const host: RenderHost = {
+      container,
+      assets: {
+        resolve: (data: Uint8Array, mime?: string) => `blob:mock-${mime ?? "unknown"}-${data[0]}`,
+        revokeAll: () => {},
+        load
+      },
+      warn: () => {},
+      signal: new AbortController().signal
+    };
+    const doc: SlideDeckDoc = {
+      format: "pptx",
+      width: 640,
+      height: 360,
+      assets: {
+        vid: { mime: "video/mp4", lazy: { lazy: true, container: "zip", entry: "ppt/media/v.mp4", mime: "video/mp4" } }
+      },
+      pages: [
+        {
+          width: 640,
+          height: 360,
+          background: "#FFFFFF",
+          elements: [{ kind: "media", id: "mv", mediaKind: "video", media: "vid", x: 60, y: 80, w: 280, h: 160 }]
+        },
+        {
+          width: 640,
+          height: 360,
+          background: "#FFFFFF",
+          elements: [{ kind: "shape", id: "s1", x: 10, y: 10, w: 100, h: 40, preset: "rect", fill: "#22AA66" }]
+        }
+      ]
+    };
+    const renderer = createSlideRenderer(doc, host);
+    renderer.render();
+    const holders = container.querySelectorAll(".openloom-fileviewer-slide-holder");
+    expect(holders[0]?.querySelector(".openloom-fileviewer-loading-floating")?.textContent).toContain("正在加载资源");
+    expect(holders[1]?.querySelector(".openloom-fileviewer-loading-floating")).toBeNull();
+    const videoWrap = holders[0]?.querySelector<HTMLElement>(".openloom-fileviewer-slide-media-video");
+    expect(videoWrap).not.toBeNull();
+    const video = videoWrap!.querySelector("video")!;
+    expect(video.getAttribute("src")).toBeNull();
+    expect(videoWrap!.style.display).toBe("none");
+    expect(load).toHaveBeenCalledTimes(1);
+
+    release();
+    await flush();
+    expect(video.getAttribute("src")).toBe("blob:mock-video/mp4-7");
+    expect(videoWrap!.style.display).toBe("");
+    expect(container.querySelector(".openloom-fileviewer-loading-floating")).toBeNull();
+    renderer.destroy?.();
+  });
+
+  it("无边框无样式表格不注入默认网格与底色，仅绘制文本", async () => {
+    const doc: SlideDeckDoc = {
+      format: "pptx",
+      width: 640,
+      height: 360,
+      assets: {},
+      pages: [
+        {
+          width: 640,
+          height: 360,
+          background: "#FFFFFF",
+          elements: [
+            {
+              kind: "table",
+              id: "tb",
+              x: 40,
+              y: 40,
+              w: 200,
+              h: 60,
+              colWidths: [100, 100],
+              rows: [
+                {
+                  height: 30,
+                  cells: [
+                    { colSpan: 1, rowSpan: 1, text: { paragraphs: [{ runs: [{ text: "甲", sizePt: 12, color: "#FFFFFF" }] }] } },
+                    { colSpan: 1, rowSpan: 1, text: { paragraphs: [{ runs: [{ text: "乙", sizePt: 12, color: "#FFFFFF" }] }] } }
+                  ]
+                },
+                {
+                  height: 30,
+                  cells: [
+                    { colSpan: 1, rowSpan: 1, text: { paragraphs: [{ runs: [{ text: "丙", sizePt: 12, color: "#FFFFFF" }] }] } },
+                    { colSpan: 1, rowSpan: 1, text: { paragraphs: [{ runs: [{ text: "丁", sizePt: 12, color: "#FFFFFF" }] }] } }
+                  ]
+                }
+              ]
+            }
+          ]
+        }
+      ]
+    };
+    const renderer = mount(container, doc);
+    renderer.render();
+    await flush();
+    expect(rec.texts.join("")).toContain("甲");
+    expect(rec.lineWidths).toEqual([]);
+    expect(rec.fillRects.every(r => !(r.w === 100 && r.h === 30))).toBe(true);
     renderer.destroy?.();
   });
 

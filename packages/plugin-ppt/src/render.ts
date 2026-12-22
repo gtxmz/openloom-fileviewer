@@ -1579,7 +1579,7 @@ function drawMedia(el: SlideMedia, env: DrawEnv): void {
     ctx.restore();
     return;
   }
-  drawPlaceholderBox(ctx, el.x, el.y, el.w, el.h, el.label ?? (el.mediaKind === "audio" ? "[音频暂不支持预览]" : "[视频暂不支持预览]"));
+  drawPlaceholderBox(ctx, el.x, el.y, el.w, el.h, el.label ?? (el.mediaKind === "audio" ? "[音频暂不支持播放]" : "[视频暂不支持播放]"));
 }
 
 function drawElement(el: SlideElement, env: DrawEnv): void {
@@ -1650,6 +1650,15 @@ function ensureStyle(): void {
 .openloom-fileviewer-slide-holder { position:relative; margin:0 auto 16px; background:#fff; box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10); }
 .openloom-fileviewer-slide-holder:last-child { margin-bottom:0; }
 .openloom-fileviewer-slide-holder canvas { display:block; }
+.openloom-fileviewer-slide-media { position:absolute; left:0; top:0; transform-origin:0 0; z-index:5; box-sizing:border-box; }
+.openloom-fileviewer-slide-media video,
+.openloom-fileviewer-slide-media audio { display:block; width:100%; height:100%; box-sizing:border-box; }
+.openloom-fileviewer-slide-media-video { background:#000; overflow:hidden; }
+.openloom-fileviewer-slide-media-audio { background:rgba(255,255,255,0.94); border-radius:999px; box-shadow:0 2px 10px rgba(16,24,40,0.18); overflow:hidden; }
+.openloom-fileviewer-slide-media video::-webkit-media-controls-download-button,
+.openloom-fileviewer-slide-media audio::-webkit-media-controls-download-button,
+.openloom-fileviewer-slide-media video::-internal-media-controls-download-button,
+.openloom-fileviewer-slide-media audio::-internal-media-controls-download-button { display:none !important; }
 .openloom-fileviewer-slide-empty { display:flex; align-items:center; justify-content:center; height:100%; color:#667085; font-size:13px; }
 .openloom-fileviewer-slide-hint { margin-left:auto; color:#98a2b3; font-size:11px; }
 @media (max-width: 640px) {
@@ -1669,6 +1678,58 @@ function ensureStyle(): void {
 }
 `;
   document.head.appendChild(style);
+}
+
+interface MediaMatrix {
+  a: number;
+  b: number;
+  c: number;
+  d: number;
+  e: number;
+  f: number;
+}
+
+/** 2D 仿射矩阵相乘：先应用 m2 再应用 m1 */
+function mulMediaMatrix(m1: MediaMatrix, m2: MediaMatrix): MediaMatrix {
+  return {
+    a: m1.a * m2.a + m1.c * m2.b,
+    b: m1.b * m2.a + m1.d * m2.b,
+    c: m1.a * m2.c + m1.c * m2.d,
+    d: m1.b * m2.c + m1.d * m2.d,
+    e: m1.a * m2.e + m1.c * m2.f + m1.e,
+    f: m1.b * m2.e + m1.d * m2.f + m1.f
+  };
+}
+
+function mediaBoxOf(el: SlideMedia, kind: "video" | "audio"): { x: number; y: number; w: number; h: number } {
+  const x = Number.isFinite(el.x) ? el.x : 0;
+  const y = Number.isFinite(el.y) ? el.y : 0;
+  const elW = Number.isFinite(el.w) ? el.w : 0;
+  const elH = Number.isFinite(el.h) ? el.h : 0;
+  if (kind === "audio") {
+    // 音频图标通常很小，控制条按最小可操作尺寸围绕原中心展开
+    const w = Math.max(elW, 240);
+    const h = Math.max(elH, 48);
+    return { x: x + elW / 2 - w / 2, y: y + elH / 2 - h / 2, w, h };
+  }
+  return { x, y, w: Math.max(1, elW), h: Math.max(1, elH) };
+}
+
+/** 生成与画布 drawImage/drawMedia 一致的 CSS transform（含画布 zoom、组变换、旋转、翻转） */
+function mediaTransform(el: SlideMedia, box: { x: number; y: number; w: number; h: number }, zoom: number): string {
+  let m: MediaMatrix = { a: zoom, b: 0, c: 0, d: zoom, e: 0, f: 0 };
+  if (el.groupTransform) m = mulMediaMatrix(m, el.groupTransform);
+  const rad = ((el.rotation ?? 0) * Math.PI) / 180;
+  const cos = Math.cos(rad);
+  const sin = Math.sin(rad);
+  const cx = box.x + box.w / 2;
+  const cy = box.y + box.h / 2;
+  let local: MediaMatrix = { a: cos, b: sin, c: -sin, d: cos, e: 0, f: 0 };
+  local = mulMediaMatrix(local, { a: el.flipH ? -1 : 1, b: 0, c: 0, d: el.flipV ? -1 : 1, e: 0, f: 0 });
+  local = mulMediaMatrix(local, { a: 1, b: 0, c: 0, d: 1, e: -box.w / 2, f: -box.h / 2 });
+  local = mulMediaMatrix({ a: 1, b: 0, c: 0, d: 1, e: cx, f: cy }, local);
+  m = mulMediaMatrix(m, local);
+  return `matrix(${m.a}, ${m.b}, ${m.c}, ${m.d}, ${m.e}, ${m.f})`;
 }
 
 export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Renderer {
@@ -1730,8 +1791,6 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
   hint.textContent = "← → 翻页 · 连续滚动 · 双击图片放大";
   toolbar.append(pageLabel, gotoInput, gotoBtn, zoomSelect, hint);
 
-  const pageLoading = createLoadingIndicator({ variant: "floating", label: "正在渲染页面…" });
-
   const scroll = document.createElement("div");
   scroll.className = "openloom-fileviewer-slide-scroll";
   scroll.style.cssText = "flex:1 1 auto;min-height:0;overflow:auto;box-sizing:border-box;";
@@ -1744,16 +1803,214 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
   const pages = host.hideHiddenPages === true ? doc.pages.filter(p => p.hidden !== true) : doc.pages;
   if (current >= pages.length) current = 0;
 
-  function setPageLoading(show: boolean): void {
-    if (show) {
-      if (pageLoading.element.parentNode !== root) root.appendChild(pageLoading.element);
-    } else if (pageLoading.element.parentNode) {
-      pageLoading.element.parentNode.removeChild(pageLoading.element);
+  const pageLoadings = new Map<number, ReturnType<typeof createLoadingIndicator>>();
+
+  function showPageLoading(index: number): void {
+    const el = pageEls[index];
+    if (!el) return;
+    let indicator = pageLoadings.get(index);
+    if (!indicator) {
+      indicator = createLoadingIndicator({ variant: "floating", label: "正在加载资源…" });
+      pageLoadings.set(index, indicator);
     }
+    if (indicator.element.parentNode !== el.holder) el.holder.appendChild(indicator.element);
+  }
+
+  function hidePageLoading(index: number): void {
+    const indicator = pageLoadings.get(index);
+    if (indicator?.element.parentNode) indicator.element.parentNode.removeChild(indicator.element);
+  }
+
+  function destroyPageLoadings(): void {
+    for (const indicator of pageLoadings.values()) indicator.destroy();
+    pageLoadings.clear();
   }
 
   function refreshPageLoading(): void {
-    setPageLoading(pendingPages.size > 0);
+    for (let i = 0; i < pageEls.length; i++) {
+      if (pendingPages.has(i)) showPageLoading(i);
+      else hidePageLoading(i);
+    }
+  }
+
+  interface MediaOverlay {
+    key: string;
+    assetKey: string;
+    element: SlideMedia;
+    kind: "video" | "audio";
+    wrapper: HTMLDivElement;
+    node: HTMLMediaElement;
+    loading: boolean;
+    box: { x: number; y: number; w: number; h: number };
+  }
+  const mediaOverlays = new Map<string, MediaOverlay>();
+  const mediaFailedAssets = new Set<string>();
+  const mediaSupportCache = new Map<string, boolean>();
+
+  function canPlayMedia(kind: "video" | "audio", mime: string): boolean {
+    const cacheKey = `${kind}:${mime}`;
+    const cached = mediaSupportCache.get(cacheKey);
+    if (cached !== undefined) return cached;
+    let ok = false;
+    try {
+      const probe = document.createElement(kind === "audio" ? "audio" : "video");
+      ok = typeof probe.canPlayType === "function" && probe.canPlayType(mime) !== "";
+    } catch {
+      ok = false;
+    }
+    mediaSupportCache.set(cacheKey, ok);
+    return ok;
+  }
+
+  function updateMediaGeometry(overlay: MediaOverlay, zoom: number): void {
+    overlay.wrapper.style.transform = mediaTransform(overlay.element, overlay.box, zoom);
+  }
+
+  function updateAllMediaGeometry(zoom: number): void {
+    for (const overlay of mediaOverlays.values()) updateMediaGeometry(overlay, zoom);
+  }
+
+  function destroyMediaOverlay(key: string): void {
+    const overlay = mediaOverlays.get(key);
+    if (!overlay) return;
+    mediaOverlays.delete(key);
+    try {
+      if (overlay.node.readyState > 0 || overlay.node.currentSrc) overlay.node.pause();
+    } catch {
+      /* ignore */
+    }
+    overlay.node.removeAttribute("src");
+    overlay.wrapper.remove();
+  }
+
+  function destroyMediaOverlays(): void {
+    for (const key of Array.from(mediaOverlays.keys())) destroyMediaOverlay(key);
+  }
+
+  function createMediaOverlay(
+    key: string,
+    assetKey: string,
+    el: SlideMedia,
+    kind: "video" | "audio",
+    holder: HTMLElement,
+    box: { x: number; y: number; w: number; h: number }
+  ): MediaOverlay {
+    const wrapper = document.createElement("div");
+    wrapper.className = `openloom-fileviewer-slide-media openloom-fileviewer-slide-media-${kind}`;
+    wrapper.dataset.mediaId = el.id;
+    wrapper.style.width = `${box.w}px`;
+    wrapper.style.height = `${box.h}px`;
+    wrapper.style.display = "none";
+    if (el.name) wrapper.title = el.name;
+    const node = document.createElement(kind === "audio" ? "audio" : "video") as HTMLMediaElement;
+    node.className = "openloom-fileviewer-slide-media-player";
+    node.controls = true;
+    node.preload = "metadata";
+    node.setAttribute("aria-label", kind === "audio" ? "幻灯片音频" : "幻灯片视频");
+    // 原生控制条去除下载入口
+    node.setAttribute("controlsList", "nodownload");
+    if (kind === "video") {
+      node.setAttribute("playsinline", "");
+      (node as HTMLVideoElement).playsInline = true;
+    }
+    node.addEventListener("error", () => {
+      if (destroyed) return;
+      mediaFailedAssets.add(assetKey);
+      wrapper.style.display = "none";
+      scheduleRepaint();
+    });
+    wrapper.appendChild(node);
+    holder.appendChild(wrapper);
+    const overlay: MediaOverlay = { key, assetKey, element: el, kind, wrapper, node, loading: false, box };
+    mediaOverlays.set(key, overlay);
+    return overlay;
+  }
+
+  /** 把已取回字节的媒体资产绑定到 DOM 播放器（同 URL 不重复赋值，避免打断播放） */
+  function applyMediaSource(overlay: MediaOverlay): boolean {
+    const asset = doc.assets[overlay.assetKey];
+    if (!asset?.data) return false;
+    const url = host.assets.resolve(asset.data, asset.mime);
+    if (!url) {
+      mediaFailedAssets.add(overlay.assetKey);
+      destroyMediaOverlay(overlay.key);
+      return false;
+    }
+    if (overlay.node.getAttribute("src") !== url) overlay.node.setAttribute("src", url);
+    if (overlay.kind === "video" && overlay.element.poster) {
+      const posterAsset = doc.assets[overlay.element.poster];
+      if (posterAsset?.data) {
+        const posterUrl = host.assets.resolve(posterAsset.data, posterAsset.mime);
+        if (posterUrl && (overlay.node as HTMLVideoElement).poster !== posterUrl) {
+          (overlay.node as HTMLVideoElement).poster = posterUrl;
+        }
+      }
+    }
+    overlay.wrapper.style.display = "";
+    return true;
+  }
+
+  function syncPageMedia(index: number, pendingAssets: Set<string>): void {
+    const pageEl = pageEls[index];
+    const page = pages[index];
+    if (!pageEl || !page) return;
+    const zoom = currentZoom();
+    const wanted = new Set<string>();
+    for (let i = 0; i < page.elements.length; i++) {
+      const el = page.elements[i];
+      if (el.kind !== "media" || !el.media) continue;
+      const assetKey = el.media;
+      const asset = doc.assets[assetKey];
+      if (!asset || mediaFailedAssets.has(assetKey)) continue;
+      const mime = (asset.mime || "").toLowerCase();
+      const kind: "video" | "audio" | null = mime.startsWith("audio/") ? "audio" : mime.startsWith("video/") ? "video" : null;
+      if (!kind || !canPlayMedia(kind, mime)) continue;
+      const key = `${index}:${i}`;
+      wanted.add(key);
+      let overlay = mediaOverlays.get(key);
+      if (overlay && (overlay.assetKey !== assetKey || overlay.kind !== kind)) {
+        destroyMediaOverlay(key);
+        overlay = undefined;
+      }
+      if (!overlay) {
+        overlay = createMediaOverlay(key, assetKey, el, kind, pageEl.holder, mediaBoxOf(el, kind));
+      } else {
+        overlay.element = el;
+      }
+      updateMediaGeometry(overlay, zoom);
+      if (asset.data) {
+        if (!applyMediaSource(overlay)) wanted.delete(key);
+      } else if (asset.lazy && typeof host.assets.load === "function") {
+        pendingAssets.add(assetKey);
+        if (!overlay.loading) {
+          overlay.loading = true;
+          const lazyRef = asset.lazy;
+          const pendingOverlay = overlay;
+          host.assets
+            .load(lazyRef)
+            .then(bytes => {
+              if (destroyed) return;
+              asset.data = bytes;
+              if (!asset.mime) asset.mime = lazyRef.mime ?? "";
+              pendingOverlay.loading = false;
+              scheduleRepaint();
+            })
+            .catch(() => {
+              pendingOverlay.loading = false;
+              mediaFailedAssets.add(assetKey);
+              if (!destroyed) scheduleRepaint();
+            });
+        }
+      } else {
+        mediaFailedAssets.add(assetKey);
+        destroyMediaOverlay(key);
+        wanted.delete(key);
+      }
+    }
+    const prefix = `${index}:`;
+    for (const key of Array.from(mediaOverlays.keys())) {
+      if (key.startsWith(prefix) && !wanted.has(key)) destroyMediaOverlay(key);
+    }
   }
 
   function updateToolbar(): void {
@@ -1817,6 +2074,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
         el.canvas.style.height = `${cssH}px`;
       }
     }
+    updateAllMediaGeometry(zoom);
   }
 
   function renderPage(index: number): void {
@@ -1868,6 +2126,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
       pendingImages
     });
     ctx.restore();
+    syncPageMedia(index, pendingImages);
     if (pendingImages.size > 0) pendingPages.add(index);
     else pendingPages.delete(index);
     refreshPageLoading();
@@ -1991,6 +2250,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
     if (destroyed || pages.length === 0) return;
     const target = e.target as Element | null;
     if (!target || typeof target.closest !== "function") return;
+    if (target.closest(".openloom-fileviewer-slide-media")) return;
     const holder = target.closest(".openloom-fileviewer-slide-holder") as HTMLElement | null;
     if (!holder) return;
     const idx = Number(holder.dataset.page ?? "-1");
@@ -2152,6 +2412,10 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
       cancelAnimationFrame(frameHandle);
     }
     frameHandle = null;
+    destroyPageLoadings();
+    destroyMediaOverlays();
+    mediaFailedAssets.clear();
+    mediaSupportCache.clear();
     clearChildren(scroll);
     pageEls.length = 0;
     pendingPages.clear();
@@ -2168,7 +2432,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
       empty.textContent = "没有可显示的幻灯片";
       emptyHolder.appendChild(empty);
       scroll.appendChild(emptyHolder);
-      setPageLoading(false);
+      refreshPageLoading();
       return;
     }
     const supportsIO = typeof IntersectionObserver !== "undefined";
@@ -2232,7 +2496,10 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
     warnedPresets.clear();
     pendingPages.clear();
     pageEls.length = 0;
-    pageLoading.destroy();
+    destroyMediaOverlays();
+    mediaFailedAssets.clear();
+    mediaSupportCache.clear();
+    destroyPageLoadings();
     pageBadge.destroy();
   }
 

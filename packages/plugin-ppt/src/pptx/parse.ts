@@ -4,6 +4,7 @@ import {
   emuToPx,
   flipMatrix,
   guessImageMimeByName,
+  guessMediaMimeByName,
   hexToRgb,
   hslToRgb,
   multiplyMatrix,
@@ -434,6 +435,41 @@ function resolveImageAsset(sc: SlideCtx, rels: Map<string, Rel>, rid: string | u
     return undefined;
   }
   return undefined;
+}
+
+/** 解析媒体关系并登记音视频资产；扩展名/嗅探均无法识别为音视频时返回 undefined */
+function resolveMediaAsset(sc: SlideCtx, rels: Map<string, Rel>, rid: string | undefined): { key: string; mime: string } | undefined {
+  if (!rid) return undefined;
+  const rel = rels.get(rid);
+  const path = rel?.target;
+  if (!path) return undefined;
+  const isAudioVideoMime = (mime: string): boolean => /^(audio|video)\//i.test(mime);
+  const cached = sc.assetByPath.get(path);
+  if (cached) {
+    const mime = sc.assets[cached]?.mime || guessMediaMimeByName(path) || "";
+    return isAudioVideoMime(mime) ? { key: cached, mime } : undefined;
+  }
+  const actual = findEntry(sc.zip, path);
+  if (!actual) return undefined;
+  try {
+    const asset = sc.zip.readAsset(actual);
+    if ("lazy" in asset) {
+      const mime = asset.lazy.mime || guessMediaMimeByName(actual) || "";
+      if (!isAudioVideoMime(mime)) return undefined;
+      const assetKey = `media${sc.assetByPath.size + 1}`;
+      sc.assets[assetKey] = { lazy: asset.lazy, mime };
+      sc.assetByPath.set(path, assetKey);
+      return { key: assetKey, mime };
+    }
+    const mime = guessMediaMimeByName(actual) || "";
+    if (!isAudioVideoMime(mime)) return undefined;
+    const assetKey = `media${sc.assetByPath.size + 1}`;
+    sc.assets[assetKey] = { data: asset.data, mime };
+    sc.assetByPath.set(path, assetKey);
+    return { key: assetKey, mime };
+  } catch {
+    return undefined;
+  }
 }
 
 /** 解析 a:blipFill（图片填充 / 图片元素共用） */
@@ -1397,8 +1433,8 @@ function parseShapeElement(
 const MEDIA_LOCALS = new Set(["videoFile", "audioFile", "video", "audio", "media"]);
 const OLE_LOCALS = new Set(["oleObj"]);
 
-const VIDEO_EXT_RE = /\.(mp4|m4v|mov|avi|wmv|mkv|webm|mpe?g|3gp|asf|flv)(?:[?#].*)?$/i;
-const AUDIO_EXT_RE = /\.(mp3|wav|m4a|wma|aac|ogg|oga|flac|aif|aiff|mid|midi)(?:[?#].*)?$/i;
+const VIDEO_EXT_RE = /\.(mp4|m4v|mov|avi|wmv|mkv|webm|ogv|mpe?g|3gp|3g2|asf|flv)(?:[?#].*)?$/i;
+const AUDIO_EXT_RE = /\.(mp3|wav|wave|m4a|wma|aac|ogg|oga|opus|flac|aif|aiff|mid|midi|amr|weba)(?:[?#].*)?$/i;
 
 /** 按本地名递归查找第一个后代元素（深度受限） */
 function findDescendantByLocal(root: XmlElement | undefined, locals: Set<string>, depth = 0): XmlElement | undefined {
@@ -1481,6 +1517,11 @@ function parsePicture(
       mediaNode.attr("r:link") ?? mediaNode.attrLocal("link") ?? mediaNode.attr("r:embed") ?? mediaNode.attrLocal("embed");
     const mediaRel = mediaRid ? o.rels.get(mediaRid) : undefined;
     const media: SlideMedia = { kind: "media", id, x, y, w, h, mediaKind: detectMediaKind(mediaNode, mediaRel) };
+    const resolvedMedia = resolveMediaAsset(sc, o.rels, mediaRid);
+    if (resolvedMedia) {
+      media.media = resolvedMedia.key;
+      media.mediaKind = resolvedMedia.mime.toLowerCase().startsWith("audio/") ? "audio" : "video";
+    }
     if (name) media.name = name;
     if (xfrm?.rotation) media.rotation = xfrm.rotation;
     if (xfrm?.flipH) media.flipH = true;
