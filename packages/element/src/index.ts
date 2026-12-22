@@ -72,7 +72,7 @@ interface BuiltinSpec extends PluginLoaderSpec {
 const BUILTIN_SPECS: BuiltinSpec[] = [
   {
     name: "sheet",
-    formats: ["xlsx", "xls", "csv", "xlsm", "xltx", "xltm"],
+    formats: ["xlsx", "xlsb", "xls", "csv", "xlsm", "xltx", "xltm"],
     load: () => import("@open-loom.com/fileviewer-plugin-excel").then(m => m.sheetPlugin)
   },
   {
@@ -264,7 +264,7 @@ export function probeContainerFormats(buf: ArrayBuffer): string[] {
       const names = zip.names().map(n => n.toLowerCase());
       if (names.includes("word/document.xml")) return ["docx"];
       if (names.includes("xl/workbook.xml")) return ["xlsx"];
-      if (names.includes("xl/workbook.bin")) return ["zip"];
+      if (names.includes("xl/workbook.bin")) return ["xlsb"];
       if (names.includes("ppt/presentation.xml")) return ["pptx"];
       if (names.some(n => n.startsWith("word/"))) return ["docx"];
       if (names.some(n => n.startsWith("xl/"))) return ["xlsx"];

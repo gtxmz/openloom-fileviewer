@@ -7,6 +7,7 @@ export * from "./model";
 export { detectSheet, parseWorkbook } from "./parse";
 export { parseXlsx, decodeCellRef } from "./xlsx/parse";
 export { parseXls } from "./xls/parse";
+export { parseXlsb } from "./xlsb/parse";
 export { detectCsv, parseCsv } from "./csv/parse";
 export {
   formatCellValue,
@@ -19,11 +20,11 @@ export {
 export { createSheetRenderer } from "./render";
 
 /**
- * 表格插件：xlsx / xls / csv 及其宏、模板变体只读预览
+ * 表格插件：xlsx / xlsb / xls / csv 及其宏、模板变体只读预览
  */
 export const sheetPlugin: OpenLoomFileViewerPlugin<WorkbookDoc> = {
   name: "sheet",
-  formats: ["xlsx", "xls", "csv", "xlsm", "xltx", "xltm"],
+  formats: ["xlsx", "xlsb", "xls", "csv", "xlsm", "xltx", "xltm"],
   description: "Excel 工作簿只读预览",
   sparseContainers: ["zip"],
   detect: (buf, hint) => detectSheet(buf, hint),

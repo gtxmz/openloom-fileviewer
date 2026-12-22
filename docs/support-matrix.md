@@ -13,14 +13,14 @@
 | 三级 | 占位 + warn | 无法还原的内容以占位框 / 占位图呈现，并通过 `warn` 事件输出对应告警码（见「容错告警码清单」），不中断其余内容渲染 |
 | — | 不适用 | 该行是渲染方式、非功能或容错边界说明，无保真度分级 |
 
-当前版本矩阵中，Office（xlsx / xls / pptx / ppt / docx / doc / rtf / csv）、PDF、图片、压缩包与文本预览的功能条目均为**一级**（必须正确）：文字与段落样式、表格结构与线框、图片位置与格式、页面/网格/幻灯片尺寸、颜色与填充、数字格式与日期、图表 / SmartArt、EMF/WMF/PICT 图元文件、OLE 预览图、媒体静态外观等均按文档语义正确呈现。新增的 eml / ipynb / 音视频 / OFD / XPS / SQLite / OpenDocument / EPUB / 可执行与字节码 / 字体 / 图表（含 BPMN）/ 3D 模型 / 医疗影像插件按其实现能力在对应章节标注一级、二级（近似）与三级（占位 + warn）；其中结构解析与内容数据为一级，简化 DOM / Canvas 视觉还原为二级（近似）。未纳入一级范围、明确属于口径边界的内容统一列在文末「[不适用范围与口径边界](#不适用范围与口径边界)」一节，容错类告警码列在「[容错告警码清单](#容错告警码清单)」一节。
+当前版本矩阵中，Office（xlsx / xlsb / xls / pptx / ppt / docx / doc / rtf / csv）、PDF、图片、压缩包与文本预览的功能条目均为**一级**（必须正确）：文字与段落样式、表格结构与线框、图片位置与格式、页面/网格/幻灯片尺寸、颜色与填充、数字格式与日期、图表 / SmartArt、EMF/WMF/PICT 图元文件、OLE 预览图、媒体静态外观等均按文档语义正确呈现。新增的 eml / ipynb / 音视频 / OFD / XPS / SQLite / OpenDocument / EPUB / 可执行与字节码 / 字体 / 图表（含 BPMN）/ 3D 模型 / 医疗影像插件按其实现能力在对应章节标注一级、二级（近似）与三级（占位 + warn）；其中结构解析与内容数据为一级，简化 DOM / Canvas 视觉还原为二级（近似）。未纳入一级范围、明确属于口径边界的内容统一列在文末「[不适用范围与口径边界](#不适用范围与口径边界)」一节，容错类告警码列在「[容错告警码清单](#容错告警码清单)」一节。
 
 ## 总览
 
 | 格式 | 插件 | 解析 | 渲染 | 状态 |
 |---|---|---|---|---|
 | xlsx / xlsm / xltx / xltm | plugin-excel | OOXML（workbook / rels / sharedStrings / styles / theme / sheetN）；宏与模板变体与 xlsx 同法解析 | DOM 虚拟滚动网格 | ✅ |
-| xlsb | plugin-archive | 二进制工作簿（ZIP 容器）：不解析二进制工作簿结构，按 ZIP 压缩包浏览与内嵌预览条目；直接调用 excel 插件解析时抛 `UNSUPPORTED_FORMAT` 提示 | 同压缩包（左侧目录树 + 右侧内嵌预览） | 部分支持（按压缩包浏览） |
+| xlsb | plugin-excel | ZIP 容器内 BIFF12 二进制工作簿（`xl/workbook.bin` 记录流）：自研解析器读取共享字符串、样式、工作表数据、公式（普通 / 共享 / 数组与 ptg 解码）、条件格式、数据验证、批注与布局 | DOM 虚拟滚动网格 | ✅ |
 | xls | plugin-excel | BIFF8 / BIFF5（CFB `Workbook` / `Book` 流） | DOM 虚拟滚动网格 | ✅ |
 | csv | plugin-excel | 纯文本 CSV（自动识别 `,` / `\t` / `;` / `|` 分隔符，RFC 4180 引号字段，按编码判定解码） | DOM 虚拟滚动网格 | ✅ |
 | pptx / pptm / potm / potx / ppsx | plugin-ppt | PresentationML（presentation / rels / 母版 / 版式 / 主题 / slideN）；宏与模板/放映变体同 pptx 解析 | Canvas（虚拟分页 + DPR 适配） | ✅ |
@@ -90,6 +90,20 @@
 | BIFF5（`Book` 流） | 一级 | `BOF vers=0x0500` 分支：无 `SST`/`LABELSST`（文本走 `LABEL`/`RSTRING`，2 字节 `cch` + CODEPAGE 字节）、`FONT`/`XF` 16 字节布局、`BOUNDSHEET`/`NOTE` 单字节 `cch`、`FORMAT` 无 Unicode 标志、`STRING` 结果 2 字节 `cch`；BIFF5 下 `BOOLERR`/`RK`/`MULRK`/`BLANK`/`MULBLANK`/`ROW`/`COLINFO`/`MERGEDCELLS`/`WINDOW2`/`PANE` 与 BIFF8 字段一致；`FORMULA` `rgce` 用同一 `ptg` 解码器并求值；编码按 CODEPAGE 解码。差异说明：Excel 5.0/95（BIFF5）格式不存在条件格式 `CONDFMT/CF` 与数据验证 `DVAL/DV` 记录，解析层保守忽略 |
 | 加密 | — | 容错：`FILEPASS` 直接抛 `ENCRYPTED` |
 
+## xlsb（plugin-excel）
+
+| 元素 | 支持度 | 说明 |
+|---|---|---|
+| 容器与记录流 | 一级 | ZIP 内 `xl/workbook.bin`（BIFF12），自研变长记录头解析（1~2 字节记录类型 + base-128 长度），未知记录与截断字节容错跳过；`xl/_rels/workbook.bin.rels` 解析工作表关系；`BrtBundleSh` 读取工作表列表（跳过 chartsheet / dialogsheet，缺失工作表文件告警 `sheet.missing`）；共享字符串 `xl/sharedStrings.bin`（`BrtSSTItem` 富文本 runs 映射字体，异常告警 `xlsb.sst`）；样式 `xl/styles.bin`（异常告警 `xlsb.styles`） |
+| 单元格记录 | 一级 | 数值（`BrtCellRk` / `BrtCellReal`）、布尔、错误、内联字符串（`BrtCellSt`）、共享字符串（`BrtCellIsst`）、空样式单元格（`BrtCellBlank`）及其 Short 变体；样式索引与 XF 应用 |
+| 样式 | 一级 | 数字格式（内置 + 自定义 `BrtFmt`）、字体（名称/字号/粗体/斜体/下划线/删除线/颜色：RGB、主题色 + tint、索引色）、纯色/图案/渐变填充、四边边框、对齐（水平/垂直/换行/旋转/缩进）、XF 继承与 apply 位；差分样式 `BrtDxf`（字色/粗斜体/下划线/删除线/填充/边框）供条件格式使用 |
+| 公式 | 一级 | `BrtFmlaNum` / `BrtFmlaString` / `BrtFmlaBool` / `BrtFmlaError` 的 `rgce`（ptg* RPN 令牌）经统一解码器还原为 A1 表达式（`PtgInt` / `PtgStr` / `PtgRef` / `PtgArea` / `PtgRefN` / `PtgRef3d` / `PtgName` 与运算符）；共享公式 `BrtShrFmla` 经 `PtgExp` 按主格偏移展开、数组公式 `BrtArrFmla` 矩阵按区域展开；跨表与外部工作簿引用经 `BrtSupBookSrc` / `BrtExternSheet` 与外部链接工作簿的 `BrtSupTabs` 表名映射；定义名称 `BrtName`（含隐藏与工作表局部作用域）、1900/1904 日期系统；由同一公式引擎求值并套用数字格式 |
+| 布局 | 一级 | `BrtWsFmtInfo` 默认列宽与行高、`BrtColInfo` 列宽与隐藏列、`BrtRowHdr` 行高与隐藏行及自动行高行、`BrtPane` 冻结窗格、`BrtMergeCell` 合并单元格 |
+| 条件格式 | 一级 | `BrtBeginCFRule` 单元格比较（8 种操作符）、表达式、文本（包含 / 不包含 / 开头 / 结尾）、空值 / 错误、时间段、高于低于平均值、重复 / 唯一值、前 N、色阶、数据条、图标集；规则区域与公式类规则接入公式求值器；与 xlsx 共用规则模型与渲染 |
+| 数据验证 | 一级 | `BrtDVal` 列表（字面量 / 区域引用）、整数 / 小数 / 日期 / 时间 / 文本长度区间与操作符、输入提示与错误信息；与 xlsx 共用模型与渲染 |
+| 批注 | 一级 | `BrtCommentAuthor` 作者表 + `BrtBeginComment` 单元格坐标 + `BrtCommentText` 文本；单元格角标与悬浮提示 |
+| 大表 | — | 复用虚拟滚动渲染器与节点池化复用；行数上限同 xlsx |
+
 ## csv（plugin-excel）
 
 | 元素 | 支持度 | 说明 |
@@ -102,7 +116,7 @@
 | 布局估算 | 一级 | 单工作表 `Sheet1`；列宽按显示宽度估算（CJK 13px、其他 7px，另加单元格边距，夹取 64~360px），默认列宽 64、行高 20；0 起始 `maxRow` / `maxCol` |
 | 渲染 | — | 复用虚拟滚动表格渲染器；空输入为空白工作簿；非文本输入抛 `UNSUPPORTED_FORMAT`；解析响应取消信号；单趟解析直接构建单元格，仅物化前 200000 行（超出部分仍计入 `maxRow` / `maxCol`）；简单网格滚动复用单元格与表头节点 |
 
-## 公式函数覆盖表（xlsx / xls 共用）
+## 公式函数覆盖表（xlsx / xlsb / xls 共用）
 
 公式引擎位于 `@open-loom.com/fileviewer-core` 的 `formula` 模块，表格插件注入单元格读取、名称解析与日期系统。以下函数均区分大小写不敏感、按 Excel 类型转换与错误传播规则求值；未列出的函数或解析失败回退文件内缓存值，无缓存显示 `#NAME?` 并触发 `sheet.formula` 告警。
 
@@ -238,7 +252,7 @@
 
 | 元素 | 支持度 | 说明 |
 |---|---|---|
-| 格式识别 | 一级 | 魔数优先（ZIP `PK\x03\x04`、RAR `Rar!\x1a\x07`、GZIP `1f 8b`、TAR ustar 魔数或首块校验和；7z 魔数权重 100 但仅返回不支持占位，原因见「7z」行），含 OOXML 条目的 ZIP 返回 0 交由 Office 插件（含 `xl/workbook.bin` 的 xlsb 不视为可解析的 OOXML，仍按 ZIP 归档浏览）；ZIP 魔数权重 90（低于 epub / ofd / odf / xps / xmind 等 ZIP 容器专用格式的 100，确保专用插件按内部结构优先胜出）；扩展名兜底（zip / rar / tar / gz / tgz 权重 1） |
+| 格式识别 | 一级 | 魔数优先（ZIP `PK\x03\x04`、RAR `Rar!\x1a\x07`、GZIP `1f 8b`、TAR ustar 魔数或首块校验和；7z 魔数权重 100 但仅返回不支持占位，原因见「7z」行），含 OOXML 条目的 ZIP（含 `xl/workbook.xml` 或 `xl/workbook.bin`）返回 0 交由 Office 插件；ZIP 魔数权重 90（低于 epub / ofd / odf / xps / xmind 等 ZIP 容器专用格式的 100，确保专用插件按内部结构优先胜出）；扩展名兜底（zip / rar / tar / gz / tgz 权重 1） |
 | ZIP | 一级 | core `ZipArchive` 读取中央目录，按条目按需解压 stored / deflate（method 0/8）；文件名支持 UTF-8，未设置 UTF-8 标志位时先严格 UTF-8 再回退 GBK；加密条目在树中标记“加密”且点击提示不支持；ZIP64、其他压缩算法与加密 ZIP 解压不支持 |
 | RAR | 一级（解压） | `node-unrar-js`（MIT，内联由官方 unRAR 6.1.7 编译的 WASM，仅用于解压）列出条目并按名称抽取；RAR4 / RAR5 常规压缩包；分卷 RAR 抛 `UNSUPPORTED_FORMAT`，头部加密抛 `ENCRYPTED`，条目加密标记并在点击时提示不支持 |
 | TAR | 一级 | 自研解析：支持 ustar prefix（155 字节前缀）、GNU longname（`L`）与 PAX path（`x`）长路径；校验每块 checksum（有符号/无符号两种口径）；链接/设备等特殊条目仅列名不持有数据；校验失败抛 `CORRUPT` |
@@ -403,7 +417,7 @@
 - **压缩包范围边界**：7z 暂不支持（浏览器端解压需内联体积较大的第三方 WASM 库，变体兼容与许可维护成本高，仅识别魔数并提示不支持）；不支持 ZIP64、非 stored/deflate 的 ZIP 压缩算法、分卷 RAR、加密 ZIP 解压与需密码的 RAR（仅提示不支持）；单文件 GZ 仅保留 GZIP 头部记录的文件名；`tar.gz`/`tgz` 依赖解压后 TAR 识别；包内未被插件认领的文本内容自动回退文本预览，其余不支持类型显示“不支持预览”；压缩包只读浏览，不支持编辑、解压导出或嵌套压缩包的递归展开（包内压缩包可作为普通文件继续预览其目录）。
 - **文本预览边界**：超过 `maxTextBytes`（默认 16MB）的文本被截断展示并告警 `text.truncated`，不提供全文分页加载；单行超过 2000 字符截断渲染并提示总字符数；语法高亮按行独立分词，不维护跨行状态（多行块注释 / 三引号字符串内部按普通文本或行内规则近似）；JSON 超过 4MB 或被截断时不美化，仅按原文高亮；GBK 仅在 UTF-8 失败后回退，其他编码（Big5 / Shift_JIS 等）不保证正确解码；日志级别识别依赖常见头行格式，不含级别的续行沿用上一条头行级别；Markdown 渲染覆盖常见 GFM 子集，不解析原始 HTML、不执行内嵌脚本、不自动加载图片，渲染视图超过 20 万字符时仅展示前部并提示切换原文查看完整内容；Markdown 代码块语言标签映射不到已知语言时按纯文本展示。
 - **CSV 范围边界**：CSV 仅按单个工作表 `Sheet1` 预览，不解析公式、样式与多表；分隔符自动识别范围为 `,` / `\t` / `;` / `|`，编码支持 UTF-8、UTF-16 BOM 与 GBK 回退；无法识别的二进制内容抛 `UNSUPPORTED_FORMAT`。
-- **xlsb 范围边界**：`.xlsb` 为 ZIP 容器内的二进制工作簿（`xl/workbook.bin`），本库不解析二进制单元格结构，仅按压缩包浏览与内嵌预览其他条目；直接交给 excel 插件会明确提示暂不支持。
+- **xlsb 范围边界**：仅解析单元格、样式、公式、布局、条件格式、数据验证与批注，不解析 `xl/drawings` / `xl/charts` / `xl/media`（xlsb 的图片、图表与 OLE 绘图部件不渲染）；外部工作簿仅读取外部链接的工作表名称用于公式显示，不读取外部工作簿单元格数据；不提供加密 xlsb 解密；公式令牌未覆盖时回退公式缓存值（无缓存显示 `#NAME?` 并告警 `sheet.formula`）；富文本仅映射共享字符串与样式字体，不解析批注富文本格式。
 - **PSD / TGA 解码边界**：PSD 仅解码合并后的合成图，不解析图层、蒙版与图层效果；支持 8/16 位 RGB / 灰度 / CMYK（CMYK 近似转 RGB）的无压缩、RLE 与 ZIP（压缩方式 2/3，含/不含行预测）合成图；TGA 支持未压缩与 RLE 的真彩 / 灰度 / 颜色表图像，颜色表的首项索引偏移不参与索引换算，损坏或截断数据按解码失败处理。
 - **RTF 范围边界**：RTF 支持常用排版子集（字体 / 颜色 / 段落与页面设置 / 字符格式 / 基础表格），不支持内嵌图片、嵌入对象、自动编号列表、页眉页脚、脚注尾注、完整样式表继承与域计算；`\pict` 与 `\object` 跳过并分别告警 `rtf.image` / `rtf.object`，其余忽略目标（样式表 / 文档信息 / 页眉页脚等）静默跳过。
 - **邮件边界**：HTML 正文在沙箱 iframe 中展示（CSP `default-src 'none'; img-src data:; style-src 'unsafe-inline'`），禁用脚本、表单提交与外部资源加载，仅在 `cid:` 引用内嵌图片转为 data URL；字符集解码依赖浏览器 `TextDecoder`；MIME 嵌套、结构异常与正文 / 附件超限按告警码降级；附件仅提供下载入口，不内嵌预览。
@@ -452,6 +466,7 @@ playground 在 ≤820px 下改为纵向布局、查看区固定视口高度，�
 | `sheet.truncated` | 行数超过 200000 上限被截断 |
 | `sheet.missing` | 引用的工作表 / 部件缺失 |
 | `xls.sst` | BIFF8 SST 共享字符串表损坏或越界 |
+| `xlsb.styles` / `xlsb.sst` | xlsb 样式表 / 共享字符串表解析异常时的容错回退 |
 | `sheet.formula` | 未覆盖函数 / 解析失败且无缓存结果（显示 `#NAME?`）或循环引用 |
 | `csv.quote` | CSV 存在未闭合引号，已按剩余文本容错解析 |
 | `slide.truncated` | 幻灯片数量超过限额被截断 |

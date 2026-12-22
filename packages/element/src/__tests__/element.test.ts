@@ -108,7 +108,7 @@ describe("openloom-fileviewer 元素", () => {
     ).toEqual(["xlsx"]);
     expect(
       probeContainerFormats(toArrayBuffer(buildZip({ "xl/workbook.bin": new Uint8Array([1, 2]) })))
-    ).toEqual(["zip"]);
+    ).toEqual(["xlsb"]);
     expect(
       probeContainerFormats(toArrayBuffer(buildZip({ "ppt/presentation.xml": "<presentation/>" })))
     ).toEqual(["pptx"]);

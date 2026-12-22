@@ -280,7 +280,7 @@ export interface SheetData {
 }
 
 export interface WorkbookDoc {
-  format: "xlsx" | "xls" | "csv";
+  format: "xlsx" | "xls" | "xlsb" | "csv";
   sheets: SheetData[];
   styles: SheetStyle[];
   /** 差分样式（条件格式引用；xlsx 来自 styles.xml 的 dxfs） */

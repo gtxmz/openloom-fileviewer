@@ -32,7 +32,7 @@ export interface BriefGroup {
 export const FORMAT_BRIEF_GROUPS: readonly BriefGroup[] = [
   {
     formats: [
-      "xlsx", "xls", "csv", "xlsm", "xltx", "xltm",
+      "xlsx", "xlsb", "xls", "csv", "xlsm", "xltx", "xltm",
       "pptx", "ppt", "pptm", "potm", "potx", "ppsx", "pps",
       "docx", "doc", "rtf", "docm", "dotx", "dotm",
       "odt", "ods", "odp"

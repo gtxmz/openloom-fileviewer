@@ -44,7 +44,7 @@ import { parseDrawing, type SheetMetrics } from "./drawing";
 export { decodeCellRef };
 
 /** 旧式索引色表（ECMA-376 indexedColors 默认调色板） */
-const INDEXED_COLORS = [
+export const INDEXED_COLORS = [
   "000000", "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF",
   "000000", "FFFFFF", "FF0000", "00FF00", "0000FF", "FFFF00", "FF00FF", "00FFFF",
   "800000", "008000", "000080", "808000", "800080", "008080", "C0C0C0", "808080",
@@ -55,18 +55,20 @@ const INDEXED_COLORS = [
   "003366", "339966", "003300", "333300", "993300", "993366", "333399", "333333"
 ];
 
-const THEME_ORDER = [
+export const THEME_ORDER = [
   "lt1", "dk1", "lt2", "dk2",
   "accent1", "accent2", "accent3", "accent4", "accent5", "accent6",
   "hlink", "folHlink"
 ];
 
-interface ParsedStyles {
+export interface ParsedStyles {
   styles: SheetStyle[];
   formats: (string | undefined)[];
   dxfs: SheetDxfStyle[];
   /** 工作簿默认字体（决定列宽换算的 MDW） */
   defaultFont?: SheetFont;
+  /** 字体表（富文本 run 的 ifnt 索引指向） */
+  fonts?: SheetFont[];
 }
 
 export function findZipEntry(zip: ZipArchive, name: string): string | undefined {
@@ -76,7 +78,7 @@ export function findZipEntry(zip: ZipArchive, name: string): string | undefined 
   return found;
 }
 
-function resolveTarget(baseDir: string, target: string): string {
+export function resolveTarget(baseDir: string, target: string): string {
   if (target.startsWith("/")) return target.slice(1);
   const parts = (baseDir ? baseDir.split("/") : []).concat(target.split("/"));
   const out: string[] = [];
@@ -104,13 +106,13 @@ function parseRels(zip: ZipArchive, relsPath: string, baseDir: string): Map<stri
   return map;
 }
 
-interface SheetRel {
+export interface SheetRel {
   target: string;
   type: string;
 }
 
 /** 工作表级关系（保留类型，便于识别 drawing / comments） */
-function parseSheetRels(zip: ZipArchive, sheetPath: string): Map<string, SheetRel> {
+export function parseSheetRels(zip: ZipArchive, sheetPath: string): Map<string, SheetRel> {
   const out = new Map<string, SheetRel>();
   const idx = sheetPath.lastIndexOf("/");
   const dir = idx >= 0 ? sheetPath.slice(0, idx) : "";
@@ -147,7 +149,7 @@ function colorFromSchemeNode(el: XmlElement): Rgb | null {
   return null;
 }
 
-function parseThemeColors(zip: ZipArchive): (Rgb | null)[] | undefined {
+export function parseThemeColors(zip: ZipArchive): (Rgb | null)[] | undefined {
   const themeName = zip.names().find(n => /^xl\/theme\/theme\d+\.xml$/i.test(n));
   if (!themeName) return undefined;
   try {

@@ -245,8 +245,8 @@ describe("detectArchive", () => {
     expect(detectArchive(toBuf(buildZip({ "word/document.xml": "<w/>" })))).toBe(0);
     expect(detectArchive(toBuf(buildZip({ "xl/workbook.xml": "<w/>" })))).toBe(0);
     expect(detectArchive(toBuf(buildZip({ "ppt/presentation.xml": "<p/>" })))).toBe(0);
-    // xlsb 不解析二进制工作簿，按 ZIP 归档浏览
-    expect(detectArchive(toBuf(buildZip({ "xl/workbook.bin": new Uint8Array([1, 2]) })))).toBe(90);
+    // xlsb 二进制工作簿由表格插件解析，压缩包插件让位
+    expect(detectArchive(toBuf(buildZip({ "xl/workbook.bin": new Uint8Array([1, 2]) })))).toBe(0);
   });
 
   it("识别 RAR / GZIP / TAR / 7z 魔数", () => {

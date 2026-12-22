@@ -15,6 +15,7 @@ import { generate as generateMailNoteDb } from "./samples/gen-mail-note-db.mjs";
 import { generate as generateDocs } from "./samples/gen-docs.mjs";
 import { generate as generateCodeGraph } from "./samples/gen-code-graph.mjs";
 import { generate as generateBpmnDicom } from "./samples/gen-bpmn-dicom.mjs";
+import { generate as generateXlsb } from "./samples/gen-xlsb.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = join(root, "playground", "public", "samples");
@@ -5533,6 +5534,8 @@ writeFileSync(join(outDir, "archive-sample.tar.gz"), archiveTgz);
 
 /* ───────────────────────── index.json ───────────────────────── */
 
+const xlsbSample = generateXlsb(outDir);
+
 const samples = [
   { name: "销售数据（xlsx）", file: "sheet-sample.xlsx", desc: "3 个工作表：合并标题、样式、数字/日期/百分比格式、冻结窗格与 3000 行大表" },
   { name: "特性总览（xlsx）", file: "sheet-rich.xlsx", desc: "特性覆盖：冻结窗格、线性/径向渐变与标准图案填充（深网格 / 浅色网格）、45° 旋转、条件格式（色阶/差分样式/数据条/4Rating 图标集 SVG）、下拉数据验证、批注、内嵌图片与浮动 3D 柱形图；阶段 F 追加 EMF/TIFF/SVG 图片与 mc:AlternateContent（EMF + PNG 回退）；阶段 G 追加 PICT 矢量图" },
@@ -5541,6 +5544,7 @@ const samples = [
   { name: "特性总览（xls）", file: "sheet-rich.xls", desc: "特性覆盖：完整 XF 填充/边框/继承、空样式单元格、冻结窗格、批注、条件格式、数据验证、内嵌图片与宏表，另含内嵌柱形图与「销量图表」整页图表工作表；阶段 F 追加 BStore BLIP：EMF/WMF/TIFF/DIB（pib 2..5）；阶段 G 追加 PICT BLIP（pib 6，0xF01C）" },
   { name: "公式求值（xls）", file: "sheet-formula.xls", desc: "BIFF8 FORMULA rgce/rgcb 解码与求值：算术、SUM/AVERAGE/MAX/COUNTIF、CONCATENATE 字符串结果（STRING）、ptgExp 共享公式平移、跨表引用（EXTERNSHEET + ptgRef3d/ptgArea3d）、公式型条件格式与引用区域的数据验证" },
   { name: "BIFF5 旧格式（xls）", file: "biff5-sample.xls", desc: "Excel 5.0/95（Book 流、BOF vers=0x0500）：BIFF5 布局的 FONT/XF/FORMAT/LABEL/BOUNDSHEET、16 位字节文本、FORMULA rgce 求值与 STRING 结果" },
+  ...xlsbSample.entries,
   { name: "产品介绍（pptx）", file: "slide-sample.pptx", desc: "7 页（第 2 页为隐藏页，默认显示，开启「仅显示未隐藏页面」后过滤）：标题页、多级要点、形状与表格、图片裁剪与组合（含 EMF/WMF/SVG 矢量图）、图表与 SmartArt 真实绘制、全量几何/渐变/自定义路径/图片填充/组合旋转翻转/normAutofit、视频/音频 poster 与 OLE 嵌入对象（EMF 预览）、竖排文本 vert/vert270、形状外阴影与文字发光、PICT 矢量图" },
   { name: "演示文稿（ppt）", file: "slide-sample.ppt", desc: "PowerPoint 97 二进制：4 页（第 4 页为隐藏页，默认显示，开启「仅显示未隐藏页面」后过滤），字符/段落/母版文字样式、配色与字体表、预设几何与渐变虚线翻转、文本框属性、BStoreContainer→BSE 图片映射（BSE 1..5：PNG、PICT 实际绘制、空 PNG 告警、EMF、WMF）" },
   { name: "文档样例（docx）", file: "doc-sample.docx", desc: "2 页：标题样式、字符格式、列表、合并表格、内嵌 PNG/EMF/SVG 图片、w:object OLE 嵌入对象（WMF 预览）、超链接、页眉页脚与柱形图真实绘制" },
@@ -5615,5 +5619,6 @@ console.log(`- image-sample.ico  ${imgIco.length} 字节`);
 console.log(`- archive-sample.zip  ${archiveZip.length} 字节`);
 console.log(`- archive-sample.tar.gz  ${archiveTgz.length} 字节`);
 for (const [file, size] of extraLogs) console.log(`- ${file}  ${size} 字节`);
+for (const [file, size] of xlsbSample.logs) console.log(`- ${file}  ${size} 字节`);
 for (const entry of downloadedEntries) console.log(`- ${entry.file}  （公开素材，随仓库保存）`);
 console.log(`- index.json  ${samples.length} 条`);

@@ -50,7 +50,7 @@ export function xlsIcvColor(icv: number, palette: string[]): string | undefined 
 }
 
 /** MS-XLS BorderStyle 枚举（0..13）→ 模型边框样式名 */
-const XLS_BORDER_STYLES = [
+export const XLS_BORDER_STYLES = [
   "none",
   "thin",
   "medium",

@@ -43,11 +43,14 @@ function is7zMagic(bytes: Uint8Array): boolean {
 
 function looksLikeOfficePackageNames(names: readonly string[]): boolean {
   const lower = names.map(n => n.toLowerCase());
-  if (lower.includes("word/document.xml") || lower.includes("xl/workbook.xml") || lower.includes("ppt/presentation.xml")) {
+  if (
+    lower.includes("word/document.xml") ||
+    lower.includes("xl/workbook.xml") ||
+    lower.includes("xl/workbook.bin") ||
+    lower.includes("ppt/presentation.xml")
+  ) {
     return true;
   }
-  // xlsb（二进制工作簿）无解析器，按压缩包浏览其内部结构
-  if (lower.includes("xl/workbook.bin")) return false;
   return lower.some(n => n.startsWith("word/") || n.startsWith("xl/") || n.startsWith("ppt/"));
 }
 

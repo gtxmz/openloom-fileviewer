@@ -36,6 +36,11 @@
       "desc": "Excel 5.0/95（Book 流、BOF vers=0x0500）：BIFF5 布局的 FONT/XF/FORMAT/LABEL/BOUNDSHEET、16 位字节文本、FORMULA rgce 求值与 STRING 结果"
     },
     {
+      "name": "销售数据（xlsb）",
+      "file": "sheet-sample.xlsb",
+      "desc": "自研 BIFF12 二进制解析：2 个工作表（销售数据 / 公式与统计），共享字符串、数字/日期/百分比格式、字体与纯色/渐变/图案填充、边框与对齐、共享公式与 SUM/AVERAGE/MAX/ROUND/IF 求值、定义名称与跨表引用、冻结窗格/合并单元格/隐藏行列、条件格式（图标集/数据条/表达式/cellIs）、数据验证下拉与批注"
+    },
+    {
       "name": "产品介绍（pptx）",
       "file": "slide-sample.pptx",
       "desc": "7 页（第 2 页为隐藏页，默认显示，开启「仅显示未隐藏页面」后过滤）：标题页、多级要点、形状与表格、图片裁剪与组合（含 EMF/WMF/SVG 矢量图）、图表与 SmartArt 真实绘制、全量几何/渐变/自定义路径/图片填充/组合旋转翻转/normAutofit、视频/音频 poster 与 OLE 嵌入对象（EMF 预览）、竖排文本 vert/vert270、形状外阴影与文字发光、PICT 矢量图"

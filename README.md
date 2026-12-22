@@ -1,6 +1,6 @@
 # OpenLoom FileViewer
 
-浏览器端多格式文件**只读预览**库：支持 Office 文档（xlsx / xls / csv / pptx / ppt / docx / doc / rtf 及其宏/模板/放映变体）、OpenDocument（odt / ods / odp）、PDF / PDF 兼容 AI、OFD / XPS / EPUB、常见图片格式（含 PSD / TGA）、常见压缩包、邮件（eml）、笔记本（ipynb）、音视频、SQLite 数据库、可执行与字节码头信息、字体、图表/流程图与思维导图（含 BPMN）、3D 模型（obj / stl / gltf / glb）、DICOM 医疗影像（dcm / dicom），以及文本/配置/源码/日志文件的识别、高亮与预览，采用一个主库 + 若干格式插件的架构。解析在 Web Worker 中完成，渲染在主线程，支持主流现代浏览器。
+浏览器端多格式文件**只读预览**库：支持 Office 文档（xlsx / xlsb / xls / csv / pptx / ppt / docx / doc / rtf 及其宏/模板/放映变体）、OpenDocument（odt / ods / odp）、PDF / PDF 兼容 AI、OFD / XPS / EPUB、常见图片格式（含 PSD / TGA）、常见压缩包、邮件（eml）、笔记本（ipynb）、音视频、SQLite 数据库、可执行与字节码头信息、字体、图表/流程图与思维导图（含 BPMN）、3D 模型（obj / stl / gltf / glb）、DICOM 医疗影像（dcm / dicom），以及文本/配置/源码/日志文件的识别、高亮与预览，采用一个主库 + 若干格式插件的架构。解析在 Web Worker 中完成，渲染在主线程，支持主流现代浏览器。
 
 在线文档：<https://fileviewer.open-loom.com/>
 
@@ -20,7 +20,7 @@
 |---|---|---|
 | xlsx / xlsm / xltx / xltm | `@open-loom.com/fileviewer-plugin-excel` | ✅ 已实现（工作簿模型 + 公式引擎求值 + 虚拟滚动表格渲染；图片支持 PNG/JPEG/GIF/BMP/WebP/SVG/TIFF/EMF/WMF/PICT，含 `mc:AlternateContent` 与 OLE 预览图；条件格式图标集为内联 SVG、标准 8×8 图案填充、3D 柱形/饼图/折线/面积图表；宏与模板变体在含宏/模板时仅影响保存能力，预览同 xlsx） |
 | xls（BIFF8 / BIFF5） | `@open-loom.com/fileviewer-plugin-excel` | ✅ 已实现（公式求值、共享公式、条件格式、数据验证、批注、图片与 OLE 预览（BLIP 类型精确映射，含 EMF/WMF/PICT/DIB/TIFF）、图表） |
-| xlsb | `@open-loom.com/fileviewer-plugin-archive` | ⚠️ 部分支持（`.xlsb` 为 ZIP 容器，自动按压缩包目录树浏览包内结构与文本条目；Excel 插件不接管 xlsb，直接解析会抛 `UNSUPPORTED_FORMAT` 并提示暂不支持预览） |
+| xlsb | `@open-loom.com/fileviewer-plugin-excel` | ✅ 已实现（自研 BIFF12 二进制记录流解析：共享字符串与富文本、样式（数字格式/字体/纯色与图案/渐变填充/边框/对齐）、公式（普通/共享/数组、ptg 解码、跨表与外部表引用、定义名称、1904 日期系统，共用公式引擎求值）、布局（行高列宽/隐藏行列/冻结窗格/合并单元格）、条件格式（8 种比较/表达式/文本/空值/错误/时间段/均值/重复唯一/前 N/色阶/数据条/图标集）与差分样式、数据验证（列表/区间/操作符/提示与错误）、批注；不解析内嵌图片/图表/OLE 绘图、不解密加密文件） |
 | csv | `@open-loom.com/fileviewer-plugin-excel` | ✅ 已实现（自动识别逗号 / 制表符 / 分号 / 竖线分隔符，RFC 4180 引号字段与字段内换行，UTF-8 BOM / UTF-16 / GBK 解码，数值识别保留原文，单趟解析仅物化前 200000 行，接入虚拟滚动表格渲染器并复用单元格节点） |
 | pptx / pptm / potm / potx / ppsx | `@open-loom.com/fileviewer-plugin-ppt` | ✅ 已实现（画布渲染，连续滚动多页、缩放，文本/全量几何与渐变/图片/表格/组合变换；竖排文本 vert/vert270、形状与文字外阴影/内阴影/光晕、12 个动作按钮精确路径；图表与 SmartArt 真实绘制；OLE 预览图、视频/音频 poster 静态封面与图标；识别隐藏页 `p:sld show="0"`，支持 `hideHiddenPages` 过滤） |
 | ppt（PowerPoint 97 二进制） / pps | `@open-loom.com/fileviewer-plugin-ppt` | ✅ 已实现（记录流、文字样式与母版继承、预设几何/渐变/虚线、组合变换、文本阴影与浮雕 2D 近似、BSE 图片映射（EMF/WMF/PICT/DIB/TIFF/OLE 预览）；识别 `SSSlideInfoAtom` 隐藏页标记，支持 `hideHiddenPages` 过滤） |
@@ -68,7 +68,7 @@
 | 包 | 说明 |
 |---|---|
 | `@open-loom.com/fileviewer-core` | 主库：输入源读取、格式嗅探、ZIP/CFB 解包、XML 解析、公式引擎、图表引擎（2D/3D）、图元文件引擎（EMF/WMF/PICT 解析与 Canvas 绘制，导出 `isPict` / `parsePict` / `renderPictToCanvas`）、位图解码（TIFF 基线 / BMP / DIB）、文本预览（内容嗅探、语言识别、语法高亮、Markdown 默认渲染与原文切换、JSON 美化、日志级别与虚拟滚动，内置 `textPlugin`）、Worker 调度、插件注册、单位/颜色/文本测量/Canvas/DOM 渲染原语 |
-| `@open-loom.com/fileviewer-plugin-excel` | 表格插件：xlsx / xlsm / xltx / xltm / xls / csv 解析 + 虚拟滚动表格渲染器 |
+| `@open-loom.com/fileviewer-plugin-excel` | 表格插件：xlsx / xlsm / xltx / xltm / xlsb / xls / csv 解析 + 虚拟滚动表格渲染器 |
 | `@open-loom.com/fileviewer-plugin-ppt` | 幻灯片插件：pptx / pptm / potm / potx / ppsx / ppt / pps 解析 + Canvas 渲染器 |
 | `@open-loom.com/fileviewer-plugin-word` | 文字处理插件：docx / docm / dotx / dotm / doc / rtf 解析 + 排版引擎 + 分页 DOM 渲染器 |
 | `@open-loom.com/fileviewer-plugin-pdf` | PDF 插件：PDF / PDF 兼容 AI 解析（交叉引用/对象流/过滤器/页面树/字体/图像/着色） + Canvas 分页渲染器 |
@@ -584,6 +584,7 @@ readSource → sniffContainer（ZIP / OLE2 / 加密检测）→ PluginRegistry.r
 
 - 新增 13 个格式插件包：`plugin-email`（eml 邮件：MIME、正文安全展示与 cid 内嵌图片、附件列表）、`plugin-notebook`（ipynb 笔记本：Markdown / 代码高亮单元格与输出）、`plugin-media`（mp3 / wav / ogg / opus / flac / m4a / aac / weba / mp4 / m4v / webm / mov / ogv 音视频播放）、`plugin-ofd`（OFD 版式文档）、`plugin-xps`（xps / oxps）、`plugin-sqlite`（sqlite / sqlite3 / db / s3db 纯 JS 只读表浏览）、`plugin-odf`（odt / ods / odp）、`plugin-epub`（epub 电子书）、`plugin-binary`（exe / dll / so / dylib / wasm / class 等可执行与字节码头信息，只读不执行）、`plugin-font`（ttf / otf / woff 元数据与字符预览）、`plugin-diagram`（drawio / dio / xmind / excalidraw / bpmn 多页 Canvas 渲染）、`plugin-mesh`（obj / stl / gltf / glb WebGL 交互渲染）、`plugin-dicom`（dcm / dicom 医疗影像标签与像素只读预览，支持窗宽窗位与帧切换）。
 - 新增聚合包 `@open-loom.com/fileviewer-full`：一次安装即含 core、element 与全部 19 个格式插件包；主入口导入即注册 `<openloom-fileviewer>` 并保持按格式懒加载，`/all` 子入口导出全部插件对象与 `ALL_PLUGINS`。
+- xlsb 自研解析：在表格插件中从零实现 BIFF12（Excel 二进制工作簿）解析器，不引入第三方重型库；支持共享字符串与富文本、样式、公式（普通 / 共享 / 数组、ptg 解码、跨表与外部表引用、定义名称、1904 日期系统，共用公式引擎求值）、布局、条件格式与差分样式、数据验证、批注，接入虚拟滚动表格渲染器。
 - 图片插件新增 PSD 与 TGA 解码（PSD 支持 8/16 位 RGB / 灰度 / CMYK 合成图（未压缩、PackBits 与 ZIP 含/不含预测压缩），TGA 支持未压缩与 RLE 真彩 / 灰度 / 颜色表）。
 - Office 文档新增宏 / 模板 / 放映变体支持：xlsm / xltx / xltm、pptm / potm / potx / ppsx / pps、docm / dotx / dotm；PDF 插件支持 PDF 兼容的 `.ai`。
 - 文本预览新增 CMake、Terraform (HCL)、Protobuf、GraphQL、Nix、Zig、Solidity、Assembly 语法高亮及对应 Markdown 代码块语言别名；`.gitignore` / `.dockerignore` 等忽略文件按 INI 高亮。
@@ -596,7 +597,7 @@ readSource → sniffContainer（ZIP / OLE2 / 加密检测）→ PluginRegistry.r
 - 多页文档统一为 Word 式连续滚动视图：PDF / PPT / OFD / XPS / ODP / 多页图表改为多页连续排布、纵向原生滚动翻页；双指缩放期间只更新画布显示尺寸不重绘，手势结束后重绘恢复清晰，大幅提升移动端缩放跟手度；纵向滑动不再触发翻页或被外层页面接管，横向边缘手势仍被拦截避免误触返回。PDF / PPT / OFD / XPS / ODP 工具栏去掉上一页 / 下一页按钮（PC 与移动端一致），改由连续滚动、键盘、页码输入与缩放下拉操作，窄屏工具栏收紧为单行。
 - PC 端 Ctrl+滚轮缩放统一：PDF / Word / PPT / OFD / XPS / 图表 / 图片与图片灯箱支持按住 Ctrl + 滚轮缩放预览内容（阻止浏览器整页缩放），每次滚动按 10 个百分点步进（如 80% → 90%）并以光标位置为锚点；OFD 原 Ctrl+滚轮预设档位跳转同步改为 10% 步进，图片与灯箱普通滚轮仍保持原有平滑缩放。
 - 移动端预览体验优化：默认隐藏各预览工具栏（core `mobileToolbar: true` / element `mobile-toolbar` 属性可开启），隐藏时多页文件在预览区左下角显示页码角标；移动端控件尺寸缩小；支持双指捏合缩放预览内容而不缩放整页；修复 PDF / PPT 移动端横向滑动翻页失效（放大后横向拖动平移内容不翻页）。
-- 修正 `.xlsb` 识别：不再由表格插件解析，改由压缩包插件按 ZIP 目录树浏览并提示暂不支持直接预览。
+- 调整 `.xlsb` 识别：element 容器探测识别 `xl/workbook.bin` 并返回 `xlsb`，压缩包插件对 xlsb 让位，由表格插件自研 BIFF12 解析器接管预览。
 - 调整压缩包插件格式探测权重（ZIP 容器 90），ODF / EPUB / OFD / XPS 等专用 ZIP 容器格式优先由对应插件接管。
 - element 容器探测新增 ZIP 容器细类识别（ODF / EPUB / OFD / XPS），并接入 13 个新增插件与 Office 变体扩展名。
 - `pnpm pack:all` 打包前自动将所有子包 `package.json` 的版本号同步为根 `package.json` 的版本（升级版本只需改根一处）。

@@ -168,10 +168,10 @@ describe("xlsx 解析", () => {
     expect(detectSheet(buf)).toBe(100);
   });
 
-  it("xlsb（ZIP 含 xl/workbook.bin）不被 detectSheet 抢占，直接解析提示不支持", () => {
+  it("xlsb（ZIP 含 xl/workbook.bin）由 detectSheet 识别为 100", () => {
     const xlsb = toArrayBuffer(buildZip({ "xl/workbook.bin": new Uint8Array([1, 2, 3, 4]) }));
-    expect(detectSheet(xlsb)).toBe(0);
-    expect(() => parseWorkbook(xlsb, createTestCtx())).toThrow(/xlsb/);
+    expect(detectSheet(xlsb)).toBe(100);
+    expect(detectSheet(xlsb, { container: "zip", entries: ["xl/Workbook.bin"] })).toBe(100);
   });
 
   it("富文本片段保留各 run 的字体与颜色（sharedStrings / inlineStr），纯文本不产生 runs", () => {
