@@ -79,7 +79,7 @@ function sampleBpmn(): string {
         <dc:Bounds x="100" y="50" width="900" height="320" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Lane_1_di" bpmnElement="Lane_1">
-        <dc:Bounds x="100" y="50" width="900" height="160" />
+        <dc:Bounds x="130" y="50" width="870" height="160" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="StartEvent_1_di" bpmnElement="StartEvent_1">
         <dc:Bounds x="180" y="100" width="36" height="36" />
@@ -157,6 +157,15 @@ describe("BPMN 解析", () => {
     const lane = rects.find(r => r.behind && r.y === 50 && r.h === 160);
     expect(lane).toBeTruthy();
 
+    // 池名竖排在池头窄条内，不压到泳道名
+    const texts = items.filter((it): it is TextItem => it.kind === "text");
+    const poolLabel = texts.find(t => t.text === "审\n批\n流\n程");
+    expect(poolLabel).toBeTruthy();
+    expect(poolLabel!.x + poolLabel!.w).toBeLessThanOrEqual(130);
+    const laneLabel = texts.find(t => t.text === "申请人");
+    expect(laneLabel).toBeTruthy();
+    expect(laneLabel!.x).toBe(138);
+
     // 开始事件：椭圆 + message 符号 + 标签
     const ellipses = items.filter((it): it is EllipseItem => it.kind === "ellipse");
     const start = ellipses.find(e => e.x === 180 && e.y === 100);
@@ -176,7 +185,6 @@ describe("BPMN 解析", () => {
     expect(userTask.fill).toBe("#dbeafe");
     expect(userTask.stroke).toBe("#2563eb");
     expect(symbols.some(s => s.symbol === "user" && s.cx === 285 && s.cy === 93)).toBe(true);
-    const texts = items.filter((it): it is TextItem => it.kind === "text");
     expect(texts.some(t => t.text === "填写申请" && t.align === "center" && t.wrap)).toBe(true);
 
     // 网关：菱形 + exclusive 符号
@@ -288,6 +296,71 @@ describe("BPMN 解析", () => {
     </definitions>`;
     parseXmlText(xml, "bpmn", warnings);
     expect(warnings).toContain("diagram.edge");
+  });
+
+  it("无 BPMNLabel 的连线按折线路径中点定位标签", () => {
+    const xml = `<?xml version="1.0"?><definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+      xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+      xmlns:di="http://www.omg.org/spec/DD/20100524/DI">
+      <process id="p">
+        <sequenceFlow id="F_h" name="水平" sourceRef="a" targetRef="b" />
+        <sequenceFlow id="F_v" name="垂直" sourceRef="b" targetRef="c" />
+        <sequenceFlow id="F_l" name="折线" sourceRef="c" targetRef="d" />
+      </process>
+      <bpmndi:BPMNDiagram id="d1"><bpmndi:BPMNPlane id="pl1">
+        <bpmndi:BPMNEdge id="F_h_di" bpmnElement="F_h">
+          <di:waypoint x="100" y="100" /><di:waypoint x="200" y="100" />
+        </bpmndi:BPMNEdge>
+        <bpmndi:BPMNEdge id="F_v_di" bpmnElement="F_v">
+          <di:waypoint x="300" y="100" /><di:waypoint x="300" y="200" />
+        </bpmndi:BPMNEdge>
+        <bpmndi:BPMNEdge id="F_l_di" bpmnElement="F_l">
+          <di:waypoint x="400" y="100" /><di:waypoint x="460" y="100" /><di:waypoint x="460" y="200" />
+        </bpmndi:BPMNEdge>
+      </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+    </definitions>`;
+    const doc = parseXmlText(xml, "bpmn");
+    const texts = itemsOf(doc).filter((it): it is TextItem => it.kind === "text");
+
+    // 两点水平边：标签在中点上方居中，而不是贴到终点
+    const horizontal = texts.find(t => t.text === "水平")!;
+    expect(horizontal).toBeTruthy();
+    expect(horizontal.x).toBe(90);
+    expect(horizontal.y).toBe(82);
+    expect(horizontal.align).toBe("center");
+
+    // 垂直边：标签放在线右侧并左对齐，避免压线
+    const vertical = texts.find(t => t.text === "垂直")!;
+    expect(vertical).toBeTruthy();
+    expect(vertical.x).toBe(308);
+    expect(vertical.y).toBe(144);
+    expect(vertical.align).toBe("left");
+
+    // 折线边：按累计长度取中点（落在竖段 y=120），而不是拐角 (460,100)
+    const folded = texts.find(t => t.text === "折线")!;
+    expect(folded).toBeTruthy();
+    expect(folded.x).toBe(468);
+    expect(folded.y).toBe(114);
+    expect(folded.align).toBe("left");
+  });
+
+  it("网关标签优先使用 BPMNShape 自带的 BPMNLabel 坐标", () => {
+    const xml = `<?xml version="1.0"?><definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL"
+      xmlns:bpmndi="http://www.omg.org/spec/BPMN/20100524/DI"
+      xmlns:dc="http://www.omg.org/spec/DD/20100524/DC">
+      <process id="p"><exclusiveGateway id="g1" name="有库存？" /></process>
+      <bpmndi:BPMNDiagram id="d1"><bpmndi:BPMNPlane id="pl1">
+        <bpmndi:BPMNShape id="g1_di" bpmnElement="g1">
+          <dc:Bounds x="430" y="295" width="50" height="50" />
+          <bpmndi:BPMNLabel><dc:Bounds x="370" y="352" width="68" height="14" /></bpmndi:BPMNLabel>
+        </bpmndi:BPMNShape>
+      </bpmndi:BPMNPlane></bpmndi:BPMNDiagram>
+    </definitions>`;
+    const doc = parseXmlText(xml, "bpmn");
+    const label = itemsOf(doc).find((it): it is TextItem => it.kind === "text" && it.text === "有库存？")!;
+    expect(label).toBeTruthy();
+    expect(label.y).toBe(352);
+    expect(label.x + label.w / 2).toBe(370 + 68 / 2);
   });
 
   it("根元素不是 definitions 或空内容抛 CORRUPT", () => {

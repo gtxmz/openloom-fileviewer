@@ -281,6 +281,44 @@ function estimateLineCount(text: string, maxWidth: number, fontSize: number): nu
   return Math.max(1, count);
 }
 
+/** 解析 BPMNShape 自带的 BPMNLabel 定位框 */
+function shapeLabelBounds(shapeEl: XmlElement): { x: number; y: number; w: number } | null {
+  const labelEl = shapeEl.find("BPMNLabel");
+  const bounds = labelEl ? labelEl.find("Bounds") : undefined;
+  if (!bounds) return null;
+  const w = numAttr(bounds, "width", 0);
+  if (w <= 0) return null;
+  return { x: numAttr(bounds, "x", 0), y: numAttr(bounds, "y", 0), w };
+}
+
+/** 折线路径中点及所在段走向，用于没有 BPMNLabel 时定位连线标签 */
+function polylineMidpoint(points: number[]): { x: number; y: number; horizontal: boolean } {
+  const segCount = Math.floor(points.length / 2) - 1;
+  let total = 0;
+  for (let i = 0; i < segCount; i++) {
+    const dx = points[(i + 1) * 2] - points[i * 2];
+    const dy = points[(i + 1) * 2 + 1] - points[i * 2 + 1];
+    total += Math.sqrt(dx * dx + dy * dy);
+  }
+  let remain = total / 2;
+  for (let i = 0; i < segCount; i++) {
+    const x1 = points[i * 2];
+    const y1 = points[i * 2 + 1];
+    const x2 = points[(i + 1) * 2];
+    const y2 = points[(i + 1) * 2 + 1];
+    const dx = x2 - x1;
+    const dy = y2 - y1;
+    const len = Math.sqrt(dx * dx + dy * dy);
+    if (len > 0 && remain <= len) {
+      const t = remain / len;
+      return { x: x1 + dx * t, y: y1 + dy * t, horizontal: Math.abs(dx) >= Math.abs(dy) };
+    }
+    remain -= len;
+  }
+  const last = points.length - 2;
+  return { x: points[last], y: points[last + 1], horizontal: true };
+}
+
 function centeredText(
   text: string,
   cx: number,
@@ -338,7 +376,8 @@ function readShapeStyle(el: XmlElement, info?: BpmnElement): ShapeStyle {
 function emitShape(
   shapeEl: XmlElement,
   info: BpmnElement | undefined,
-  sink: ItemSink
+  sink: ItemSink,
+  headerW?: number
 ): void {
   if (!info || info.kind === "flow") return;
   const bounds = shapeEl.find("Bounds");
@@ -414,7 +453,12 @@ function emitShape(
       }
     }
     if (info.name) {
-      pushItem(sink, centeredText(info.name, cx, y + h + 4, Math.max(90, w + 40), 11, style.textColor));
+      const lb = shapeLabelBounds(shapeEl);
+      if (lb) {
+        pushItem(sink, centeredText(info.name, lb.x + lb.w / 2, lb.y, Math.max(90, lb.w + 40), 11, style.textColor));
+      } else {
+        pushItem(sink, centeredText(info.name, cx, y + h + 4, Math.max(90, w + 40), 11, style.textColor));
+      }
     }
     return;
   }
@@ -508,11 +552,13 @@ function emitShape(
     };
     pushItem(sink, bracket);
     if (info.name) {
+      const maxWidth = Math.max(24, w - 14);
+      const textH = estimateLineCount(info.name, maxWidth, DEFAULT_FONT) * DEFAULT_FONT * 1.35;
       pushItem(sink, {
         kind: "text",
-        x: x + 6,
-        y,
-        w: Math.max(24, w - 6),
+        x: x + 10,
+        y: y + Math.max(4, (h - textH) / 2),
+        w: maxWidth,
         h,
         text: info.name,
         size: DEFAULT_FONT,
@@ -589,18 +635,40 @@ function emitShape(
     };
     pushItem(sink, rect);
     if (info.name) {
-      pushItem(sink, {
-        kind: "text",
-        x: x + 8,
-        y: y + 5,
-        w: Math.max(24, w - 16),
-        h: 18,
-        text: info.name,
-        size: DEFAULT_FONT,
-        color: style.textColor,
-        align: "left",
-        bold: info.kind === "pool"
-      });
+      if (info.kind === "pool" && headerW !== undefined) {
+        // 池头是左侧窄条：名称逐字竖排，避免横排溢出压到泳道名
+        const chars = Array.from(info.name);
+        const lineHeight = DEFAULT_FONT * 1.35;
+        const maxLines = Math.max(1, Math.floor(Math.max(1, h - 8) / lineHeight));
+        const shown = chars.slice(0, maxLines);
+        if (chars.length > maxLines) shown[shown.length - 1] = "…";
+        const totalH = shown.length * lineHeight;
+        pushItem(sink, {
+          kind: "text",
+          x,
+          y: y + Math.max(4, (h - totalH) / 2),
+          w: headerW,
+          h: totalH,
+          text: shown.join("\n"),
+          size: DEFAULT_FONT,
+          color: style.textColor,
+          align: "center",
+          bold: true
+        });
+      } else {
+        pushItem(sink, {
+          kind: "text",
+          x: x + 8,
+          y: y + 5,
+          w: Math.max(24, w - 16),
+          h: 18,
+          text: info.name,
+          size: DEFAULT_FONT,
+          color: style.textColor,
+          align: "left",
+          bold: info.kind === "pool"
+        });
+      }
     }
   }
 }
@@ -657,15 +725,22 @@ function emitEdge(
   let tx: number;
   let ty: number;
   let labelW = 120;
+  let labelAlign: "center" | "left" = "center";
   if (labelBounds) {
     tx = numAttr(labelBounds, "x", 0);
     ty = numAttr(labelBounds, "y", 0);
     const lw = numAttr(labelBounds, "width", 0);
     if (lw > 0) labelW = Math.min(240, lw);
   } else {
-    const mid = (points.length / 2) & ~1;
-    tx = points[mid] - labelW / 2;
-    ty = points[mid + 1] - 18;
+    const anchor = polylineMidpoint(points);
+    if (anchor.horizontal) {
+      tx = anchor.x - labelW / 2;
+      ty = anchor.y - 18;
+    } else {
+      tx = anchor.x + 8;
+      ty = anchor.y - 6;
+      labelAlign = "left";
+    }
   }
   pushItem(sink, {
     kind: "text",
@@ -676,9 +751,54 @@ function emitEdge(
     text: info.name,
     size: 11,
     color: style.textColor,
-    align: "center",
+    align: labelAlign,
     wrap: true
   });
+}
+
+interface ShapeBox {
+  id: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** 计算每个池左侧头部宽度（池内泳道的最左 x 与池左边界之差），用于竖排池名 */
+function collectPoolHeaders(children: XmlElement[], elements: Map<string, BpmnElement>): Map<string, number> {
+  const pools: ShapeBox[] = [];
+  const lanes: ShapeBox[] = [];
+  for (let i = 0; i < children.length; i++) {
+    const child = children[i];
+    if (child.local !== "BPMNShape") continue;
+    const refId = child.attr("bpmnElement") ?? child.attrLocal("bpmnElement") ?? "";
+    const info = elements.get(refId);
+    if (!info || (info.kind !== "pool" && info.kind !== "lane")) continue;
+    const bounds = child.find("Bounds");
+    if (!bounds) continue;
+    const box: ShapeBox = {
+      id: refId,
+      x: numAttr(bounds, "x", 0),
+      y: numAttr(bounds, "y", 0),
+      w: Math.max(1, numAttr(bounds, "width", 0)),
+      h: Math.max(1, numAttr(bounds, "height", 0))
+    };
+    if (info.kind === "pool") pools.push(box);
+    else lanes.push(box);
+  }
+  const headers = new Map<string, number>();
+  for (let i = 0; i < pools.length; i++) {
+    const pool = pools[i];
+    let minX = Infinity;
+    for (let j = 0; j < lanes.length; j++) {
+      const lane = lanes[j];
+      if (lane.x <= pool.x) continue;
+      if (lane.y < pool.y - 1 || lane.y + lane.h > pool.y + pool.h + 1) continue;
+      if (lane.x < minX) minX = lane.x;
+    }
+    if (isFinite(minX) && minX - pool.x >= 16) headers.set(pool.id, minX - pool.x);
+  }
+  return headers;
 }
 
 /** 解析 BPMN 2.0 XML 为统一图表模型（Worker 可执行） */
@@ -712,12 +832,13 @@ export function parseBpmnText(
     if (!plane) continue;
     const sink: ItemSink = { items: [], truncated: false };
     const children = plane.children;
+    const poolHeader = collectPoolHeaders(children, elements);
     for (let j = 0; j < children.length; j++) {
       const child = children[j];
       if (child.local === "BPMNShape") {
         totalShapes++;
         const refId = child.attr("bpmnElement") ?? child.attrLocal("bpmnElement") ?? "";
-        emitShape(child, elements.get(refId), sink);
+        emitShape(child, elements.get(refId), sink, poolHeader.get(refId));
       } else if (child.local === "BPMNEdge") {
         totalShapes++;
         const refId = child.attr("bpmnElement") ?? child.attrLocal("bpmnElement") ?? "";

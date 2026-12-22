@@ -18,6 +18,7 @@
       <bpmn:lane id="Lane_Warehouse" name="仓储">
         <bpmn:flowNodeRef>Gateway_Stock</bpmn:flowNodeRef>
         <bpmn:flowNodeRef>ServiceTask_Reserve</bpmn:flowNodeRef>
+        <bpmn:flowNodeRef>UserTask_Restock</bpmn:flowNodeRef>
         <bpmn:flowNodeRef>SubProcess_Check</bpmn:flowNodeRef>
         <bpmn:flowNodeRef>EndEvent_Done</bpmn:flowNodeRef>
       </bpmn:lane>
@@ -26,23 +27,26 @@
       <bpmn:messageEventDefinition id="MessageEventDef_1" />
     </bpmn:startEvent>
     <bpmn:userTask id="UserTask_Review" name="审核订单" bioc:stroke="#2563eb" bioc:fill="#eff6ff" />
-    <bpmn:exclusiveGateway id="Gateway_Stock" name="有库存？" biographical="false" />
+    <bpmn:exclusiveGateway id="Gateway_Stock" name="有库存？" />
     <bpmn:serviceTask id="ServiceTask_Reserve" name="锁定库存" bioc:stroke="#059669" bioc:fill="#ecfdf5" />
+    <bpmn:userTask id="UserTask_Restock" name="人工补货" />
     <bpmn:subProcess id="SubProcess_Check" name="质检子流程" />
     <bpmn:endEvent id="EndEvent_Done" name="处理完成">
       <bpmn:terminateEventDefinition id="TerminateEventDef_1" />
     </bpmn:endEvent>
     <bpmn:textAnnotation id="TextAnnotation_Note">
-      <bpmn:text>库存不足时转人工补货</bpmn:text>
+      <bpmn:text>库存不足时
+转人工补货</bpmn:text>
     </bpmn:textAnnotation>
     <bpmn:dataObjectReference id="DataObject_Order" name="订单数据" />
     <bpmn:group id="Group_Flow" categoryValueRef="CategoryValue_1" />
     <bpmn:sequenceFlow id="Flow_1" name="提交" sourceRef="StartEvent_Order" targetRef="UserTask_Review" />
     <bpmn:sequenceFlow id="Flow_2" name="通过" sourceRef="UserTask_Review" targetRef="Gateway_Stock" />
     <bpmn:sequenceFlow id="Flow_3" name="是" sourceRef="Gateway_Stock" targetRef="ServiceTask_Reserve" />
-    <bpmn:sequenceFlow id="Flow_4" name="否" sourceRef="Gateway_Stock" targetRef="SubProcess_Check" />
-    <bpmn:sequenceFlow id="Flow_5" sourceRef="ServiceTask_Reserve" targetRef="EndEvent_Done" />
-    <bpmn:sequenceFlow id="Flow_6" sourceRef="SubProcess_Check" targetRef="EndEvent_Done" />
+    <bpmn:sequenceFlow id="Flow_4" name="否" sourceRef="Gateway_Stock" targetRef="UserTask_Restock" />
+    <bpmn:sequenceFlow id="Flow_5" sourceRef="ServiceTask_Reserve" targetRef="SubProcess_Check" />
+    <bpmn:sequenceFlow id="Flow_6" sourceRef="UserTask_Restock" targetRef="SubProcess_Check" />
+    <bpmn:sequenceFlow id="Flow_7" sourceRef="SubProcess_Check" targetRef="EndEvent_Done" />
     <bpmn:association id="Association_Note" sourceRef="TextAnnotation_Note" targetRef="Gateway_Stock" />
   </bpmn:process>
   <bpmndi:BPMNDiagram id="BPMNDiagram_Order" name="订单处理流程">
@@ -57,76 +61,90 @@
         <dc:Bounds x="70" y="260" width="930" height="250" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Group_Flow_di" bpmnElement="Group_Flow">
-        <dc:Bounds x="810" y="285" width="170" height="190" />
+        <dc:Bounds x="890" y="270" width="105" height="130" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="StartEvent_Order_di" bpmnElement="StartEvent_Order">
-        <dc:Bounds x="120" y="120" width="36" height="36" />
+        <dc:Bounds x="110" y="132" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="112" y="162" width="52" height="14" />
+          <dc:Bounds x="102" y="174" width="52" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="UserTask_Review_di" bpmnElement="UserTask_Review">
-        <dc:Bounds x="250" y="98" width="120" height="80" />
+        <dc:Bounds x="230" y="110" width="120" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="Gateway_Stock_di" bpmnElement="Gateway_Stock" isMarkerVisible="true">
-        <dc:Bounds x="450" y="113" width="50" height="50" />
+        <dc:Bounds x="430" y="295" width="50" height="50" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="441" y="170" width="68" height="14" />
+          <dc:Bounds x="370" y="352" width="68" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="ServiceTask_Reserve_di" bpmnElement="ServiceTask_Reserve">
-        <dc:Bounds x="590" y="98" width="120" height="80" />
+        <dc:Bounds x="550" y="280" width="120" height="80" />
+      </bpmndi:BPMNShape>
+      <bpmndi:BPMNShape id="UserTask_Restock_di" bpmnElement="UserTask_Restock">
+        <dc:Bounds x="550" y="410" width="120" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="SubProcess_Check_di" bpmnElement="SubProcess_Check" isExpanded="false">
-        <dc:Bounds x="590" y="350" width="130" height="80" />
+        <dc:Bounds x="750" y="280" width="130" height="80" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="EndEvent_Done_di" bpmnElement="EndEvent_Done">
-        <dc:Bounds x="870" y="372" width="36" height="36" />
+        <dc:Bounds x="925" y="302" width="36" height="36" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="862" y="414" width="52" height="14" />
+          <dc:Bounds x="917" y="344" width="52" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="TextAnnotation_Note_di" bpmnElement="TextAnnotation_Note">
-        <dc:Bounds x="330" y="330" width="130" height="60" />
+        <dc:Bounds x="150" y="298" width="96" height="44" />
       </bpmndi:BPMNShape>
       <bpmndi:BPMNShape id="DataObject_Order_di" bpmnElement="DataObject_Order">
-        <dc:Bounds x="150" y="360" width="36" height="50" />
+        <dc:Bounds x="120" y="400" width="36" height="50" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="138" y="414" width="62" height="14" />
+          <dc:Bounds x="107" y="454" width="62" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNShape>
       <bpmndi:BPMNEdge id="Flow_1_di" bpmnElement="Flow_1">
-        <di:waypoint x="156" y="138" />
-        <di:waypoint x="250" y="138" />
+        <di:waypoint x="146" y="150" />
+        <di:waypoint x="230" y="150" />
         <bpmndi:BPMNLabel>
-          <dc:Bounds x="190" y="120" width="24" height="14" />
+          <dc:Bounds x="176" y="132" width="24" height="14" />
         </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_2_di" bpmnElement="Flow_2">
-        <di:waypoint x="370" y="138" />
-        <di:waypoint x="450" y="138" />
+        <di:waypoint x="350" y="150" />
+        <di:waypoint x="455" y="150" />
+        <di:waypoint x="455" y="295" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="390" y="132" width="24" height="14" />
+        </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_3_di" bpmnElement="Flow_3">
-        <di:waypoint x="500" y="138" />
-        <di:waypoint x="590" y="138" />
+        <di:waypoint x="480" y="320" />
+        <di:waypoint x="550" y="320" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_4_di" bpmnElement="Flow_4">
-        <di:waypoint x="475" y="163" />
-        <di:waypoint x="475" y="390" />
-        <di:waypoint x="590" y="390" />
+        <di:waypoint x="455" y="345" />
+        <di:waypoint x="455" y="450" />
+        <di:waypoint x="550" y="450" />
+        <bpmndi:BPMNLabel>
+          <dc:Bounds x="462" y="410" width="24" height="14" />
+        </bpmndi:BPMNLabel>
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_5_di" bpmnElement="Flow_5">
-        <di:waypoint x="710" y="138" />
-        <di:waypoint x="890" y="138" />
-        <di:waypoint x="890" y="372" />
+        <di:waypoint x="670" y="320" />
+        <di:waypoint x="750" y="320" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Flow_6_di" bpmnElement="Flow_6">
-        <di:waypoint x="720" y="390" />
-        <di:waypoint x="870" y="390" />
+        <di:waypoint x="670" y="450" />
+        <di:waypoint x="815" y="450" />
+        <di:waypoint x="815" y="360" />
+      </bpmndi:BPMNEdge>
+      <bpmndi:BPMNEdge id="Flow_7_di" bpmnElement="Flow_7">
+        <di:waypoint x="880" y="320" />
+        <di:waypoint x="925" y="320" />
       </bpmndi:BPMNEdge>
       <bpmndi:BPMNEdge id="Association_Note_di" bpmnElement="Association_Note">
-        <di:waypoint x="395" y="330" />
-        <di:waypoint x="395" y="280" />
+        <di:waypoint x="246" y="320" />
+        <di:waypoint x="430" y="320" />
       </bpmndi:BPMNEdge>
     </bpmndi:BPMNPlane>
   </bpmndi:BPMNDiagram>
