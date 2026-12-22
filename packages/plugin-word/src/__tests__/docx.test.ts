@@ -1478,6 +1478,6 @@ ${bodyXml}
     expect(p.lineSpacing).toBe(1.5);
     expect(p.defaultSizePt).toBe(12);
     expect(p.runs[0].sizePt).toBe(12);
-    expect(p.runs[0].bold).toBe(false);
+    expect(p.runs[0].bold).toBeUndefined();
   });
 });
