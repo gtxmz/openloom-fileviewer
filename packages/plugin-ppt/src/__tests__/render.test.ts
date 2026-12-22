@@ -209,7 +209,7 @@ class MockImage {
   }
 }
 
-function makeHost(container: HTMLElement, warnings: string[] = []): RenderHost {
+function makeHost(container: HTMLElement, warnings: string[] = [], options: { hideHiddenPages?: boolean } = {}): RenderHost {
   const ac = new AbortController();
   return {
     container,
@@ -220,6 +220,7 @@ function makeHost(container: HTMLElement, warnings: string[] = []): RenderHost {
     warn: (code: string) => {
       warnings.push(code);
     },
+    ...(options.hideHiddenPages !== undefined ? { hideHiddenPages: options.hideHiddenPages } : {}),
     signal: ac.signal
   };
 }
@@ -321,8 +322,8 @@ function makeDoc(): SlideDeckDoc {
   };
 }
 
-function mount(container: HTMLElement, doc: SlideDeckDoc = makeDoc(), warnings: string[] = []) {
-  const renderer = createSlideRenderer(doc, makeHost(container, warnings));
+function mount(container: HTMLElement, doc: SlideDeckDoc = makeDoc(), warnings: string[] = [], options: { hideHiddenPages?: boolean } = {}) {
+  const renderer = createSlideRenderer(doc, makeHost(container, warnings, options));
   return renderer;
 }
 
@@ -1052,6 +1053,51 @@ describe("slide 渲染器", () => {
     expect(container.querySelector("canvas")).toBeNull();
 
     renderer.destroy?.();
+  });
+
+  it("隐藏页默认显示全部；hideHiddenPages 开启后仅显示未隐藏页，全隐藏显示空态", async () => {
+    const makeHiddenDoc = (): SlideDeckDoc => {
+      const doc = makeDoc();
+      doc.pages[1].hidden = true;
+      return doc;
+    };
+
+    // 默认：隐藏页也参与渲染与计数
+    const r1 = mount(container, makeHiddenDoc());
+    r1.render();
+    await flush();
+    expect(pageLabel(container)).toBe("第 1 / 2 页");
+    expect(container.querySelectorAll(".openloom-fileviewer-slide-holder").length).toBe(2);
+    r1.destroy?.();
+
+    // 开启后：隐藏页被过滤，总页数为 1
+    const c2 = document.createElement("div");
+    document.body.appendChild(c2);
+    const beforeTexts = rec.texts.length;
+    const r2 = mount(c2, makeHiddenDoc(), [], { hideHiddenPages: true });
+    r2.render();
+    await flush();
+    expect(pageLabel(c2)).toBe("第 1 / 1 页");
+    expect(c2.querySelectorAll(".openloom-fileviewer-slide-holder").length).toBe(1);
+    expect(rec.texts.slice(beforeTexts).join("")).not.toContain("第二页内容");
+    r2.destroy?.();
+    c2.remove();
+
+    // 全部隐藏：显示空态文案，页码为无页面
+    const c3 = document.createElement("div");
+    document.body.appendChild(c3);
+    const allHidden = makeDoc();
+    allHidden.pages[0].hidden = true;
+    allHidden.pages[1].hidden = true;
+    const r3 = mount(c3, allHidden, [], { hideHiddenPages: true });
+    r3.render();
+    await flush();
+    expect(pageLabel(c3)).toBe("无页面");
+    expect(c3.querySelector(".openloom-fileviewer-slide-empty")?.textContent).toBe("没有可显示的幻灯片");
+    expect(c3.querySelectorAll(".openloom-fileviewer-slide-holder").length).toBe(1);
+    expect(c3.querySelector("canvas")).toBeNull();
+    r3.destroy?.();
+    c3.remove();
   });
 
   it("竖排文本：vert 逐字自上而下排列且多列从右向左；vert270 整体旋转 -90°", async () => {

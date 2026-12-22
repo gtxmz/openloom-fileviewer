@@ -277,10 +277,13 @@ export function createOdfRenderer(doc: OdfDoc, host: RenderHost): Renderer {
   /** ODP：卡片式幻灯片连续滚动视图（所有卡片顺序排布 + 下拉定位） */
   function buildSlide(d: OdfSlideDoc): void {
     body.className = "openloom-fileviewer-odf-body is-slide";
-    const slides = d.slides;
-    if (!slides || slides.length === 0) {
+    const allSlides = d.slides || [];
+    const slides = host.hideHiddenPages === true ? allSlides.filter(s => s.hidden !== true) : allSlides;
+    if (slides.length === 0) {
       toolbar.appendChild(makeEl("span", "openloom-fileviewer-odf-info", "无幻灯片"));
-      body.appendChild(makeEl("div", "openloom-fileviewer-odf-empty", "（演示文稿没有幻灯片）"));
+      body.appendChild(
+        makeEl("div", "openloom-fileviewer-odf-empty", allSlides.length > 0 ? "（没有可显示的幻灯片）" : "（演示文稿没有幻灯片）")
+      );
       return;
     }
     let current = 0;

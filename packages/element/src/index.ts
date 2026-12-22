@@ -305,7 +305,7 @@ export function probeContainerFormats(buf: ArrayBuffer): string[] {
 
 export class OpenLoomFileViewerElement extends HTMLElement {
   static get observedAttributes(): string[] {
-    return ["src", "name", "format", "no-worker", "mobile-toolbar"];
+    return ["src", "name", "format", "no-worker", "mobile-toolbar", "hide-hidden-pages"];
   }
 
   private _pluginEntries: PluginEntry[] = [];
@@ -368,6 +368,15 @@ export class OpenLoomFileViewerElement extends HTMLElement {
     else this.removeAttribute("mobile-toolbar");
   }
 
+  /** 是否隐藏文档中标记为隐藏的页面（默认 false：显示全部页面） */
+  get hideHiddenPages(): boolean {
+    return this.hasAttribute("hide-hidden-pages");
+  }
+  set hideHiddenPages(value: boolean) {
+    if (value) this.setAttribute("hide-hidden-pages", "");
+    else this.removeAttribute("hide-hidden-pages");
+  }
+
   /** 注入自定义插件来源；变更后下次 open 会用新的插件集合重建底层查看器 */
   get plugins(): readonly PluginEntry[] {
     return this._pluginEntries;
@@ -410,7 +419,7 @@ export class OpenLoomFileViewerElement extends HTMLElement {
         this.autoOpenedSrc = newValue;
         void this.open(newValue, this.attributeOpenOptions()).catch(() => {});
       }
-    } else if (attr === "no-worker" || attr === "mobile-toolbar") {
+    } else if (attr === "no-worker" || attr === "mobile-toolbar" || attr === "hide-hidden-pages") {
       this.invalidateViewer(false);
     }
   }
@@ -549,7 +558,8 @@ export class OpenLoomFileViewerElement extends HTMLElement {
     const plugins = [...this.installedPlugins.values()];
     const useWorker = !this.hasAttribute("no-worker");
     const mobileToolbar = this.mobileToolbar;
-    const key = `${useWorker ? "worker" : "main"}|${mobileToolbar ? "mobile-toolbar" : "mobile-no-toolbar"}|${plugins.map(p => p.name).sort().join(",")}`;
+    const hideHiddenPages = this.hideHiddenPages;
+    const key = `${useWorker ? "worker" : "main"}|${mobileToolbar ? "mobile-toolbar" : "mobile-no-toolbar"}|${hideHiddenPages ? "hide-hidden-pages" : "show-hidden-pages"}|${plugins.map(p => p.name).sort().join(",")}`;
     if (this.viewer && this.viewerKey === key) return this.viewer;
     this.disposeViewer();
     if (plugins.length === 0) {
@@ -560,6 +570,7 @@ export class OpenLoomFileViewerElement extends HTMLElement {
       plugins,
       useWorker,
       mobileToolbar,
+      hideHiddenPages,
       limits: this._limits,
       loading: false,
       resolvePlugin: (buf, hint) => this.loadPluginForEmbedded(buf, hint)

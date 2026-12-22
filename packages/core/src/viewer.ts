@@ -218,6 +218,8 @@ export class OpenLoomFileViewer {
     this.currentAbort?.abort();
     const abortCtrl = createAbortController();
     this.currentAbort = abortCtrl;
+    const hideHiddenPages = opts.hideHiddenPages ?? this.hideHiddenPages;
+    this.activeHideHiddenPages = hideHiddenPages;
     const signal = combineSignals(abortCtrl.signal, opts.signal);
     const start = now();
     const warnings: Warning[] = [];
@@ -482,6 +484,7 @@ export class OpenLoomFileViewer {
         plugins: textFallback ? [textPlugin] : [...this.registry.list()],
         useWorker: this.useWorker,
         mobileToolbar: this.mobileToolbar,
+        hideHiddenPages: this.activeHideHiddenPages,
         // 内嵌数据由宿主按已解压字节传入，不再受外层输入大小上限拦截
         limits: { ...this.limits, maxInputBytes: Math.max(this.limits.maxInputBytes, buf.byteLength) },
         resolvePlugin: textFallback ? undefined : this.resolvePlugin

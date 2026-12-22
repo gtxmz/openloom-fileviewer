@@ -137,6 +137,8 @@ interface ParseState {
   warned: Record<string, boolean>;
   /** styles.xml / content.xml 中判定为有序的列表样式名（小写） */
   orderedStyles: Record<string, boolean>;
+  /** content.xml / styles.xml 中 presentation:visibility="hidden" 的 drawing-page 样式名 */
+  hiddenSlideStyles: Record<string, boolean>;
 }
 
 function warnOnce(state: ParseState, code: string, message: string): void {
@@ -267,6 +269,27 @@ function isOrderedList(listEl: XmlElement, state: ParseState): boolean {
   if (!name) return false;
   if (name.indexOf("number") >= 0) return true;
   return state.orderedStyles[name] === true;
+}
+
+/** 递归收集 drawing-page 家族中 presentation:visibility="hidden" 的样式名 */
+function collectHiddenSlideStyles(el: XmlElement, out: Record<string, boolean>): void {
+  for (const child of el.children) {
+    if (child.local === "style" && (child.attrLocal("family") ?? "").trim().toLowerCase() === "drawing-page") {
+      let hidden = false;
+      for (const prop of child.children) {
+        if (prop.local !== "drawing-page-properties") continue;
+        if ((prop.attrLocal("visibility") ?? "").trim().toLowerCase() === "hidden") {
+          hidden = true;
+          break;
+        }
+      }
+      if (hidden) {
+        const name = (child.attrLocal("name") ?? "").trim();
+        if (name) out[name] = true;
+      }
+    }
+    collectHiddenSlideStyles(child, out);
+  }
 }
 
 function parseList(listEl: XmlElement, state: ParseState): OdfListBlock {
@@ -658,7 +681,13 @@ function parseSlideDocument(root: XmlElement, title: string, state: ParseState):
     if (flag.hit) {
       markLimit(state, `单页文本段落超过上限（${MAX_SLIDE_PARAGRAPHS}），超出部分已截断`);
     }
-    slides.push({ name, paragraphs });
+    const styleName = (pageEl.attrLocal("style-name") ?? "").trim();
+    const hidden =
+      (styleName !== "" && state.hiddenSlideStyles[styleName] === true) ||
+      (pageEl.attrLocal("visibility") ?? "").trim().toLowerCase() === "hidden";
+    const slide: OdfSlide = { name, paragraphs };
+    if (hidden) slide.hidden = true;
+    slides.push(slide);
   }
   return {
     format: "odp",
@@ -716,7 +745,8 @@ export function parseOdf(buf: ArrayBuffer, ctx: ParseContext): OdfDoc {
       ctx,
       truncated: false,
       warned: {},
-      orderedStyles: {}
+      orderedStyles: {},
+      hiddenSlideStyles: {}
     };
 
     let format = formatFromMime(mime);
@@ -767,6 +797,19 @@ export function parseOdf(buf: ArrayBuffer, ctx: ParseContext): OdfDoc {
         }
       }
       collectListStyles(content, state.orderedStyles);
+    } else if (format === "odp") {
+      if (zip.has("styles.xml")) {
+        try {
+          const stylesRoot = parseXml(zip.read("styles.xml"), {
+            maxDepth: ctx.limits.maxXmlDepth,
+            maxBytes: ctx.limits.maxXmlBytes
+          });
+          collectHiddenSlideStyles(stylesRoot, state.hiddenSlideStyles);
+        } catch {
+          /* 隐藏页样式仅用于标记隐藏页，解析失败忽略 */
+        }
+      }
+      collectHiddenSlideStyles(content, state.hiddenSlideStyles);
     }
 
     let doc: OdfDoc;

@@ -47,6 +47,9 @@ const RT_DOCUMENT = 1000;
 const RT_DOCUMENT_ATOM = 1001;
 const RT_SLIDE = 1006;
 const RT_SLIDE_PERSIST_ATOM = 1011;
+/** SSSlideInfoAtom：位于 Slide 容器内，effectTransitionFlags 的 bit2 表示隐藏页 */
+const RT_SS_SLIDE_INFO_ATOM = 1017;
+const SLIDE_INFO_HIDDEN_BIT = 1 << 2;
 const RT_PPDRAWING = 1036;
 const RT_SLIDE_LIST_WITH_TEXT = 4080;
 const RT_PERSIST_DIR = 6001;
@@ -797,13 +800,26 @@ function parseSlideAt(ps: PresStream, offset: number, persistId: number | undefi
     if (rec.ver === 0xf) for (const c of childRecords(bytes, rec)) visit(c, depth + 1);
   };
   visit(slideRec, 0);
+  let hidden = false;
+  if (slideRec.ver === 0xf) {
+    for (const child of childRecords(bytes, slideRec)) {
+      if (child.type !== RT_SS_SLIDE_INFO_ATOM) continue;
+      // payload：slideTime(4) + soundIdRef(4) + effectDirection(1) + effectType(1) + flags(2) + speed(1) + unused(3)
+      if (child.dataEnd - child.dataStart >= 12) {
+        const flags = u16(bytes, child.dataStart + 10);
+        if ((flags & SLIDE_INFO_HIDDEN_BIT) !== 0) hidden = true;
+      }
+    }
+  }
   void ctx;
-  return {
+  const page: SlidePage = {
     width: ps.slideSize.w,
     height: ps.slideSize.h,
     background: "#FFFFFF",
     elements
   };
+  if (hidden) page.hidden = true;
+  return page;
 }
 
 export function parsePpt(cfb: CfbReader, ctx: ParseContext): SlideDeckDoc {

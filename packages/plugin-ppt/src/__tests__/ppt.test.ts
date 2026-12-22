@@ -92,7 +92,7 @@ interface ShapeSpec {
   textRef?: number;
 }
 
-function makeSlide(shapes: ShapeSpec[]): Uint8Array {
+function makeSlide(shapes: ShapeSpec[], opts: { hidden?: boolean } = {}): Uint8Array {
   const sps = shapes.map(spec => {
     const fspParts: Uint8Array[] = [u32b(spec.spid)];
     if (spec.flags !== undefined || spec.shapeType !== undefined) {
@@ -127,7 +127,14 @@ function makeSlide(shapes: ShapeSpec[]): Uint8Array {
   });
   const spgr = rec(0xf003, concat(...sps), { ver: 0xf });
   const ppdrawing = rec(1036, spgr, { ver: 0xf });
-  return rec(1006, ppdrawing, { ver: 0xf });
+  const parts: Uint8Array[] = [ppdrawing];
+  if (opts.hidden) {
+    // SSSlideInfoAtom(1017)：16 字节负载，offset 10 处的 effectTransitionFlags 置 HIDDEN_BIT(1 << 2)
+    const info = new Uint8Array(16);
+    new DataView(info.buffer).setUint16(10, 1 << 2, true);
+    parts.push(rec(1017, info));
+  }
+  return rec(1006, concat(...parts), { ver: 0xf });
 }
 
 /** 16 字节 UID 前缀 + 图片负载 */
@@ -317,6 +324,22 @@ describe("ppt 二进制解析", () => {
     expect(detectSlide(toArrayBuffer(buildZip({ "readme.txt": "x" })))).toBe(0);
     // 任意字节 → 0
     expect(detectSlide(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]).buffer)).toBe(0);
+  });
+
+  it("解析 SSSlideInfoAtom 隐藏位为 SlidePage.hidden，普通页不带 hidden 字段", () => {
+    const cfb = makePptCfb({
+      slides: [
+        makeSlide([{ spid: 2, anchor: [60, 60, 600, 180], text: { type: 0, raw: "可见页" } }]),
+        makeSlide([{ spid: 2, anchor: [60, 60, 600, 180], text: { type: 0, raw: "隐藏页" } }], { hidden: true }),
+        makeSlide([{ spid: 2, anchor: [60, 60, 600, 180], text: { type: 0, raw: "可见页 3" } }])
+      ]
+    });
+    const doc = parseDeck(toArrayBuffer(cfb), createCtx());
+    expect(doc.pages).toHaveLength(3);
+    expect(doc.pages[0].hidden).toBeUndefined();
+    expect(doc.pages[1].hidden).toBe(true);
+    expect(doc.pages[2].hidden).toBeUndefined();
+    expect(JSON.parse(JSON.stringify(doc.pages[1])).hidden).toBe(true);
   });
 
   it("解析幻灯片尺寸、文本框、填充/线条/旋转形状与图片", () => {

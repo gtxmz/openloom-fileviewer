@@ -309,4 +309,32 @@ describe("OpenLoom FileViewer 门面", () => {
     expect(seen).toEqual([true]);
     viewer2.destroy();
   });
+
+  it("hideHiddenPages 默认 false，构造选项与 open 选项均透传给 RenderHost", async () => {
+    const hostValues: Array<boolean | undefined> = [];
+    const plugin = createDemoPlugin({
+      createRenderer(doc, host) {
+        hostValues.push(host.hideHiddenPages);
+        return createDemoPlugin().createRenderer(doc, host);
+      }
+    });
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const viewer = new OpenLoomFileViewer({ container, plugins: [plugin], useWorker: false });
+    await viewer.open(demoBuf(" a"), { name: "a.demo" });
+    expect(hostValues).toEqual([false]);
+    // 单次 open 选项可覆盖构造默认（开启 / 再次关闭）
+    await viewer.open(demoBuf(" b"), { name: "b.demo", hideHiddenPages: true });
+    expect(hostValues).toEqual([false, true]);
+    await viewer.open(demoBuf(" c"), { name: "c.demo", hideHiddenPages: false });
+    expect(hostValues).toEqual([false, true, false]);
+    viewer.destroy();
+
+    const container2 = document.createElement("div");
+    document.body.appendChild(container2);
+    const viewer2 = new OpenLoomFileViewer({ container: container2, plugins: [plugin], useWorker: false, hideHiddenPages: true });
+    await viewer2.open(demoBuf(" d"), { name: "d.demo" });
+    expect(hostValues[hostValues.length - 1]).toBe(true);
+    viewer2.destroy();
+  });
 });

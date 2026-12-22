@@ -22,7 +22,7 @@ function toArrayBuffer(bytes: Uint8Array): ArrayBuffer {
 function fakePlugin(
   name: string,
   format: string,
-  opts: { log?: string[]; failParse?: boolean; warnCode?: string } = {}
+  opts: { log?: string[]; failParse?: boolean; warnCode?: string; hosts?: RenderHost[] } = {}
 ): OpenLoomFileViewerPlugin<FakeDoc> {
   const log = opts.log;
   return {
@@ -37,6 +37,7 @@ function fakePlugin(
     },
     createRenderer: (doc, host) => {
       log?.push(`render:${name}`);
+      opts.hosts?.push(host);
       return {
         render() {
           const p = document.createElement("p");
@@ -492,6 +493,28 @@ describe("openloom-fileviewer 元素", () => {
     expect(el.hasAttribute("mobile-toolbar")).toBe(false);
     await el.open(new ArrayBuffer(16), { name: "a.docx" });
     expect(el.querySelector(".openloom-fileviewer-root")?.getAttribute("data-mobile-toolbar")).toBe("off");
+
+    el.destroy();
+    el.remove();
+  });
+
+  it("hide-hidden-pages 属性反射并透传：默认显示全部页面，加属性后透传隐藏页设置", async () => {
+    const hosts: RenderHost[] = [];
+    const el = mount();
+    expect(el.hideHiddenPages).toBe(false);
+    el.plugins = [fakePlugin("fake-slide", "pptx", { hosts })];
+    await el.open(new ArrayBuffer(16), { name: "a.pptx" });
+    expect(hosts[0]?.hideHiddenPages).toBe(false);
+
+    el.hideHiddenPages = true;
+    expect(el.hasAttribute("hide-hidden-pages")).toBe(true);
+    await el.open(new ArrayBuffer(16), { name: "a.pptx" });
+    expect(hosts[1]?.hideHiddenPages).toBe(true);
+
+    el.hideHiddenPages = false;
+    expect(el.hasAttribute("hide-hidden-pages")).toBe(false);
+    await el.open(new ArrayBuffer(16), { name: "a.pptx" });
+    expect(hosts[2]?.hideHiddenPages).toBe(false);
 
     el.destroy();
     el.remove();

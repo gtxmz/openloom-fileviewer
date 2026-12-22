@@ -69,6 +69,8 @@ export interface OdfSheetDoc {
 export interface OdfSlide {
   name: string;
   paragraphs: string[];
+  /** 是否为隐藏页（drawing-page 样式 presentation:visibility="hidden"） */
+  hidden?: boolean;
 }
 
 /** 演示文稿模型（ODP） */

@@ -9,7 +9,7 @@ interface TestHost extends RenderHost {
   warnings: string[];
 }
 
-function makeHost(): TestHost {
+function makeHost(options: { hideHiddenPages?: boolean } = {}): TestHost {
   const container = document.createElement("div");
   const controller = new AbortController();
   const warnings: string[] = [];
@@ -20,6 +20,7 @@ function makeHost(): TestHost {
     warn: (code: string) => {
       warnings.push(code);
     },
+    ...(options.hideHiddenPages !== undefined ? { hideHiddenPages: options.hideHiddenPages } : {}),
     signal: controller.signal
   };
 }
@@ -214,6 +215,53 @@ describe("odf 插件渲染", () => {
     renderer.render();
     expect(host.container.querySelector(".openloom-fileviewer-odf-empty")?.textContent).toContain("没有幻灯片");
     renderer.destroy?.();
+  });
+
+  it("ODP 隐藏页：默认显示全部，hideHiddenPages 开启后仅显示未隐藏页，全隐藏显示空态", () => {
+    const makeDoc = (): OdfSlideDoc =>
+      makeSlideDoc({
+        slides: [
+          { name: "封面", paragraphs: ["第一页文本"] },
+          { name: "隐藏页", paragraphs: ["隐藏页文本"], hidden: true },
+          { name: "尾页", paragraphs: ["尾页文本"] }
+        ]
+      });
+
+    // 默认：显示全部三页
+    const r1 = createOdfRenderer(makeDoc(), host);
+    r1.render();
+    expect(host.container.querySelectorAll(".openloom-fileviewer-odf-slide")).toHaveLength(3);
+    expect(host.container.querySelector(".openloom-fileviewer-odf-page")?.textContent).toBe("第 1 / 3 页");
+    expect(host.container.textContent).toContain("隐藏页文本");
+    r1.destroy?.();
+
+    // 开启：只剩未隐藏页，下拉与卡片同步过滤
+    const hiddenHost = makeHost({ hideHiddenPages: true });
+    document.body.appendChild(hiddenHost.container);
+    const r2 = createOdfRenderer(makeDoc(), hiddenHost);
+    r2.render();
+    const slides = hiddenHost.container.querySelectorAll(".openloom-fileviewer-odf-slide");
+    expect(slides).toHaveLength(2);
+    const select = hiddenHost.container.querySelector<HTMLSelectElement>(".openloom-fileviewer-odf-slide-select");
+    expect(select?.options).toHaveLength(2);
+    expect(select?.options[0].textContent).toBe("第 1 页 · 封面");
+    expect(select?.options[1].textContent).toBe("第 2 页 · 尾页");
+    expect(hiddenHost.container.querySelector(".openloom-fileviewer-odf-page")?.textContent).toBe("第 1 / 2 页");
+    expect(hiddenHost.container.textContent).not.toContain("隐藏页文本");
+    r2.destroy?.();
+
+    // 全部隐藏：空态提示区分于原始无幻灯片
+    const allHiddenHost = makeHost({ hideHiddenPages: true });
+    document.body.appendChild(allHiddenHost.container);
+    const r3 = createOdfRenderer(
+      makeSlideDoc({ slides: [{ name: "隐藏页", paragraphs: ["仅隐藏"], hidden: true }] }),
+      allHiddenHost
+    );
+    r3.render();
+    expect(allHiddenHost.container.querySelector(".openloom-fileviewer-odf-empty")?.textContent).toBe("（没有可显示的幻灯片）");
+    expect(allHiddenHost.container.querySelector(".openloom-fileviewer-odf-info")?.textContent).toBe("无幻灯片");
+    expect(allHiddenHost.container.querySelectorAll(".openloom-fileviewer-odf-slide")).toHaveLength(0);
+    r3.destroy?.();
   });
 
   it("未知视图类型走 host.warn 告警并展示占位", () => {

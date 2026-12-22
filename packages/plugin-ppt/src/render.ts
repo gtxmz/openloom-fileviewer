@@ -1740,7 +1740,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
 
   const images = new Map<string, ImageState>();
   const warnedPresets = new Set<string>();
-  const pages = doc.pages;
+  const pages = host.hideHiddenPages === true ? doc.pages.filter(p => p.hidden !== true) : doc.pages;
   if (current >= pages.length) current = 0;
 
   function setPageLoading(show: boolean): void {

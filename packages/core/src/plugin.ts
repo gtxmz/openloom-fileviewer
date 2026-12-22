@@ -93,6 +93,8 @@ export interface RenderHost {
   readonly name?: string;
   /** 移动端是否显示工具栏（默认 false：隐藏工具栏，多页文件在左下角显示页码） */
   readonly mobileToolbar?: boolean;
+  /** 是否隐藏文档中标记为隐藏的页面（默认 false：显示全部页面；仅对支持隐藏页的演示文稿格式生效） */
+  readonly hideHiddenPages?: boolean;
 }
 
 export interface Renderer {

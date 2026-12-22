@@ -30,6 +30,7 @@ const NS_TEXT = 'xmlns:text="urn:oasis:names:tc:opendocument:xmlns:text:1.0"';
 const NS_TABLE = 'xmlns:table="urn:oasis:names:tc:opendocument:xmlns:table:1.0"';
 const NS_DRAW = 'xmlns:draw="urn:oasis:names:tc:opendocument:xmlns:drawing:1.0"';
 const NS_PRES = 'xmlns:presentation="urn:oasis:names:tc:opendocument:xmlns:presentation:1.0"';
+const NS_STYLE = 'xmlns:style="urn:oasis:names:tc:opendocument:xmlns:style:1.0"';
 const NS_DC = 'xmlns:dc="http://purl.org/dc/elements/1.1/"';
 const NS_META = 'xmlns:meta="urn:oasis:names:tc:opendocument:xmlns:meta:1.0"';
 
@@ -229,6 +230,44 @@ describe("odf 插件解析", () => {
     expect(doc.slides[0]).toEqual({ name: "封面", paragraphs: ["演示标题", "副标题文本"] });
     expect(doc.slides[1]).toEqual({ name: "第二页", paragraphs: ["要点一", "要点二", "表格文本"] });
     expect(warnings).toEqual([]);
+  });
+
+  it("解析 ODP 隐藏页：content.xml 与 styles.xml 中 presentation:visibility=hidden 的 drawing-page 样式", () => {
+    const content = `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-content ${NS_OFFICE} ${NS_DRAW} ${NS_TEXT} ${NS_PRES} ${NS_STYLE} office:version="1.3">
+<office:automatic-styles>
+<style:style style:name="dpVisible" style:family="drawing-page">
+<style:drawing-page-properties presentation:visibility="visible"/>
+</style:style>
+<style:style style:name="dpHidden" style:family="drawing-page">
+<style:drawing-page-properties presentation:visibility="hidden"/>
+</style:style>
+<style:style style:name="dpKeep" style:family="paragraph"/>
+</office:automatic-styles>
+<office:body><office:presentation>
+<draw:page draw:name="可见页" draw:style-name="dpVisible"><draw:frame><draw:text-box><text:p>一</text:p></draw:text-box></draw:frame></draw:page>
+<draw:page draw:name="内容页隐藏" draw:style-name="dpHidden"><draw:frame><draw:text-box><text:p>二</text:p></draw:text-box></draw:frame></draw:page>
+<draw:page draw:name="来自样式文件" draw:style-name="dpHiddenInStyles"><draw:frame><draw:text-box><text:p>三</text:p></draw:text-box></draw:frame></draw:page>
+<draw:page draw:name="无样式页"><draw:frame><draw:text-box><text:p>四</text:p></draw:text-box></draw:frame></draw:page>
+</office:presentation></office:body>
+</office:document-content>`;
+    const styles = `<?xml version="1.0" encoding="UTF-8"?>
+<office:document-styles ${NS_OFFICE} ${NS_STYLE} office:version="1.3">
+<office:styles>
+<style:style style:name="dpHiddenInStyles" style:family="drawing-page">
+<style:drawing-page-properties presentation:visibility="hidden"/>
+</style:style>
+</office:styles>
+</office:document-styles>`;
+    const zip = buildZip({ mimetype: MIME_ODP, "content.xml": content, "styles.xml": styles });
+    const doc = parseOdf(toBuf(zip), makeCtx(undefined)) as OdfSlideDoc;
+    expect(doc.slides).toHaveLength(4);
+    expect(doc.slides[0]).toEqual({ name: "可见页", paragraphs: ["一"] });
+    expect(doc.slides[0].hidden).toBeUndefined();
+    expect(doc.slides[1].hidden).toBe(true);
+    expect(doc.slides[2].hidden).toBe(true);
+    expect(doc.slides[3]).toEqual({ name: "无样式页", paragraphs: ["四"] });
+    expect(doc.slides[3].hidden).toBeUndefined();
   });
 
   it("缺少 mimetype 时按格式提示推断并告警 odf.structure", () => {
