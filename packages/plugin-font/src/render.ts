@@ -31,12 +31,13 @@ function ensureStyle(): void {
 .openloom-fileviewer-font-preview-label { flex:0 0 auto; margin-right:8px; color:#667085; }
 .openloom-fileviewer-font-input { flex:1 1 220px; min-width:0; height:32px; padding:0 10px; border:1px solid #d0d5dd; border-radius:6px; background:#fff; color:#1c2430; font-size:13px; box-sizing:border-box; -webkit-appearance:none; appearance:none; }
 .openloom-fileviewer-font-input:focus { outline:none; border-color:#1a6dff; box-shadow:0 0 0 2px rgba(26,109,255,0.15); }
-.openloom-fileviewer-font-sample { margin-top:12px; padding:14px 12px; min-height:56px; border:1px dashed #d0d5dd; border-radius:6px; background:#f8fafc; color:#101828; font-size:26px; line-height:1.5; word-break:break-word; box-sizing:border-box; }
+/* 32px 对齐 8px 像素网格字体（如 Press Start 2P），在 100%/125%/150%/175%/200% 缩放下均为整数设备像素 */
+.openloom-fileviewer-font-sample { margin-top:12px; padding:14px 12px; min-height:56px; border:1px dashed #d0d5dd; border-radius:6px; background:#f8fafc; color:#101828; font-size:32px; line-height:1.5; word-break:break-word; box-sizing:border-box; }
 .openloom-fileviewer-font-note { margin-top:8px; font-size:12px; color:#b54708; }
 .openloom-fileviewer-font-note:empty { display:none; }
 .openloom-fileviewer-font-cells { display:grid; grid-template-columns:repeat(auto-fill, minmax(64px, 1fr)); gap:6px; }
 .openloom-fileviewer-font-cell { display:flex; flex-direction:column; align-items:center; justify-content:center; min-width:0; padding:6px 4px; border:1px solid #e6eaf0; border-radius:6px; background:#fff; box-sizing:border-box; }
-.openloom-fileviewer-font-char { font-family:${FONT_STACK}; font-size:24px; line-height:1.3; color:#101828; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
+.openloom-fileviewer-font-char { font-family:${FONT_STACK}; font-size:32px; line-height:1.25; color:#101828; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .openloom-fileviewer-font-hex { margin-top:2px; font-size:10px; color:#98a2b3; font-family:ui-monospace,Consolas,"Courier New",monospace; }
 .openloom-fileviewer-font-empty { padding:14px 4px; color:#98a2b3; font-size:13px; }
 @media (max-width: 640px) {
@@ -44,7 +45,7 @@ function ensureStyle(): void {
   .openloom-fileviewer-font-section { padding:10px 10px; margin-bottom:10px; }
   .openloom-fileviewer-font-title { font-size:17px; }
   .openloom-fileviewer-font-input { height:32px; font-size:13px; }
-  .openloom-fileviewer-font-sample { font-size:22px; }
+  .openloom-fileviewer-font-sample { font-size:32px; }
   .openloom-fileviewer-font-cells { grid-template-columns:repeat(auto-fill, minmax(56px, 1fr)); gap:4px; }
   .openloom-fileviewer-font-key { width:92px; }
 }
