@@ -1,13 +1,14 @@
 # OpenLoom FileViewer
 
-浏览器端多格式文件**只读预览**库：支持 Office 文档（xlsx / xls / csv / pptx / ppt / docx / doc / rtf 及其宏/模板/放映变体）、OpenDocument（odt / ods / odp）、PDF / PDF 兼容 AI、OFD / XPS / EPUB、常见图片格式（含 PSD / TGA）、常见压缩包、邮件（eml）、笔记本（ipynb）、音视频、SQLite 数据库、可执行与字节码头信息、字体、图表与思维导图、3D 模型（obj / stl / gltf / glb），以及文本/配置/源码/日志文件的识别、高亮与预览，采用一个主库 + 若干格式插件的架构。解析在 Web Worker 中完成，渲染在主线程，支持主流现代浏览器。
+浏览器端多格式文件**只读预览**库：支持 Office 文档（xlsx / xls / csv / pptx / ppt / docx / doc / rtf 及其宏/模板/放映变体）、OpenDocument（odt / ods / odp）、PDF / PDF 兼容 AI、OFD / XPS / EPUB、常见图片格式（含 PSD / TGA）、常见压缩包、邮件（eml）、笔记本（ipynb）、音视频、SQLite 数据库、可执行与字节码头信息、字体、图表/流程图与思维导图（含 BPMN）、3D 模型（obj / stl / gltf / glb）、DICOM 医疗影像（dcm / dicom），以及文本/配置/源码/日志文件的识别、高亮与预览，采用一个主库 + 若干格式插件的架构。解析在 Web Worker 中完成，渲染在主线程，支持主流现代浏览器。
 
 在线文档：<https://fileviewer.open-loom.com/>
 
 - 许可证：Apache-2.0
 - 运行时依赖：仅 [`fflate`](https://github.com/101arrowz/fflate)（ZIP/GZIP 解压；图表与字体插件的压缩内容解压）与 [`node-unrar-js`](https://github.com/YuJianrong/node-unrar.js)（RAR 解压，仅压缩包插件使用，内联编译自官方 unRAR 6.1.7 的 WASM）；CFB（OLE2）读取、XML 解析、TAR 解析、各格式解析器、排版与渲染全部自研
 - 设计目标：只渲染不编辑；首屏快、大文件不卡顿；未覆盖/损坏元素占位并通过 `warn` 事件可观测
-- 加载与翻页：打开文件从读取数据开始显示旋转加载遮罩直至渲染完成（core `loading: false` 可关闭）；分页渲染时按需显示页面级加载提示；PDF / Word / PPT 工具栏支持输入页码跳转到指定页
+- 加载与翻页：打开文件从读取数据开始显示旋转加载遮罩直至渲染完成（core `loading: false` 可关闭）；分页渲染时按需显示页面级加载提示；多页文档（Word / PDF / PPT / OFD / XPS / ODP / 多页图表）统一采用连续滚动视图，纵向原生滚动翻页；PDF / Word / PPT / OFD / XPS 工具栏支持输入页码跳转到指定页
+- 移动端工具栏：窄屏 / 触控设备默认隐藏各预览工具栏以扩大内容区，多页文件在预览区左下角显示半透明页码角标（1 / 3 形式）；需要工具栏时传 core 选项 `mobileToolbar: true` 或给 `<openloom-fileviewer>` 加 `mobile-toolbar` 属性即可恢复显示（工具栏内页码同步可见，角标随之隐藏）
 - 默认缩放：PDF / PPT / Word / 图片按视口与内容动态决定初始缩放——移动端默认适应窗口；PC 端内容在 100% 下宽或高超过渲染区域对应尺寸的 1.5 倍时默认适应窗口，否则保持 100%，用户手动调整后不再自动覆盖
 
 ## 格式支持
@@ -18,27 +19,28 @@
 | xls（BIFF8 / BIFF5） | `@open-loom.com/fileviewer-plugin-excel` | ✅ 已实现（公式求值、共享公式、条件格式、数据验证、批注、图片与 OLE 预览（BLIP 类型精确映射，含 EMF/WMF/PICT/DIB/TIFF）、图表） |
 | xlsb | `@open-loom.com/fileviewer-plugin-archive` | ⚠️ 部分支持（`.xlsb` 为 ZIP 容器，自动按压缩包目录树浏览包内结构与文本条目；Excel 插件不接管 xlsb，直接解析会抛 `UNSUPPORTED_FORMAT` 并提示暂不支持预览） |
 | csv | `@open-loom.com/fileviewer-plugin-excel` | ✅ 已实现（自动识别逗号 / 制表符 / 分号 / 竖线分隔符，RFC 4180 引号字段与字段内换行，UTF-8 BOM / UTF-16 / GBK 解码，数值识别保留原文，单趟解析仅物化前 200000 行，接入虚拟滚动表格渲染器并复用单元格节点） |
-| pptx / pptm / potm / potx / ppsx | `@open-loom.com/fileviewer-plugin-ppt` | ✅ 已实现（画布渲染，缩放/翻页，文本/全量几何与渐变/图片/表格/组合变换；竖排文本 vert/vert270、形状与文字外阴影/内阴影/光晕、12 个动作按钮精确路径；图表与 SmartArt 真实绘制；OLE 预览图、视频/音频 poster 静态封面与图标） |
+| pptx / pptm / potm / potx / ppsx | `@open-loom.com/fileviewer-plugin-ppt` | ✅ 已实现（画布渲染，连续滚动多页、缩放，文本/全量几何与渐变/图片/表格/组合变换；竖排文本 vert/vert270、形状与文字外阴影/内阴影/光晕、12 个动作按钮精确路径；图表与 SmartArt 真实绘制；OLE 预览图、视频/音频 poster 静态封面与图标） |
 | ppt（PowerPoint 97 二进制） / pps | `@open-loom.com/fileviewer-plugin-ppt` | ✅ 已实现（记录流、文字样式与母版继承、预设几何/渐变/虚线、组合变换、文本阴影与浮雕 2D 近似、BSE 图片映射（EMF/WMF/PICT/DIB/TIFF/OLE 预览）） |
 | docx / docm / dotx / dotm | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（样式继承/列表/表格合并与逐格边框/两端对齐拉伸/图片与浮动绕排/文本框/多节与分栏/页眉页脚/脚注尾注/图表与 SmartArt，分页 DOM 渲染；EMF/WMF/TIFF/SVG 图片与 `w:object`/drawing OLE 预览图） |
 | doc（Word 97 二进制） | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（样式与字体表/9 级列表/合并与逐格边框表格/段落四边框与底纹/两端对齐拉伸/图片与 OLE 预览/脚注尾注/页眉页脚/多节与分栏，分页 DOM 渲染；PICF 支持 PNG/JPEG/GIF/BMP/TIFF/EMF/WMF） |
 | rtf | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（字体表 / 颜色表 / 段落格式与页面设置 / 字符格式与 Unicode 转义 / 基础表格，按 ansicpg 与 `\'hh` 字节解码；内嵌图片与对象跳过并告警，复用分页 DOM 渲染器） |
-| pdf / ai | `@open-loom.com/fileviewer-plugin-pdf` | ✅ 已实现（自研 PDF 解析器 + Canvas 渲染器：交叉引用修复、对象流、内容流指令、矢量路径与填充描边、裁剪、轴向/径向渐变、图像 XObject / SMask / 内联图像、表单 XObject、字体与 ToUnicode 文本；翻页/缩放，旋转页面与透明混合；`.ai` 仅支持 PDF 兼容格式，老版非 PDF 兼容 AI 会报解析失败） |
-| png / jpg / gif / bmp / webp / svg / ico / cur / tiff / emf / wmf / pict / avif / psd / tga | `@open-loom.com/fileviewer-plugin-image` | ✅ 已实现（PNG/JPEG/GIF/BMP/WebP/SVG/ICO/CUR/AVIF 经浏览器原生解码，TIFF 由 core 解码，EMF/WMF/PICT 由 core 图元引擎光栅化；PSD / TGA 由插件自带解码器解码，PSD 支持 8/16 位 RGB / 灰度 / CMYK 合成图（不支持 ZIP 压缩合成图），TGA 支持未压缩与 RLE 的真彩 / 灰度 / 颜色表；缩放预设、旋转 90°、键盘 +/-/0/1/R 与双击切换） |
+| pdf / ai | `@open-loom.com/fileviewer-plugin-pdf` | ✅ 已实现（自研 PDF 解析器 + Canvas 渲染器：交叉引用修复、对象流、内容流指令、矢量路径与填充描边、裁剪、轴向/径向渐变、图像 XObject / SMask / 内联图像、表单 XObject、字体与 ToUnicode 文本；连续滚动多页 / 缩放，旋转页面与透明混合；`.ai` 仅支持 PDF 兼容格式，老版非 PDF 兼容 AI 会报解析失败） |
+| png / jpg / gif / bmp / webp / svg / ico / cur / tiff / emf / wmf / pict / avif / psd / tga | `@open-loom.com/fileviewer-plugin-image` | ✅ 已实现（PNG/JPEG/GIF/BMP/WebP/SVG/ICO/CUR/AVIF 经浏览器原生解码，TIFF 由 core 解码，EMF/WMF/PICT 由 core 图元引擎光栅化；PSD / TGA 由插件自带解码器解码，PSD 支持 8/16 位 RGB / 灰度 / CMYK 合成图（未压缩、PackBits 与 ZIP 含/不含预测压缩），TGA 支持未压缩与 RLE 的真彩 / 灰度 / 颜色表；缩放预设、旋转 90°、键盘 +/-/0/1/R 与双击切换） |
 | zip / rar / tar / gz / tgz | `@open-loom.com/fileviewer-plugin-archive` | ✅ 已实现（左侧目录树 + 右侧预览区，目录树按文件类别显示图标；点击包内文件按需解压并交给宿主匹配插件渲染；未知类型的文本内容自动回退文本预览，其余不支持的文件显示“不支持预览”；ZIP/TAR/TGZ/GZ 自研解析，RAR 经 node-unrar-js 内联 unRAR WASM 解压；7z 暂不支持，仅显示提示） |
 | 文本 / 配置 / 源码 / 日志 | core 内置 `textPlugin` | ✅ 已实现（按内容嗅探判定文本与编码，支持 INI/JSON/SQL/日志与常见编程语言后缀及内容识别高亮；Markdown 默认渲染并可一键切换原文；JSON 自动美化后展示；日志 WARN / ERROR 不同颜色整行高亮并继承续行/堆栈级别；超大文本按限额截断 + 虚拟滚动） |
 | eml | `@open-loom.com/fileviewer-plugin-email` | ✅ 已实现（MIME 解析、主题/收发件人/时间展示、纯文本与 HTML 正文（禁用脚本与外链，内嵌 cid 图片 ≤2MB 转 data URL）、附件列表（单件 >20MB 或合计 >50MB 丢弃数据并告警）、RFC 2047 编码词解码） |
 | ipynb | `@open-loom.com/fileviewer-plugin-notebook` | ✅ 已实现（单元格 Markdown / 代码 / 原始内容渲染、按文档语言高亮（最多 5000 行）、stream / text / error / image 输出（text/html 降级纯文本）、单 cell 与总输出 20MB 限额） |
 | mp3 / wav / ogg / oga / opus / flac / m4a / aac / weba / mp4 / m4v / webm / mov / ogv | `@open-loom.com/fileviewer-plugin-media` | ✅ 已实现（浏览器原生 `<audio>` / `<video>` 播放器，不自动播放，隐藏下载按钮（`controlslist="nodownload"`）；编码是否可播放取决于浏览器原生支持，失败告警 `media.decode` 并显示可读提示） |
-| ofd | `@open-loom.com/fileviewer-plugin-ofd` | ✅ 已实现（自研 OFD 解析与 Canvas 渲染：页面/文本/矢量路径/图片，mm→px 按 96dpi 换算；翻页、缩放与 Ctrl+滚轮；CTM 近似平移缩放并告警，不支持模板页/嵌入字体/渐变/裁剪） |
-| xps / oxps | `@open-loom.com/fileviewer-plugin-xps` | ✅ 已实现（自研 XPS / OpenXPS 解析与 Canvas 渲染：WPF 路径 mini-language、MatrixTransform、文本按系统字体近似；翻页、缩放 30%–400%；忽略图像与复杂变换并告警） |
+| ofd | `@open-loom.com/fileviewer-plugin-ofd` | ✅ 已实现（自研 OFD 解析与 Canvas 渲染：页面/文本/矢量路径/图片，mm→px 按 96dpi 换算；连续滚动多页、缩放与 Ctrl+滚轮；CTM 近似平移缩放并告警，不支持模板页/嵌入字体/渐变/裁剪） |
+| xps / oxps | `@open-loom.com/fileviewer-plugin-xps` | ✅ 已实现（自研 XPS / OpenXPS 解析与 Canvas 渲染：WPF 路径 mini-language、MatrixTransform、文本按系统字体近似；连续滚动多页、缩放 30%–400%；忽略图像与复杂变换并告警） |
 | sqlite / sqlite3 / db / s3db | `@open-loom.com/fileviewer-plugin-sqlite` | ✅ 已实现（纯 JS 只读解析：表列表与数据浏览，UTF-8 / UTF-16 文本、溢出页、INTEGER PRIMARY KEY 补值；每页 500 行分页浏览、每表最多读取 5000 行、单元格超 2000 字符截断；不支持视图/索引/触发器，WITHOUT ROWID 表跳过并告警） |
 | odt / ods / odp | `@open-loom.com/fileviewer-plugin-odf` | ✅ 已实现（自研解析 content.xml / meta.xml：文字文档纸质排版、电子表格网格、演示文稿幻灯片卡片；按 mimetype 识别，缺失时按扩展名推断并告警） |
 | epub | `@open-loom.com/fileviewer-plugin-epub` | ✅ 已实现（ZIP / OPF 解析、白名单章节 XHTML 排版与内嵌图片（单张 5MB / 总量 30MB）、章节导航与纸面阅读视图） |
 | exe / dll / so / dylib / wasm / class / sys / ocx / node | `@open-loom.com/fileviewer-plugin-binary` | ✅ 已实现（仅文件头与元信息只读查看，不执行：PE（COFF/可选头、节表最多 20 个、导入 DLL 最多 50 个）、ELF、Mach-O、WebAssembly 段、Java Class 版本与类名；未知魔数按扩展名回退为 unknown 文档） |
 | ttf / otf / woff | `@open-loom.com/fileviewer-plugin-font` | ✅ 已实现（解析 name / head / maxp / OS/2 / cmap（format 4 / 12，最多 5000 码点），展示元数据、预览文本与前 256 字符表；FontFace 加载失败降级系统字体并告警） |
-| drawio / dio / xmind / excalidraw | `@open-loom.com/fileviewer-plugin-diagram` | ✅ 已实现（drawio 含压缩与 base64、xmind（content.json / content.xml）与 excalidraw 解析 + Canvas 绘制，多页切换与缩放；单页 2000 元素截断，椭圆矩形近似并告警） |
+| drawio / dio / xmind / excalidraw / bpmn | `@open-loom.com/fileviewer-plugin-diagram` | ✅ 已实现（drawio 含压缩与 base64、xmind（content.json / content.xml）、excalidraw 与 BPMN 2.0 解析 + Canvas 绘制，连续滚动多页与缩放；BPMN 基于 BPMNDI 坐标绘制池/泳道、事件/任务/网关/子流程/注释/数据对象/分组与连线，无 DI 坐标时告警跳过；单页 2000 元素截断，椭圆矩形近似并告警） |
 | obj / stl / gltf / glb | `@open-loom.com/fileviewer-plugin-mesh` | ✅ 已实现（OBJ / 二进制与 ASCII STL / glTF（data URI）/ GLB 几何解析 + WebGL1 交互渲染：拖拽旋转、缩放、双击复位；不支持外链缓冲与节点变换并告警，顶点超 65535 无 32 位索引扩展时降级提示） |
+| dcm / dicom | `@open-loom.com/fileviewer-plugin-dicom` | ✅ 已实现（DICOM 标签元数据与像素只读预览：Explicit/Implicit VR LE/BE、Deflated 解压、RLE Lossless 与封装 JPEG Baseline 8 位像素，Canvas 灰度/彩色渲染、帧切换与窗宽窗位调节；JPEG 2000 等未支持传输语法仅保留元数据并经 `dicom.transfer` 告警，最多 256 帧） |
 
 图片格式统一支持 PNG / JPEG / GIF / BMP / WebP / SVG / TIFF（core 内置基线解码）、EMF / WMF（core 内置 MS-EMF / MS-WMF 解析与 Canvas 光栅化，含路径/区域/渐变/位图记录，未识别记录跳过并经 `metafile.record` 告警一次）与 PICT（core 内置 QuickDraw v1/v2 解析与 Canvas 光栅化，未识别 opcode 安全停止并经 `pict.opcode` 告警一次）；独立图片文件预览（`plugin-image`）额外支持 ICO / CUR / AVIF 与插件内解码的 PSD / TGA；Office 内嵌图片与独立图片文件预览共用 core 的这套解码与光栅化能力。
 
@@ -79,10 +81,11 @@
 | `@open-loom.com/fileviewer-plugin-epub` | 电子书插件：EPUB 解析与章节阅读渲染器 |
 | `@open-loom.com/fileviewer-plugin-binary` | 二进制插件：可执行文件与字节码头信息只读解析与展示渲染器 |
 | `@open-loom.com/fileviewer-plugin-font` | 字体插件：字体文件元数据与字符覆盖解析、预览渲染器 |
-| `@open-loom.com/fileviewer-plugin-diagram` | 图表插件：drawio / xmind / excalidraw 解析与 Canvas 渲染器 |
+| `@open-loom.com/fileviewer-plugin-diagram` | 图表插件：drawio / xmind / excalidraw / bpmn 解析与 Canvas 渲染器 |
 | `@open-loom.com/fileviewer-plugin-mesh` | 3D 模型插件：OBJ / STL / glTF / GLB 几何解析与 WebGL 交互渲染器 |
+| `@open-loom.com/fileviewer-plugin-dicom` | 医疗影像插件：DICOM 标签元数据与像素解析 + Canvas 只读渲染器（帧切换、窗宽窗位、元数据面板） |
 | `@open-loom.com/fileviewer-element` | 推荐入口：`<openloom-fileviewer>` Web Component，按格式懒加载对应插件包（文本预览使用 core 内置 `textPlugin`，无需额外插件包） |
-| `@open-loom.com/fileviewer-full` | 聚合包：一次安装即含 `core`、`element` 与全部 18 个格式插件包；主入口注册 `<openloom-fileviewer>`（保持按格式懒加载），`/all` 子入口导出全部插件对象与 `ALL_PLUGINS` |
+| `@open-loom.com/fileviewer-full` | 聚合包：一次安装即含 `core`、`element` 与全部 19 个格式插件包；主入口注册 `<openloom-fileviewer>`（保持按格式懒加载），`/all` 子入口导出全部插件对象与 `ALL_PLUGINS` |
 
 非发布目录：`playground/`（Vite 调试与演示站）、`scripts/`（打包、交付与样本生成脚本）、`test-utils/`（合成 zip/cfb 样本的测试辅助）、`docs/`。
 
@@ -92,7 +95,7 @@
 
 ### 只安装一个包（聚合包 `@open-loom.com/fileviewer-full`）
 
-不想逐个安装插件包时，安装聚合包即可一次带入 `core`、`element` 与全部 18 个格式插件包（`@open-loom.com/fileviewer-full` 依赖全部子包，本身是薄导出层）：
+不想逐个安装插件包时，安装聚合包即可一次带入 `core`、`element` 与全部 19 个格式插件包（`@open-loom.com/fileviewer-full` 依赖全部子包，本身是薄导出层）：
 
 ```ts
 import "@open-loom.com/fileviewer-full"; // 导入即注册 <openloom-fileviewer>，元素用法与 element 完全相同
@@ -127,7 +130,7 @@ el.addEventListener("openloom-fileviewer-warn", e => console.log(e.detail.code, 
 el.addEventListener("openloom-fileviewer-error", e => console.log(e.detail.code, e.detail.message));
 ```
 
-- 属性：`src`（设置/变更自动打开）、`name`（文件名提示）、`format`（显式格式提示）、`no-worker`（关闭 Worker 解析）。
+- 属性：`src`（设置/变更自动打开）、`name`（文件名提示）、`format`（显式格式提示）、`no-worker`（关闭 Worker 解析）、`mobile-toolbar`（移动端显示工具栏，默认隐藏；隐藏时多页文件在左下角显示页码）。
 - 懒加载：按扩展名或容器结构只动态导入命中的插件包——ZIP 条目（Office / ODF / EPUB / OFD / XPS）、CFB 流名、RAR / GZIP / TAR 魔数与 SQLite 魔数；其余插件不下载；文本扩展名与未知后缀的文本内容直接使用 core 内置 `textPlugin`，无需额外插件包；压缩包内被点击的文件也会按格式懒加载对应插件；插件包声明为可选 `peerDependencies`，用到哪个装哪个（完整插件包清单见上方「包结构」）。命中的插件包未安装或加载失败时不回退其他插件，`open()` 以 `UNSUPPORTED_FORMAT` 拒绝并触发 `openloom-fileviewer-error`，错误消息提示「未安装或无法加载 .xxx 格式的预览插件」。
 - 自定义插件：`el.plugins = [myPlugin]`，或 `[{ formats: ["docx"], load: async () => myPlugin }]`（带格式声明的懒加载器优先于内置加载器），也支持无格式信息的加载函数作为兜底。
 - 事件（`CustomEvent`，均冒泡）：`openloom-fileviewer-progress` / `openloom-fileviewer-warn` / `openloom-fileviewer-rendered` / `openloom-fileviewer-error`。
@@ -156,6 +159,7 @@ const result = await viewer.open(fileOrBlobOrUrlOrArrayBuffer, { name: "demo.xls
 ```
 
 - 输入源支持 `File | Blob | ArrayBuffer | ArrayBufferView | Request | string`（`string` 为 URL），支持传入 `AbortSignal` 取消。
+- 移动端工具栏：默认在窄屏 / 触控设备隐藏各插件工具栏，多页文件（PDF / Word / PPT / OFD / XPS / ODF 演示文稿 / 多页图表）在预览区左下角显示页码角标；传入 `mobileToolbar: true` 恢复工具栏显示（element 对应 `mobile-toolbar` 属性）。
 - 需要文本预览时把 core 导出的 `textPlugin` 加入 `plugins` 即可（未注册时，未命中任何插件的格式仍按既有契约抛 `UNSUPPORTED_FORMAT`）：`new OpenLoomFileViewer({ container, plugins: [textPlugin] })`。
 - 每个插件提供 `dist/index.js` 与 `dist/worker.js` 两个入口：`createWorker()` 以 `new URL("./worker.js", import.meta.url)` 定位与 `index.js` 同目录的 `worker.js` 启动解析 Worker（源码直连调试时按 module worker 加载）；无 Worker 环境（如 jsdom/单测）或 Worker 加载失败时自动回退主线程解析。
 - 错误码：`UNSUPPORTED_FORMAT` / `ENCRYPTED` / `CORRUPT` / `LIMIT_EXCEEDED` / `ABORTED` / `PARSE_FAILED`。
@@ -233,7 +237,7 @@ await viewer.open(blob, { name: fileName ?? "attachment.pdf" });
 - 组件卸载时销毁实例：`<openloom-fileviewer>` 调用 `el.destroy()`，直接使用 core 时调用 `viewer.destroy()`；`open()` 重复调用会自动中止上一次未完成的操作，取消会产生 `ABORTED` 错误，示例中已忽略。
 - 本库依赖浏览器 DOM 与 Worker，仅能在客户端运行：Next.js 在组件顶部加 `"use client"`，Nuxt 使用 `<ClientOnly>` / `*.client.vue` 或在 `onMounted` 中动态加载。
 - 插件按需加载：推荐方式下 element 按格式动态导入命中的插件包，只需安装用到的插件包（如仅预览 PDF 与图片时安装 `plugin-pdf`、`plugin-image`）；直接使用 core 时则手动 `import` 所需插件。
-- 聚合包：不想手动挑选插件包时安装 `@open-loom.com/fileviewer-full` 即可（自动带入 core、element 与全部 18 个插件包），导入主入口即注册 `<openloom-fileviewer>`，用法与 element 完全相同；编程式全量插件从 `@open-loom.com/fileviewer-full/all` 导入 `ALL_PLUGINS`。
+- 聚合包：不想手动挑选插件包时安装 `@open-loom.com/fileviewer-full` 即可（自动带入 core、element 与全部 19 个插件包），导入主入口即注册 `<openloom-fileviewer>`，用法与 element 完全相同；编程式全量插件从 `@open-loom.com/fileviewer-full/all` 导入 `ALL_PLUGINS`。
 - Worker 无需额外配置：插件包内的 `dist/worker.js` 与 `dist/index.js` 同目录，打包时保留插件包完整 `dist` 即可；Worker 创建或加载失败会自动回退主线程解析，也可显式传 `useWorker: false`（core）或加 `no-worker` 属性（element）强制主线程解析。
 
 ### 推荐方式：按格式自动懒加载（`@open-loom.com/fileviewer-element`）
@@ -341,7 +345,7 @@ declare module "react" {
       "openloom-fileviewer": React.DetailedHTMLProps<
         React.HTMLAttributes<OpenLoomFileViewerElement>,
         OpenLoomFileViewerElement
-      > & { src?: string; name?: string; format?: string; "no-worker"?: string };
+      > & { src?: string; name?: string; format?: string; "no-worker"?: string; "mobile-toolbar"?: string };
     }
   }
 }
@@ -531,7 +535,7 @@ readSource → sniffContainer（ZIP / OLE2 / 加密检测）→ PluginRegistry.r
 - `@open-loom.com/fileviewer-element` 使用动态 `import()` 懒加载插件，Firefox 需 67+；不经 element、直接使用 core + 插件包时 Firefox 63+ 即可（聚合包 `@open-loom.com/fileviewer-full` 主入口基于 element，Firefox 同样需 67+）。
 - PDF 与独立图片预览不依赖浏览器内置 PDF 查看器：PDF 解析/渲染及 TIFF / EMF / WMF / PICT 解码由插件与 core 自研实现；PNG / JPEG / GIF / BMP / WebP / SVG / ICO / CUR / AVIF 使用浏览器原生图片解码，AVIF 等较新格式需浏览器自身支持（如 Chrome 85+ / Firefox 93+ / Safari 16.1+），不支持时显示解码失败文案并触发 `image.decode`。
 
-移动端：已适配窄屏与触控交互——工具栏自动换行与触控热区放大、窄屏下隐藏键盘快捷键提示、面板惯性滚动、幻灯片与 PDF 支持左右滑动翻页（纵向滑动不误触；放大后横向拖动用于滚动内容、不触发翻页）、PDF 与图片提供工具栏缩放/旋转控件、表格采用原生双向滚动、playground 响应式布局。各查看区会拦截横向滑动到达边缘后的浏览器默认手势，避免 Android Chrome 上「右滑返回上一页」被误触。已在桌面 Chrome 的移动设备模拟视口（390×844，触控/DPR 模拟）下实测；PDF 与图片插件沿用同一套移动端样式规范，尚未单独做移动模拟视口实测；其他浏览器内核与真机尚未逐一实测，遇到问题可按上述兼容措施定位。
+移动端：已适配窄屏与触控交互——**默认隐藏工具栏**以扩大预览区域，多页文件在预览区左下角显示半透明页码角标（仅多页时出现、单页隐藏，`mobileToolbar: true` / `mobile-toolbar` 属性可恢复工具栏）；开启工具栏时自动换行与触控热区放大、窄屏下隐藏键盘快捷键提示、面板惯性滚动；支持双指捏合缩放预览内容（阻止整页缩放；捏合期间只更新画布显示尺寸、手势结束后重绘恢复清晰，缩放跟手）；多页文档（Word / PDF / PPT / OFD / XPS / ODP / 多页图表）统一采用连续纵向滚动浏览（纵向滑动即原生滚动上下翻页，`overscroll-behavior: contain` 防止滚动穿透外层页面）、PDF 与图片提供工具栏缩放/旋转控件、表格采用原生双向滚动、playground 响应式布局。各查看区会拦截横向滑动到达边缘后的浏览器默认手势，避免 Android Chrome 上「右滑返回上一页」被误触。已在桌面 Chrome 的移动设备模拟视口（390×844，触控/DPR 模拟）下实测；PDF 与图片插件沿用同一套移动端样式规范，尚未单独做移动模拟视口实测；其他浏览器内核与真机尚未逐一实测，遇到问题可按上述兼容措施定位。
 
 ## 版本日志
 
@@ -539,23 +543,25 @@ readSource → sniffContainer（ZIP / OLE2 / 加密检测）→ PluginRegistry.r
 
 **新增功能**
 
-- 新增 12 个格式插件包：`plugin-email`（eml 邮件：MIME、正文安全展示与 cid 内嵌图片、附件列表）、`plugin-notebook`（ipynb 笔记本：Markdown / 代码高亮单元格与输出）、`plugin-media`（mp3 / wav / ogg / opus / flac / m4a / aac / weba / mp4 / m4v / webm / mov / ogv 音视频播放）、`plugin-ofd`（OFD 版式文档）、`plugin-xps`（xps / oxps）、`plugin-sqlite`（sqlite / sqlite3 / db / s3db 纯 JS 只读表浏览）、`plugin-odf`（odt / ods / odp）、`plugin-epub`（epub 电子书）、`plugin-binary`（exe / dll / so / dylib / wasm / class 等可执行与字节码头信息，只读不执行）、`plugin-font`（ttf / otf / woff 元数据与字符预览）、`plugin-diagram`（drawio / dio / xmind / excalidraw 多页 Canvas 渲染）、`plugin-mesh`（obj / stl / gltf / glb WebGL 交互渲染）。
-- 新增聚合包 `@open-loom.com/fileviewer-full`：一次安装即含 core、element 与全部 18 个格式插件包；主入口导入即注册 `<openloom-fileviewer>` 并保持按格式懒加载，`/all` 子入口导出全部插件对象与 `ALL_PLUGINS`。
-- 图片插件新增 PSD 与 TGA 解码（PSD 支持 8/16 位 RGB / 灰度 / CMYK 合成图，TGA 支持未压缩与 RLE 真彩 / 灰度 / 颜色表）。
+- 新增 13 个格式插件包：`plugin-email`（eml 邮件：MIME、正文安全展示与 cid 内嵌图片、附件列表）、`plugin-notebook`（ipynb 笔记本：Markdown / 代码高亮单元格与输出）、`plugin-media`（mp3 / wav / ogg / opus / flac / m4a / aac / weba / mp4 / m4v / webm / mov / ogv 音视频播放）、`plugin-ofd`（OFD 版式文档）、`plugin-xps`（xps / oxps）、`plugin-sqlite`（sqlite / sqlite3 / db / s3db 纯 JS 只读表浏览）、`plugin-odf`（odt / ods / odp）、`plugin-epub`（epub 电子书）、`plugin-binary`（exe / dll / so / dylib / wasm / class 等可执行与字节码头信息，只读不执行）、`plugin-font`（ttf / otf / woff 元数据与字符预览）、`plugin-diagram`（drawio / dio / xmind / excalidraw / bpmn 多页 Canvas 渲染）、`plugin-mesh`（obj / stl / gltf / glb WebGL 交互渲染）、`plugin-dicom`（dcm / dicom 医疗影像标签与像素只读预览，支持窗宽窗位与帧切换）。
+- 新增聚合包 `@open-loom.com/fileviewer-full`：一次安装即含 core、element 与全部 19 个格式插件包；主入口导入即注册 `<openloom-fileviewer>` 并保持按格式懒加载，`/all` 子入口导出全部插件对象与 `ALL_PLUGINS`。
+- 图片插件新增 PSD 与 TGA 解码（PSD 支持 8/16 位 RGB / 灰度 / CMYK 合成图（未压缩、PackBits 与 ZIP 含/不含预测压缩），TGA 支持未压缩与 RLE 真彩 / 灰度 / 颜色表）。
 - Office 文档新增宏 / 模板 / 放映变体支持：xlsm / xltx / xltm、pptm / potm / potx / ppsx / pps、docm / dotx / dotm；PDF 插件支持 PDF 兼容的 `.ai`。
 - 文本预览新增 CMake、Terraform (HCL)、Protobuf、GraphQL、Nix、Zig、Solidity、Assembly 语法高亮及对应 Markdown 代码块语言别名；`.gitignore` / `.dockerignore` 等忽略文件按 INI 高亮。
 - 新增根目录静态使用文档页 `index.html`。
 
 **修复与改进**
 
+- 多页文档统一为 Word 式连续滚动视图：PDF / PPT / OFD / XPS / ODP / 多页图表改为多页连续排布、纵向原生滚动翻页；双指缩放期间只更新画布显示尺寸不重绘，手势结束后重绘恢复清晰，大幅提升移动端缩放跟手度；纵向滑动不再触发翻页或被外层页面接管，横向边缘手势仍被拦截避免误触返回。PDF / PPT / OFD / XPS / ODP 工具栏去掉上一页 / 下一页按钮（PC 与移动端一致），改由连续滚动、键盘、页码输入与缩放下拉操作，窄屏工具栏收紧为单行。
+- 移动端预览体验优化：默认隐藏各预览工具栏（core `mobileToolbar: true` / element `mobile-toolbar` 属性可开启），隐藏时多页文件在预览区左下角显示页码角标；移动端控件尺寸缩小；支持双指捏合缩放预览内容而不缩放整页；修复 PDF / PPT 移动端横向滑动翻页失效（放大后横向拖动平移内容不翻页）。
 - 修正 `.xlsb` 识别：不再由表格插件解析，改由压缩包插件按 ZIP 目录树浏览并提示暂不支持直接预览。
 - 调整压缩包插件格式探测权重（ZIP 容器 90），ODF / EPUB / OFD / XPS 等专用 ZIP 容器格式优先由对应插件接管。
-- element 容器探测新增 ZIP 容器细类识别（ODF / EPUB / OFD / XPS），并接入 12 个新增插件与 Office 变体扩展名。
+- element 容器探测新增 ZIP 容器细类识别（ODF / EPUB / OFD / XPS），并接入 13 个新增插件与 Office 变体扩展名。
 - `pnpm pack:all` 打包前自动将所有子包 `package.json` 的版本号同步为根 `package.json` 的版本（升级版本只需改根一处）。
 
 **工程与文档**
 
-- playground 适配全部新增格式与内置样本，改为顶栏 + 样本下拉 + 格式弹层布局；新增 12 个格式的样本生成脚本。
+- playground 适配全部新增格式与内置样本，改为顶栏 + 样本下拉 + 格式弹层布局；新增 13 个格式的样本生成脚本（含 BPMN 与 DICOM 合成样本）。
 - README、`docs/support-matrix.md`（新增插件支持矩阵与移动端适配表）及各插件 README 同步更新。
 
 ### 0.0.2 · 2026-12-21
