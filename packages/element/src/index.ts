@@ -72,29 +72,29 @@ interface BuiltinSpec extends PluginLoaderSpec {
 const BUILTIN_SPECS: BuiltinSpec[] = [
   {
     name: "sheet",
-    formats: ["xlsx", "xls", "csv"],
+    formats: ["xlsx", "xls", "csv", "xlsm", "xltx", "xltm"],
     load: () => import("@open-loom.com/fileviewer-plugin-excel").then(m => m.sheetPlugin)
   },
   {
     name: "slide",
-    formats: ["pptx", "ppt"],
+    formats: ["pptx", "ppt", "pptm", "potm", "potx", "ppsx", "pps"],
     load: () => import("@open-loom.com/fileviewer-plugin-ppt").then(m => m.slidePlugin)
   },
   {
     name: "word",
-    formats: ["docx", "doc", "rtf"],
+    formats: ["docx", "doc", "rtf", "docm", "dotx", "dotm"],
     load: () => import("@open-loom.com/fileviewer-plugin-word").then(m => m.wordPlugin)
   },
   {
     name: "pdf",
-    formats: ["pdf"],
+    formats: ["pdf", "ai"],
     load: () => import("@open-loom.com/fileviewer-plugin-pdf").then(m => m.pdfPlugin)
   },
   {
     name: "image",
     formats: [
       "png", "jpg", "jpeg", "jpe", "jfif", "gif", "bmp", "webp", "svg", "ico", "cur",
-      "tif", "tiff", "emf", "wmf", "pict", "pct", "avif"
+      "tif", "tiff", "emf", "wmf", "pict", "pct", "avif", "psd", "tga"
     ],
     load: () => import("@open-loom.com/fileviewer-plugin-image").then(m => m.imagePlugin)
   },
@@ -102,6 +102,69 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
     name: "archive",
     formats: ["zip", "rar", "tar", "gz", "tgz"],
     load: () => import("@open-loom.com/fileviewer-plugin-archive").then(m => m.archivePlugin)
+  },
+  {
+    name: "email",
+    formats: ["eml"],
+    load: () => import("@open-loom.com/fileviewer-plugin-email").then(m => m.emailPlugin)
+  },
+  {
+    name: "notebook",
+    formats: ["ipynb"],
+    load: () => import("@open-loom.com/fileviewer-plugin-notebook").then(m => m.notebookPlugin)
+  },
+  {
+    name: "media",
+    formats: [
+      "mp3", "wav", "ogg", "oga", "opus", "flac", "m4a", "aac", "weba",
+      "mp4", "m4v", "webm", "mov", "ogv"
+    ],
+    load: () => import("@open-loom.com/fileviewer-plugin-media").then(m => m.mediaPlugin)
+  },
+  {
+    name: "ofd",
+    formats: ["ofd"],
+    load: () => import("@open-loom.com/fileviewer-plugin-ofd").then(m => m.ofdPlugin)
+  },
+  {
+    name: "xps",
+    formats: ["xps", "oxps"],
+    load: () => import("@open-loom.com/fileviewer-plugin-xps").then(m => m.xpsPlugin)
+  },
+  {
+    name: "sqlite",
+    formats: ["sqlite", "sqlite3", "db", "s3db"],
+    load: () => import("@open-loom.com/fileviewer-plugin-sqlite").then(m => m.sqlitePlugin)
+  },
+  {
+    name: "odf",
+    formats: ["odt", "ods", "odp"],
+    load: () => import("@open-loom.com/fileviewer-plugin-odf").then(m => m.odfPlugin)
+  },
+  {
+    name: "epub",
+    formats: ["epub"],
+    load: () => import("@open-loom.com/fileviewer-plugin-epub").then(m => m.epubPlugin)
+  },
+  {
+    name: "binary",
+    formats: ["exe", "dll", "so", "dylib", "wasm", "class", "sys", "ocx", "node"],
+    load: () => import("@open-loom.com/fileviewer-plugin-binary").then(m => m.binaryPlugin)
+  },
+  {
+    name: "font",
+    formats: ["ttf", "otf", "woff"],
+    load: () => import("@open-loom.com/fileviewer-plugin-font").then(m => m.fontPlugin)
+  },
+  {
+    name: "diagram",
+    formats: ["drawio", "dio", "xmind", "excalidraw"],
+    load: () => import("@open-loom.com/fileviewer-plugin-diagram").then(m => m.diagramPlugin)
+  },
+  {
+    name: "mesh",
+    formats: ["obj", "stl", "gltf", "glb"],
+    load: () => import("@open-loom.com/fileviewer-plugin-mesh").then(m => m.meshPlugin)
   },
   {
     name: "text",
@@ -137,8 +200,55 @@ function combineSignals(a: AbortSignal, b?: AbortSignal): AbortSignal {
   return ctrl.signal;
 }
 
+/** 读取 ZIP 中指定小写条目名对应的文本内容（大小写不敏感），缺失或失败返回空串 */
+function zipEntryText(zip: ZipArchive, lowerName: string): string {
+  const entryName = zip.names().find(n => n.replace(/\\/g, "/").toLowerCase() === lowerName);
+  if (!entryName) return "";
+  try {
+    return zip.text(entryName).replace(/^\uFEFF/, "").trim();
+  } catch {
+    return "";
+  }
+}
+
+/** ZIP 容器细类探测：ODF / EPUB / OFD / XPS；无法判定返回 null */
+function probeZipContainer(zip: ZipArchive): string | null {
+  const names = zip.names().map(n => n.replace(/\\/g, "/").toLowerCase());
+  const mime = zipEntryText(zip, "mimetype").toLowerCase();
+  const odfPrefix = "application/vnd.oasis.opendocument.";
+  if (mime.startsWith(odfPrefix)) {
+    const sub = mime.slice(odfPrefix.length);
+    if (sub.startsWith("spreadsheet")) return "ods";
+    if (sub.startsWith("presentation")) return "odp";
+    return "odt";
+  }
+  if (mime === "application/epub+zip") return "epub";
+  if (names.includes("ofd.xml") || names.some(n => n.endsWith("/ofd.xml"))) return "ofd";
+  let hasRels = false;
+  let hasFdseq = false;
+  let hasFpage = false;
+  let hasNamedFdseq = false;
+  for (const n of names) {
+    if (n === "_rels/.rels" || n.endsWith("/_rels/.rels")) hasRels = true;
+    if (n.endsWith(".fdseq")) hasFdseq = true;
+    if (n.endsWith(".fpage")) hasFpage = true;
+    if (n === "fixeddocumentsequence.fdseq" || n.endsWith("/fixeddocumentsequence.fdseq")) hasNamedFdseq = true;
+  }
+  if ((hasRels && (hasFdseq || hasFpage)) || hasNamedFdseq || hasFpage) return "xps";
+  if (names.includes("meta-inf/container.xml") && names.some(n => n.endsWith(".opf"))) return "epub";
+  return null;
+}
+
+function hasAsciiPrefix(bytes: Uint8Array, text: string): boolean {
+  if (bytes.length < text.length) return false;
+  for (let i = 0; i < text.length; i++) {
+    if (bytes[i] !== text.charCodeAt(i)) return false;
+  }
+  return true;
+}
+
 /**
- * 轻量容器探测：只读 ZIP 条目名 / CFB 目录，不解析任何 XML 或数据流。
+ * 轻量容器探测：只读 ZIP 条目名 / mimetype / CFB 目录，不解析任何 XML 或数据流。
  * 返回候选格式标识（按优先级）；无法判定时返回空数组。
  */
 export function probeContainerFormats(buf: ArrayBuffer): string[] {
@@ -149,10 +259,13 @@ export function probeContainerFormats(buf: ArrayBuffer): string[] {
       const names = zip.names().map(n => n.toLowerCase());
       if (names.includes("word/document.xml")) return ["docx"];
       if (names.includes("xl/workbook.xml")) return ["xlsx"];
+      if (names.includes("xl/workbook.bin")) return ["zip"];
       if (names.includes("ppt/presentation.xml")) return ["pptx"];
       if (names.some(n => n.startsWith("word/"))) return ["docx"];
       if (names.some(n => n.startsWith("xl/"))) return ["xlsx"];
       if (names.some(n => n.startsWith("ppt/"))) return ["pptx"];
+      const container = probeZipContainer(zip);
+      if (container) return [container];
     } catch {
       return [];
     }
@@ -178,6 +291,9 @@ export function probeContainerFormats(buf: ArrayBuffer): string[] {
   }
   if (bytes.length >= 262 && bytes[257] === 0x75 && bytes[258] === 0x73 && bytes[259] === 0x74 && bytes[260] === 0x61 && bytes[261] === 0x72) {
     return ["tar"];
+  }
+  if (hasAsciiPrefix(bytes, "SQLite format 3\0")) {
+    return ["sqlite"];
   }
   return [];
 }
@@ -470,10 +586,21 @@ export class OpenLoomFileViewerElement extends HTMLElement {
     return specs;
   }
 
-  private async loadSpec(spec: ResolvedSpec): Promise<OpenLoomFileViewerPlugin<any>> {
+  private async loadSpec(spec: ResolvedSpec, format?: string): Promise<OpenLoomFileViewerPlugin<any>> {
     let plugin = spec.cacheKey ? this.specCache.get(spec.cacheKey) : this.fnCache.get(spec.load);
     if (!plugin) {
-      plugin = await spec.load();
+      try {
+        plugin = await spec.load();
+      } catch (err) {
+        if (err instanceof OpenLoomFileViewerError && err.code === "ABORTED") throw err;
+        const label = format ?? spec.formats[0];
+        const target = label ? ` .${label} 格式的` : "可用的";
+        throw new OpenLoomFileViewerError(
+          "UNSUPPORTED_FORMAT",
+          `未安装或无法加载${target}预览插件，无法打开该文档`,
+          { cause: err }
+        );
+      }
       if (!plugin || typeof plugin.name !== "string" || typeof plugin.parse !== "function" || typeof plugin.createRenderer !== "function") {
         throw new OpenLoomFileViewerError("PARSE_FAILED", "插件加载器返回了无效的插件对象");
       }
@@ -489,14 +616,18 @@ export class OpenLoomFileViewerElement extends HTMLElement {
     const specs = this.collectSpecs();
     const format = hint.ext?.toLowerCase();
     let spec: ResolvedSpec | undefined = format ? specs.find(s => s.formats.includes(format)) : undefined;
+    let matched = spec ? format : undefined;
     if (!spec) {
       for (const probe of probeContainerFormats(buf)) {
         spec = specs.find(s => s.formats.includes(probe));
-        if (spec) break;
+        if (spec) {
+          matched = probe;
+          break;
+        }
       }
     }
     if (!spec) return null;
-    return this.loadSpec(spec);
+    return this.loadSpec(spec, matched);
   }
 
   private async loadPluginsFor(buf: ArrayBuffer, ext: string | undefined, signal: AbortSignal): Promise<void> {
@@ -509,23 +640,23 @@ export class OpenLoomFileViewerElement extends HTMLElement {
       if (!format) return undefined;
       return specs.find(s => !tried.has(s) && s.formats.includes(format));
     };
-    const load = async (spec: ResolvedSpec): Promise<void> => {
+    const load = async (spec: ResolvedSpec, format?: string): Promise<void> => {
       tried.add(spec);
-      await this.loadSpec(spec);
+      await this.loadSpec(spec, format);
       abortIfNeeded();
     };
 
     // 1) 扩展名命中：只加载对应插件包
     const byExt = pickForFormat(ext);
     if (byExt) {
-      await load(byExt);
+      await load(byExt, ext);
       return;
     }
     // 2) 容器结构探测（ZIP 条目 / CFB 流名）
     for (const format of probeContainerFormats(buf)) {
       const hit = pickForFormat(format);
       if (hit) {
-        await load(hit);
+        await load(hit, format);
         return;
       }
     }
@@ -543,7 +674,9 @@ export class OpenLoomFileViewerElement extends HTMLElement {
       }
     }
     if (!anyNew && this.installedPlugins.size === 0) {
-      throw toOpenLoomFileViewerError(lastError ?? new OpenLoomFileViewerError("UNSUPPORTED_FORMAT", "没有匹配该文件格式的插件"), "UNSUPPORTED_FORMAT");
+      throw new OpenLoomFileViewerError("UNSUPPORTED_FORMAT", "未安装或无法加载可用的预览插件，无法打开该文档", {
+        cause: lastError
+      });
     }
   }
 }

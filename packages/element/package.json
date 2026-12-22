@@ -31,7 +31,19 @@
     "@open-loom.com/fileviewer-plugin-pdf": "workspace:*",
     "@open-loom.com/fileviewer-plugin-ppt": "workspace:*",
     "@open-loom.com/fileviewer-plugin-word": "workspace:*",
-    "@open-loom.com/fileviewer-plugin-archive": "workspace:*"
+    "@open-loom.com/fileviewer-plugin-archive": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-email": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-notebook": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-media": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-ofd": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-xps": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-sqlite": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-odf": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-epub": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-binary": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-font": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-diagram": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-mesh": "workspace:*"
   },
   "peerDependenciesMeta": {
     "@open-loom.com/fileviewer-plugin-excel": {
@@ -51,6 +63,42 @@
     },
     "@open-loom.com/fileviewer-plugin-archive": {
       "optional": true
+    },
+    "@open-loom.com/fileviewer-plugin-email": {
+      "optional": true
+    },
+    "@open-loom.com/fileviewer-plugin-notebook": {
+      "optional": true
+    },
+    "@open-loom.com/fileviewer-plugin-media": {
+      "optional": true
+    },
+    "@open-loom.com/fileviewer-plugin-ofd": {
+      "optional": true
+    },
+    "@open-loom.com/fileviewer-plugin-xps": {
+      "optional": true
+    },
+    "@open-loom.com/fileviewer-plugin-sqlite": {
+      "optional": true
+    },
+    "@open-loom.com/fileviewer-plugin-odf": {
+      "optional": true
+    },
+    "@open-loom.com/fileviewer-plugin-epub": {
+      "optional": true
+    },
+    "@open-loom.com/fileviewer-plugin-binary": {
+      "optional": true
+    },
+    "@open-loom.com/fileviewer-plugin-font": {
+      "optional": true
+    },
+    "@open-loom.com/fileviewer-plugin-diagram": {
+      "optional": true
+    },
+    "@open-loom.com/fileviewer-plugin-mesh": {
+      "optional": true
     }
   },
   "devDependencies": {
@@ -61,6 +109,18 @@
     "@open-loom.com/fileviewer-plugin-ppt": "workspace:*",
     "@open-loom.com/fileviewer-plugin-word": "workspace:*",
     "@open-loom.com/fileviewer-plugin-archive": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-email": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-notebook": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-media": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-ofd": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-xps": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-sqlite": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-odf": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-epub": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-binary": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-font": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-diagram": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-mesh": "workspace:*",
     "typescript": "^6.0.3",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"

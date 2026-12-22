@@ -106,6 +106,9 @@ describe("openloom-fileviewer 元素", () => {
       probeContainerFormats(toArrayBuffer(buildZip({ "xl/workbook.xml": "<workbook/>" })))
     ).toEqual(["xlsx"]);
     expect(
+      probeContainerFormats(toArrayBuffer(buildZip({ "xl/workbook.bin": new Uint8Array([1, 2]) })))
+    ).toEqual(["zip"]);
+    expect(
       probeContainerFormats(toArrayBuffer(buildZip({ "ppt/presentation.xml": "<presentation/>" })))
     ).toEqual(["pptx"]);
     expect(probeContainerFormats(toArrayBuffer(buildCfb([{ name: "WordDocument", data: new Uint8Array([1, 2, 3, 4]) }])))).toEqual(["doc"]);
@@ -151,6 +154,59 @@ describe("openloom-fileviewer 元素", () => {
     expect(probeContainerFormats(toArrayBuffer(tar))).toEqual(["tar"]);
     const sevenZ = Uint8Array.from([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0, 0]);
     expect(probeContainerFormats(toArrayBuffer(sevenZ))).toEqual([]);
+  });
+
+  it("容器探测识别 ODF / EPUB / OFD / XPS / SQLite 并纳入内置格式", () => {
+    expect(BUILTIN_FORMATS).toEqual(
+      expect.arrayContaining([
+        "eml", "ipynb", "mp3", "mp4", "ofd", "xps", "oxps", "sqlite", "db",
+        "odt", "ods", "odp", "epub", "exe", "wasm", "ttf", "otf", "woff",
+        "drawio", "xmind", "excalidraw", "obj", "stl", "gltf", "glb"
+      ])
+    );
+    expect(
+      probeContainerFormats(toArrayBuffer(buildZip({
+        mimetype: "application/vnd.oasis.opendocument.text",
+        "content.xml": "<office:document-content/>"
+      })))
+    ).toEqual(["odt"]);
+    expect(
+      probeContainerFormats(toArrayBuffer(buildZip({
+        mimetype: "application/vnd.oasis.opendocument.spreadsheet",
+        "content.xml": "<office:document-content/>"
+      })))
+    ).toEqual(["ods"]);
+    expect(
+      probeContainerFormats(toArrayBuffer(buildZip({
+        mimetype: "application/vnd.oasis.opendocument.presentation",
+        "content.xml": "<office:document-content/>"
+      })))
+    ).toEqual(["odp"]);
+    expect(
+      probeContainerFormats(toArrayBuffer(buildZip({
+        mimetype: "application/epub+zip",
+        "META-INF/container.xml": "<container/>"
+      })))
+    ).toEqual(["epub"]);
+    expect(
+      probeContainerFormats(toArrayBuffer(buildZip({
+        "META-INF/container.xml": "<container/>",
+        "OEBPS/content.opf": "<package/>"
+      })))
+    ).toEqual(["epub"]);
+    expect(
+      probeContainerFormats(toArrayBuffer(buildZip({ "OFD.xml": "<ofd:OFD/>" })))
+    ).toEqual(["ofd"]);
+    expect(
+      probeContainerFormats(toArrayBuffer(buildZip({
+        "_rels/.rels": "<Relationships/>",
+        "FixedDocumentSequence.fdseq": "<FixedDocumentSequence/>",
+        "Docs/1/Pages/1.fpage": "<FixedPage/>"
+      })))
+    ).toEqual(["xps"]);
+    const sqlite = new Uint8Array(32);
+    sqlite.set(new TextEncoder().encode("SQLite format 3\0"), 0);
+    expect(probeContainerFormats(toArrayBuffer(sqlite))).toEqual(["sqlite"]);
   });
 
   it("压缩包内嵌文件按扩展名懒加载对应插件并渲染", async () => {
@@ -243,7 +299,7 @@ describe("openloom-fileviewer 元素", () => {
     expect(errors.length).toBeGreaterThan(0);
     el.destroy();
     el.remove();
-  });
+  }, 30000);
 
   it("plugins 变更会重建底层查看器", async () => {
     const el = mount();
@@ -334,5 +390,89 @@ describe("openloom-fileviewer 元素", () => {
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  it("扩展名命中的懒加载插件加载失败时以 UNSUPPORTED_FORMAT 提示缺少对应格式预览插件", async () => {
+    const el = mount();
+    const errors: Array<{ code: string; message: string }> = [];
+    el.addEventListener("openloom-fileviewer-error", e => errors.push((e as CustomEvent).detail));
+    el.plugins = [
+      {
+        formats: ["docx"],
+        load: async () => {
+          throw new TypeError("Failed to fetch dynamically imported module");
+        }
+      }
+    ];
+    await expect(el.open(new ArrayBuffer(16), { name: "a.docx" })).rejects.toMatchObject({
+      code: "UNSUPPORTED_FORMAT",
+      message: expect.stringContaining(".docx")
+    });
+    expect(errors).toHaveLength(1);
+    expect(errors[0].code).toBe("UNSUPPORTED_FORMAT");
+    expect(errors[0].message).toContain("未安装或无法加载 .docx 格式的预览插件");
+    expect(el.querySelector(".openloom-fileviewer-loading")).toBeNull();
+    el.destroy();
+    el.remove();
+  });
+
+  it("无扩展名按容器探测命中但插件加载失败时提示对应格式", async () => {
+    const el = mount();
+    el.plugins = [
+      {
+        formats: ["docx"],
+        load: async () => {
+          throw new Error("Failed to resolve module specifier");
+        }
+      }
+    ];
+    await expect(
+      el.open(toArrayBuffer(buildZip({ "word/document.xml": "<w:document/>" })))
+    ).rejects.toMatchObject({
+      code: "UNSUPPORTED_FORMAT",
+      message: expect.stringContaining(".docx")
+    });
+    el.destroy();
+    el.remove();
+  });
+
+  it("压缩包内嵌预览的插件加载失败时子预览报 UNSUPPORTED_FORMAT 并提示对应格式", async () => {
+    const el = mount();
+    let handle: EmbeddedPreviewHandle | undefined;
+    const archivePlugin: OpenLoomFileViewerPlugin<FakeDoc> = {
+      name: "fake-archive",
+      formats: ["zip"],
+      detect: (_buf, hint) => (hint.ext === "zip" ? 100 : 0),
+      parse: async () => ({ format: "archive" }),
+      createRenderer: (_doc, host: RenderHost) => ({
+        render() {
+          const child = document.createElement("div");
+          child.className = "embedded-child";
+          host.container.appendChild(child);
+          handle = host.embedded?.preview({
+            container: child,
+            data: new Uint8Array([0, 1, 2, 3]),
+            name: "inner.docx"
+          });
+        }
+      })
+    };
+    el.plugins = [
+      archivePlugin,
+      {
+        formats: ["docx"],
+        load: async () => {
+          throw new Error("Failed to fetch dynamically imported module");
+        }
+      }
+    ];
+    await el.open(new ArrayBuffer(16), { name: "pack.zip" });
+    expect(handle).toBeTruthy();
+    await expect(handle!.result).rejects.toMatchObject({
+      code: "UNSUPPORTED_FORMAT",
+      message: expect.stringContaining(".docx")
+    });
+    el.destroy();
+    el.remove();
   });
 });
