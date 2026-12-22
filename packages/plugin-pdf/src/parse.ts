@@ -43,7 +43,10 @@ export function detectPdf(buf: ArrayBuffer, hint?: DetectHint): number {
   } catch {
     // 读取失败交给扩展名判断
   }
-  if (hint?.ext && hint.ext.toLowerCase() === "pdf") return 1;
+  if (hint?.ext) {
+    const ext = hint.ext.toLowerCase();
+    if (ext === "pdf" || ext === "ai") return 1;
+  }
   return 0;
 }
 
@@ -285,7 +288,7 @@ export function parsePdf(buf: ArrayBuffer, ctx: ParseContext): PdfDoc {
 
   ctx.progress(1, "解析 PDF 完成");
   const doc: PdfDoc = {
-    format: "pdf",
+    format: ctx.format?.toLowerCase() === "ai" ? "ai" : "pdf",
     version: reader.version,
     pageCount: pages.length,
     pages,

@@ -10,11 +10,11 @@ export { parsePpt, pptInternals } from "./ppt/parse";
 export { createSlideRenderer } from "./render";
 
 /**
- * 幻灯片插件：pptx / ppt 只读预览
+ * 幻灯片插件：pptx / ppt 及其宏、模板、放映变体只读预览
  */
 export const slidePlugin: OpenLoomFileViewerPlugin<SlideDeckDoc> = {
   name: "slide",
-  formats: ["pptx", "ppt"],
+  formats: ["pptx", "ppt", "pptm", "potm", "potx", "ppsx", "pps"],
   description: "PowerPoint 演示文稿只读预览",
   detect: buf => detectSlide(buf),
   parse: (buf, ctx) => parseDeck(buf, ctx),

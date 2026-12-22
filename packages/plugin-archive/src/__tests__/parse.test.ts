@@ -230,15 +230,17 @@ describe("PLUGIN_FORMATS", () => {
 });
 
 describe("detectArchive", () => {
-  it("识别 ZIP 魔数", () => {
+  it("识别 ZIP 魔数（权重 90，低于 epub / ofd / odf / xps 等 ZIP 容器专用插件）", () => {
     const zip = buildZip({ "a.txt": "hello" });
-    expect(detectArchive(toBuf(zip))).toBe(100);
+    expect(detectArchive(toBuf(zip))).toBe(90);
   });
 
   it("OOXML ZIP 返回 0 交由 Office 插件处理", () => {
     expect(detectArchive(toBuf(buildZip({ "word/document.xml": "<w/>" })))).toBe(0);
     expect(detectArchive(toBuf(buildZip({ "xl/workbook.xml": "<w/>" })))).toBe(0);
     expect(detectArchive(toBuf(buildZip({ "ppt/presentation.xml": "<p/>" })))).toBe(0);
+    // xlsb 不解析二进制工作簿，按 ZIP 归档浏览
+    expect(detectArchive(toBuf(buildZip({ "xl/workbook.bin": new Uint8Array([1, 2]) })))).toBe(90);
   });
 
   it("识别 RAR / GZIP / TAR / 7z 魔数", () => {

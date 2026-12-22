@@ -17,7 +17,8 @@ export function detectSheet(buf: ArrayBuffer, hint?: { ext?: string }): number {
   try {
     if (isZipMagic(buf)) {
       const zip = new ZipArchive(buf);
-      if (zip.has("xl/workbook.xml") || zip.has("xl/workbook.bin")) return 100;
+      // xlsb 为二进制工作簿（xl/workbook.bin），当前无解析器，不在此抢占，交给归档插件按 ZIP 浏览
+      if (zip.has("xl/workbook.xml")) return 100;
       return 0;
     }
     if (isCfb(buf)) {
@@ -39,6 +40,9 @@ export function parseWorkbook(buf: ArrayBuffer, ctx: ParseContext): WorkbookDoc 
   if (isZipMagic(buf)) {
     const zip = new ZipArchive(buf, ctx.limits);
     if (zip.has("xl/workbook.xml")) return parseXlsx(zip, ctx);
+    if (zip.has("xl/workbook.bin")) {
+      throw new OpenLoomFileViewerError("UNSUPPORTED_FORMAT", "xlsb 二进制工作簿暂不支持预览");
+    }
   }
   if (isCfb(buf)) {
     const cfb = new CfbReader(buf, ctx.limits);

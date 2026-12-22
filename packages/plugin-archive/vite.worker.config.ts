@@ -20,7 +20,6 @@ export default defineConfig((): UserConfig => ({
     rollupOptions: {
       external: () => false,
       output: {
-        inlineDynamicImports: true,
         minify: { compress: true, mangle: true, codegen: true },
         comments: { annotation: true, jsdoc: false, legal: false }
       }

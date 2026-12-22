@@ -21,11 +21,11 @@ export type {
 export { createWordRenderer } from "./render";
 
 /**
- * 文档插件：docx / doc / rtf 只读预览
+ * 文档插件：docx / doc / rtf 及其宏、模板变体只读预览
  */
 export const wordPlugin: OpenLoomFileViewerPlugin<DocDocument> = {
   name: "word",
-  formats: ["docx", "doc", "rtf"],
+  formats: ["docx", "doc", "rtf", "docm", "dotx", "dotm"],
   description: "Word 文档只读预览（分页 DOM 渲染，文字可选中复制）",
   detect: (buf, hint) => {
     const score = detectWord(buf);

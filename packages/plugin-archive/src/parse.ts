@@ -45,10 +45,20 @@ function looksLikeOfficePackage(zip: ZipArchive): boolean {
   if (names.includes("word/document.xml") || names.includes("xl/workbook.xml") || names.includes("ppt/presentation.xml")) {
     return true;
   }
+  // xlsb（二进制工作簿）无解析器，按压缩包浏览其内部结构
+  if (names.includes("xl/workbook.bin")) return false;
   return names.some(n => n.startsWith("word/") || n.startsWith("xl/") || n.startsWith("ppt/"));
 }
 
-/** 格式探测：魔数确认返回 100，扩展名兜底返回 1；OOXML（docx/xlsx/pptx）返回 0 交给对应 Office 插件 */
+/** 扩展名兜底权重 */
+const EXT_FALLBACK_SCORE = 1;
+/**
+ * ZIP 容器权重：低于专用容器格式（epub / odf / ofd / xps / xmind 等权重 100），
+ * 这些格式同以 ZIP 为外层容器，只靠 ZIP 魔数无法区分，需由专用插件按内部结构确认后胜出
+ */
+const ZIP_CONTAINER_SCORE = 90;
+
+/** 格式探测：魔数确认返回 100（ZIP 容器 90），扩展名兜底返回 1；OOXML（docx/xlsx/pptx）返回 0 交给对应 Office 插件 */
 export function detectArchive(buf: ArrayBuffer, hint: { ext?: string } = {}): number {
   try {
     const bytes = new Uint8Array(buf);
@@ -57,16 +67,16 @@ export function detectArchive(buf: ArrayBuffer, hint: { ext?: string } = {}): nu
     if (isZipMagic(bytes)) {
       try {
         const zip = new ZipArchive(buf);
-        return looksLikeOfficePackage(zip) ? 0 : 100;
+        return looksLikeOfficePackage(zip) ? 0 : ZIP_CONTAINER_SCORE;
       } catch {
         // 损坏的 ZIP 仍由压缩包插件接管并给出明确错误
-        return 100;
+        return ZIP_CONTAINER_SCORE;
       }
     }
     if (isGzipMagic(bytes)) return 100;
     if (looksLikeTar(bytes)) return 100;
     const ext = hint.ext?.toLowerCase();
-    if (ext && (PLUGIN_FORMATS as readonly string[]).includes(ext)) return 1;
+    if (ext && (PLUGIN_FORMATS as readonly string[]).includes(ext)) return EXT_FALLBACK_SCORE;
     return 0;
   } catch {
     return 0;

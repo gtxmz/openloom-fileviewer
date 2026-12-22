@@ -132,7 +132,7 @@ export interface PdfPage {
 }
 
 export interface PdfDoc {
-  format: "pdf";
+  format: "pdf" | "ai";
   version?: string;
   pageCount: number;
   pages: PdfPage[];
