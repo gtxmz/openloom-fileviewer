@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 /**
  * 按依赖拓扑序构建并打包所有发布包，tgz 统一输出到仓库根目录 `release/`。
+ * - 打包前先把所有发布包 `package.json` 的 `version` 同步为根 `package.json` 的 `version`（升级版本只需改根一处）
  * - 仅处理 `packages/*` 下非 private 的包
  * - 依赖关系取 dependencies / peerDependencies / optionalDependencies 中指向工作区包的条目
  * - 不访问网络、不上传任何 registry（本地打包验证）
@@ -11,7 +12,7 @@
  */
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 
@@ -72,6 +73,28 @@ function tgzNameOf(name, version) {
   return `${name.replace(/^@/, "").replace("/", "-")}-${version}.tgz`;
 }
 
+function syncVersionsToRoot() {
+  const rootVersion = JSON.parse(readFileSync(join(root, "package.json"), "utf8")).version;
+  if (!rootVersion) throw new Error("根 package.json 缺少 version 字段");
+  const changed = [];
+  for (const entry of readdirSync(packagesDir)) {
+    const pj = join(packagesDir, entry, "package.json");
+    if (!existsSync(pj)) continue;
+    const json = JSON.parse(readFileSync(pj, "utf8"));
+    if (json.private || json.version === rootVersion) continue;
+    changed.push(`${json.name}: ${json.version} -> ${rootVersion}`);
+    json.version = rootVersion;
+    writeFileSync(pj, JSON.stringify(json, null, 2) + "\n");
+  }
+  if (changed.length > 0) {
+    console.log(`子包版本已同步为根 package.json 的版本 ${rootVersion}：`);
+    for (const line of changed) console.log(`  - ${line}`);
+  } else {
+    console.log(`全部子包版本已与根 package.json 一致（${rootVersion}）`);
+  }
+}
+
+syncVersionsToRoot();
 const pkgs = topoSort(readPackages());
 if (pkgs.length === 0) {
   console.error("未在 packages/* 下找到可打包的包");
