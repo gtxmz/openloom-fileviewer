@@ -169,7 +169,7 @@
 | SmartArt | 一级 | `w:drawing` 的 diagram graphic → `r:dm` → `word/diagrams/drawingN.xml` 预渲染形状树（几何 / 填充 / 文本）绘制到 canvas 图块；drawing 缺失或无可用形状时回退 `dataN.xml` 节点文本简易布局块 |
 | 嵌入对象（OLE） | 一级 | `w:object` 优先取 VML `v:imagedata` 预览图（EMF/WMF 由 core metafile 引擎光栅化）；`w:drawing` 的 OLE graphic（含 `mc:AlternateContent` 包裹，Choice 优先、无产出回退 Fallback）优先取 `p:oleObj` / `p:pic` 预览图，按图片参与排版（含浮动定位）；无可用预览图时以 `[嵌入对象]`（可读取 ProgID 时带 ProgID）占位并提示 `word.object` |
 | 图片格式 / 缺失 | — | 容错：外链加载失败、数据损坏或格式未知的图片按占位展示并提示 `word.image` |
-| 渲染 | — | 分页 DOM，每页固定尺寸容器 + 页面虚拟化（仅填充视口附近页，进入视口的页面填充期间显示页面级加载占位）、当前页页码显示与滚动同步、输入页码跳转（回车或点击跳转，越界夹取）、缩放（默认按视口与内容动态判断：移动端或 PC 下页面宽或高超渲染区域 1.5 倍时默认适应窗口，否则 100%；可选适应窗口 / 固定比例）、文字可选中复制 |
+| 渲染 | — | 分页 DOM，每页固定尺寸容器 + 页面虚拟化（仅填充视口附近页，进入视口的页面填充期间显示页面级加载占位）、当前页页码显示与滚动同步、输入页码跳转（回车或点击跳转，越界夹取）、缩放（默认按视口与内容动态判断：移动端或 PC 下页面宽或高超渲染区域 1.5 倍时默认适应窗口，否则 100%；可选适应窗口 / 固定比例）、文字可选中复制；支持双击页间间隙隐藏 / 显示页边距空白（裁剪至每页正文区，间隙光标为上下相向双箭头，随缩放同步） |
 
 ## doc（plugin-word）
 
@@ -188,7 +188,7 @@
 | 换行与分页 | 一级 | 手动换行（`\x0b`）与分页符（`\x0c`） |
 | 图表 / SmartArt | 一级 | 二进制 doc 中通常以 OLE 对象存在：优先取 PICF 预览图（含 EMF/WMF，由 core metafile 引擎光栅化）按图片绘制，否则以占位框呈现并提示 `doc.object` |
 | EMF/WMF 矢量图 | 一级 | 由 core metafile 引擎解析绘制（MS-EMF / MS-WMF 常用绘图、文本、位图，EMF 路径 BeginPath/EndPath/CloseFigure/FillPath/StrokePath/StrokeAndFillPath/AbortPath、EMF/WMF 区域 FillRgn/FrameRgn/InvertRgn/PaintRgn、EMF 渐变 GradientFill、位图 BitBlt/StretchBlt/AlphaBlend 等记录光栅化到 canvas；未识别记录跳过并经 `metafile.record` 一次性告警），PICF 中按 `dxaGoal` / `dyaGoal` 尺寸排版 |
-| 渲染 | — | 与 docx 共用排版引擎与分页 DOM 渲染器（虚拟页、页面级加载占位、滚动同步页码与页码跳转、默认动态缩放、文字可选中） |
+| 渲染 | — | 与 docx 共用排版引擎与分页 DOM 渲染器（虚拟页、页面级加载占位、滚动同步页码与页码跳转、默认动态缩放、文字可选中；支持双击页间间隙隐藏 / 显示页边距空白） |
 
 ## rtf（plugin-word）
 
@@ -201,7 +201,7 @@
 | 文本编码与转义 | 一级 | `\uN` Unicode 与 `\ucN` 回退字符跳过；`\'hh` 与原始字节按 `\ansicpg` 解码（gbk / big5 / shift_jis / euc-kr / utf-8 / windows-*）；`\\` `\{` `\}` `\~` `\_` `\tab` `\line` `\page`；`\binN` 跳过二进制段 |
 | 域与忽略目标 | 一级 | 忽略域指令 `fldinst` 并保留域结果；忽略 `pict` / `object` / `shp` / 样式表 / 文档信息 / 页眉页脚等 destination 与 `{\*...}` 可忽略目标；`\pict` 与 `\object` 各告警一次 `rtf.image` / `rtf.object` |
 | 表格 | 一级 | 基础表格 `\trowd` / `\cellx` / `\cell` / `\row` / `\trrh`：列宽边界、合并列宽、行高、单元格内段落；缺省 `\row` 时按新 `\trowd` 隐式收尾上一行 |
-| 渲染 | — | 复用 docx / doc 共用排版引擎与分页 DOM 渲染器；空文档至少生成一个空段落；非 RTF 输入抛 `UNSUPPORTED_FORMAT` |
+| 渲染 | — | 复用 docx / doc 共用排版引擎与分页 DOM 渲染器；空文档至少生成一个空段落；非 RTF 输入抛 `UNSUPPORTED_FORMAT`；支持双击页间间隙隐藏 / 显示页边距空白 |
 
 ## pdf / ai（plugin-pdf）
 

@@ -8,6 +8,7 @@
 - 运行时依赖：仅 [`fflate`](https://github.com/101arrowz/fflate)（ZIP/GZIP 解压；图表与字体插件的压缩内容解压）与 [`node-unrar-js`](https://github.com/YuJianrong/node-unrar.js)（RAR 解压，仅压缩包插件使用，内联编译自官方 unRAR 6.1.7 的 WASM）；CFB（OLE2）读取、XML 解析、TAR 解析、各格式解析器、排版与渲染全部自研
 - 设计目标：只渲染不编辑；首屏快、大文件不卡顿；未覆盖/损坏元素占位并通过 `warn` 事件可观测
 - 加载与翻页：打开文件从读取数据开始显示旋转加载遮罩直至渲染完成（core `loading: false` 可关闭）；分页渲染时按需显示页面级加载提示；多页文档（Word / PDF / PPT / OFD / XPS / ODP / 多页图表）统一采用连续滚动视图，纵向原生滚动翻页；PDF / Word / PPT / OFD / XPS 工具栏支持输入页码跳转到指定页
+- Word 页间空白：鼠标移到两页之间双击（或聚焦间隙条后按 Enter / 空格）可隐藏 / 显示页面上下页边距空白，隐藏时每页只保留正文区并以 4px 细线分隔、随缩放同步裁剪；间隙处光标为上下相向双箭头（Word 隐藏空白光标样式）
 - 移动端工具栏：窄屏 / 触控设备默认隐藏各预览工具栏以扩大内容区，多页文件在预览区左下角显示半透明页码角标（1 / 3 形式）；需要工具栏时传 core 选项 `mobileToolbar: true` 或给 `<openloom-fileviewer>` 加 `mobile-toolbar` 属性即可恢复显示（工具栏内页码同步可见，角标随之隐藏）
 - 默认缩放：PDF / PPT / Word / 图片按视口与内容动态决定初始缩放——移动端默认适应窗口；PC 端内容在 100% 下宽或高超过渲染区域对应尺寸的 1.5 倍时默认适应窗口，否则保持 100%，用户手动调整后不再自动覆盖
 
@@ -21,9 +22,9 @@
 | csv | `@open-loom.com/fileviewer-plugin-excel` | ✅ 已实现（自动识别逗号 / 制表符 / 分号 / 竖线分隔符，RFC 4180 引号字段与字段内换行，UTF-8 BOM / UTF-16 / GBK 解码，数值识别保留原文，单趟解析仅物化前 200000 行，接入虚拟滚动表格渲染器并复用单元格节点） |
 | pptx / pptm / potm / potx / ppsx | `@open-loom.com/fileviewer-plugin-ppt` | ✅ 已实现（画布渲染，连续滚动多页、缩放，文本/全量几何与渐变/图片/表格/组合变换；竖排文本 vert/vert270、形状与文字外阴影/内阴影/光晕、12 个动作按钮精确路径；图表与 SmartArt 真实绘制；OLE 预览图、视频/音频 poster 静态封面与图标） |
 | ppt（PowerPoint 97 二进制） / pps | `@open-loom.com/fileviewer-plugin-ppt` | ✅ 已实现（记录流、文字样式与母版继承、预设几何/渐变/虚线、组合变换、文本阴影与浮雕 2D 近似、BSE 图片映射（EMF/WMF/PICT/DIB/TIFF/OLE 预览）） |
-| docx / docm / dotx / dotm | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（样式继承/列表/表格合并与逐格边框/两端对齐拉伸/图片与浮动绕排/文本框/多节与分栏/页眉页脚/脚注尾注/图表与 SmartArt，分页 DOM 渲染；EMF/WMF/TIFF/SVG 图片与 `w:object`/drawing OLE 预览图） |
-| doc（Word 97 二进制） | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（样式与字体表/9 级列表/合并与逐格边框表格/段落四边框与底纹/两端对齐拉伸/图片与 OLE 预览/脚注尾注/页眉页脚/多节与分栏，分页 DOM 渲染；PICF 支持 PNG/JPEG/GIF/BMP/TIFF/EMF/WMF） |
-| rtf | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（字体表 / 颜色表 / 段落格式与页面设置 / 字符格式与 Unicode 转义 / 基础表格，按 ansicpg 与 `\'hh` 字节解码；内嵌图片与对象跳过并告警，复用分页 DOM 渲染器） |
+| docx / docm / dotx / dotm | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（样式继承/列表/表格合并与逐格边框/两端对齐拉伸/图片与浮动绕排/文本框/多节与分栏/页眉页脚/脚注尾注/图表与 SmartArt，分页 DOM 渲染（支持双击页间间隙隐藏 / 显示页边距空白；已填充页面灰度抗锯齿消除 Windows ClearType 文字边缘彩边）；EMF/WMF/TIFF/SVG 图片与 `w:object`/drawing OLE 预览图） |
+| doc（Word 97 二进制） | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（样式与字体表/9 级列表/合并与逐格边框表格/段落四边框与底纹/两端对齐拉伸/图片与 OLE 预览/脚注尾注/页眉页脚/多节与分栏，分页 DOM 渲染（支持双击页间间隙隐藏 / 显示页边距空白）；PICF 支持 PNG/JPEG/GIF/BMP/TIFF/EMF/WMF） |
+| rtf | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（字体表 / 颜色表 / 段落格式与页面设置 / 字符格式与 Unicode 转义 / 基础表格，按 ansicpg 与 `\'hh` 字节解码；内嵌图片与对象跳过并告警，复用分页 DOM 渲染器并支持双击页间间隙隐藏 / 显示页边距空白） |
 | pdf / ai | `@open-loom.com/fileviewer-plugin-pdf` | ✅ 已实现（自研 PDF 解析器 + Canvas 渲染器：交叉引用修复、对象流、内容流指令、矢量路径与填充描边、裁剪、轴向/径向渐变、图像 XObject / SMask / 内联图像、表单 XObject、字体与 ToUnicode 文本；连续滚动多页 / 缩放，旋转页面与透明混合；`.ai` 仅支持 PDF 兼容格式，老版非 PDF 兼容 AI 会报解析失败） |
 | png / jpg / gif / bmp / webp / svg / ico / cur / tiff / emf / wmf / pict / avif / psd / tga | `@open-loom.com/fileviewer-plugin-image` | ✅ 已实现（PNG/JPEG/GIF/BMP/WebP/SVG/ICO/CUR/AVIF 经浏览器原生解码，TIFF 由 core 解码，EMF/WMF/PICT 由 core 图元引擎光栅化；PSD / TGA 由插件自带解码器解码，PSD 支持 8/16 位 RGB / 灰度 / CMYK 合成图（未压缩、PackBits 与 ZIP 含/不含预测压缩），TGA 支持未压缩与 RLE 的真彩 / 灰度 / 颜色表；缩放预设、旋转 90°、键盘 +/-/0/1/R 与双击切换） |
 | zip / rar / tar / gz / tgz | `@open-loom.com/fileviewer-plugin-archive` | ✅ 已实现（左侧目录树 + 右侧预览区，目录树按文件类别显示图标；点击包内文件按需解压并交给宿主匹配插件渲染；未知类型的文本内容自动回退文本预览，其余不支持的文件显示“不支持预览”；ZIP/TAR/TGZ/GZ 自研解析，RAR 经 node-unrar-js 内联 unRAR WASM 解压；7z 暂不支持，仅显示提示） |
@@ -552,6 +553,7 @@ readSource → sniffContainer（ZIP / OLE2 / 加密检测）→ PluginRegistry.r
 
 **修复与改进**
 
+- Word 渲染与交互改进：修正单倍行高系数（1.2 → 1.3）解决分页位置偏差；已填充页面启用 `filter: opacity(0.999)` 灰度抗锯齿，消除 Windows ClearType 亚像素文字边缘彩边；新增双击页间间隙隐藏 / 显示页边距空白（隐藏时只保留正文区并以 4px 细线分隔、随缩放同步裁剪，支持聚焦后按 Enter / 空格，间隙光标为上下相向双箭头）。
 - 多页文档统一为 Word 式连续滚动视图：PDF / PPT / OFD / XPS / ODP / 多页图表改为多页连续排布、纵向原生滚动翻页；双指缩放期间只更新画布显示尺寸不重绘，手势结束后重绘恢复清晰，大幅提升移动端缩放跟手度；纵向滑动不再触发翻页或被外层页面接管，横向边缘手势仍被拦截避免误触返回。PDF / PPT / OFD / XPS / ODP 工具栏去掉上一页 / 下一页按钮（PC 与移动端一致），改由连续滚动、键盘、页码输入与缩放下拉操作，窄屏工具栏收紧为单行。
 - 移动端预览体验优化：默认隐藏各预览工具栏（core `mobileToolbar: true` / element `mobile-toolbar` 属性可开启），隐藏时多页文件在预览区左下角显示页码角标；移动端控件尺寸缩小；支持双指捏合缩放预览内容而不缩放整页；修复 PDF / PPT 移动端横向滑动翻页失效（放大后横向拖动平移内容不翻页）。
 - 修正 `.xlsb` 识别：不再由表格插件解析，改由压缩包插件按 ZIP 目录树浏览并提示暂不支持直接预览。
