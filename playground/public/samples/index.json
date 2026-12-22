@@ -216,6 +216,16 @@
       "desc": "矩形、椭圆、文本、直线与箭头；椭圆按外接矩形近似（预期 diagram.ellipse 告警）"
     },
     {
+      "name": "BPMN 工作流（bpmn）",
+      "file": "bpmn-sample.bpmn",
+      "desc": "采购/订单流程：池与双泳道、消息开始事件、用户任务、排他网关、服务任务、折叠子流程、终止结束事件、文本注释、数据对象与分组，带 BPMNDI 坐标"
+    },
+    {
+      "name": "DICOM 医疗影像（dcm）",
+      "file": "dicom-sample.dcm",
+      "desc": "256×256 8 位 CT 风格合成灰度图（Explicit VR Little Endian）：患者/模态/窗宽窗位等标签，可调窗位与窗宽"
+    },
+    {
       "name": "OBJ 三维模型（obj）",
       "file": "mesh-sample.obj",
       "desc": "立方体：v/vt/vn 与 6 个四边形面索引（扇形三角化为 12 个三角面）"

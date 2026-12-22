@@ -14,6 +14,7 @@ import { gzipSync, strToU8, zipSync } from "fflate";
 import { generate as generateMailNoteDb } from "./samples/gen-mail-note-db.mjs";
 import { generate as generateDocs } from "./samples/gen-docs.mjs";
 import { generate as generateCodeGraph } from "./samples/gen-code-graph.mjs";
+import { generate as generateBpmnDicom } from "./samples/gen-bpmn-dicom.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = join(root, "playground", "public", "samples");
@@ -5545,7 +5546,7 @@ const samples = [
 
 /* ───────────────────────── 新插件样本（模块化生成） ───────────────────────── */
 
-const extraResults = [generateMailNoteDb(outDir), generateDocs(outDir), generateCodeGraph(outDir)];
+const extraResults = [generateMailNoteDb(outDir), generateDocs(outDir), generateCodeGraph(outDir), generateBpmnDicom(outDir)];
 const extraEntries = extraResults.flatMap(r => r.entries);
 const extraLogs = extraResults.flatMap(r => r.logs);
 
@@ -5565,7 +5566,8 @@ const extraOrder = [
   "sqlite-sample.sqlite", "epub-sample.epub",
   "binary-sample.exe", "binary-sample.wasm",
   "font-sample.ttf", "font-sample.woff",
-  "diagram-sample.drawio", "xmind-sample.xmind", "diagram-sample.excalidraw",
+  "diagram-sample.drawio", "xmind-sample.xmind", "diagram-sample.excalidraw", "bpmn-sample.bpmn",
+  "dicom-sample.dcm",
   "mesh-sample.obj", "mesh-sample.stl", "mesh-sample.glb"
 ];
 const extraByFile = new Map([...extraEntries, ...downloadedEntries].map(e => [e.file, e]));

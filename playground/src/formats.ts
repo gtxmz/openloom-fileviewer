@@ -11,7 +11,8 @@ export const DATABASE_FORMATS_BRIEF = "数据库类（SQLite）";
 export const EPUB_FORMATS_BRIEF = "电子书类（EPUB）";
 export const BINARY_FORMATS_BRIEF = "可执行与字节码类（EXE / DLL / SO / WASM / CLASS 等）";
 export const FONT_FORMATS_BRIEF = "字体类（TTF / OTF / WOFF）";
-export const DIAGRAM_FORMATS_BRIEF = "图表类（drawio / XMind / Excalidraw）";
+export const DIAGRAM_FORMATS_BRIEF = "图表类（drawio / XMind / Excalidraw / BPMN）";
+export const DICOM_FORMATS_BRIEF = "医疗影像类（DICOM）";
 export const MESH_FORMATS_BRIEF = "3D 模型类（OBJ / STL / glTF / GLB）";
 export const TEXT_FORMATS_BRIEF = "文本类（TXT / JSON / 配置 / SQL / 日志 / Markdown / 源码等）";
 export const IMAGE_FORMATS_BRIEF = "图片类（PNG / JPEG / GIF / BMP / WebP / SVG / ICO / TIFF / PSD / TGA / 图元文件等）";
@@ -51,7 +52,8 @@ export const FORMAT_BRIEF_GROUPS: readonly BriefGroup[] = [
   { formats: ["epub"], brief: EPUB_FORMATS_BRIEF },
   { formats: ["exe", "dll", "so", "dylib", "wasm", "class", "sys", "ocx", "node"], brief: BINARY_FORMATS_BRIEF },
   { formats: ["ttf", "otf", "woff"], brief: FONT_FORMATS_BRIEF },
-  { formats: ["drawio", "dio", "xmind", "excalidraw"], brief: DIAGRAM_FORMATS_BRIEF },
+  { formats: ["drawio", "dio", "xmind", "excalidraw", "bpmn"], brief: DIAGRAM_FORMATS_BRIEF },
+  { formats: ["dcm", "dicom"], brief: DICOM_FORMATS_BRIEF },
   { formats: ["obj", "stl", "gltf", "glb"], brief: MESH_FORMATS_BRIEF },
   { formats: TEXT_PLUGIN_FORMATS, brief: TEXT_FORMATS_BRIEF }
 ];
