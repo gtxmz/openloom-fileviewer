@@ -35,8 +35,8 @@
 | eml | plugin-email | MIME 邮件解析（头部解码、multipart、正文、cid 图片、附件） | 只读邮件视图（头部卡片 + 正文 + 附件列表） | ✅ |
 | ipynb | plugin-notebook | JSON 笔记本解析（单元格、语言、输出） | 单元格流式只读渲染（Markdown / 高亮代码 / 输出） | ✅ |
 | 音视频（mp3/wav/ogg/oga/opus/flac/m4a/aac/weba/mp4/m4v/webm/mov/ogv） | plugin-media | 魔数与扩展名识别（ADTS / MPEG 帧、RIFF、OggS、fLaC、ftyp 等） | 浏览器原生 `<audio>` / `<video>` 播放器（不自动播放） | ✅ |
-| ofd | plugin-ofd | OFD 包解析（OFD.xml / Document.xml / 资源 / 页面坐标与路径） | Canvas 连续滚动多页渲染（缩放、Ctrl+滚轮） | ✅ |
-| xps / oxps | plugin-xps | XPS / OpenXPS OPC 包解析（fdseq / fdoc / fpage、WPF 路径、矩阵变换） | Canvas 连续滚动多页渲染（缩放 30%–400%） | ✅ |
+| ofd | plugin-ofd | OFD 包解析（OFD.xml / Document.xml / 资源 / 页面坐标与路径） | Canvas 连续滚动多页渲染（缩放、Ctrl+滚轮 10% 步进） | ✅ |
+| xps / oxps | plugin-xps | XPS / OpenXPS OPC 包解析（fdseq / fdoc / fpage、WPF 路径、矩阵变换） | Canvas 连续滚动多页渲染（缩放 30%–400%、Ctrl+滚轮 10% 步进） | ✅ |
 | sqlite / sqlite3 / db / s3db | plugin-sqlite | 纯 JS 只读 B-tree 解析（表、记录、溢出页、编码） | 表切换 + 粘性表头表格视图 | ✅ |
 | odt / ods / odp | plugin-odf | OpenDocument 包解析（mimetype / content.xml / meta.xml） | 文字纸质排版 / 表格网格 / 幻灯片卡片（DOM） | ✅ |
 | epub | plugin-epub | ZIP / OPF / 白名单章节 XHTML 与内嵌图片解析 | 工具栏 + 纸面阅读视图（DOM） | ✅ |
@@ -125,6 +125,7 @@
 | 元素 | 支持度 | 说明 |
 |---|---|---|
 | 演示文稿结构 | 一级 | `presentation.xml` 页面尺寸、幻灯片列表与关系、母版 / 版式 / 主题（`clrScheme`、`fontScheme`、颜色映射）；背景按 幻灯片 → 版式 → 母版 继承（纯色 / 渐变 / 图片填充），`showMasterSp` 控制母版与版式形状的显隐 |
+| 隐藏页 | 一级 | 识别 `p:sld show="0"` 并标记该页隐藏；默认仍显示全部页面，开启 core `hideHiddenPages: true`（element `hide-hidden-pages` 属性）后仅显示未隐藏页，工具栏页数 / 页码 / 跳转与连续滚动定位按过滤后的页面计算，全部隐藏时显示空态提示「没有可显示的幻灯片」 |
 | 文本 | 一级 | run 属性继承链（`lstStyle` → 占位符 → run）：字体（`a:latin` 与 `a:ea` 分别保留并按字符归属选区：CJK 字符与含东亚文字段落中的中文通用标点（如 “”‘’—…·）用 ea 字体，西文/数字用 latin 字体，与 PowerPoint 语言规则一致）、字号、粗体/斜体/下划线/删除线、颜色、上/下标、高亮；段落对齐、行距（倍数 / 固定；`lnSpc` < 100% 时行高缩减全部落在基线上方，行顶到基线 = 行高 − 0.2×默认行高，与 PowerPoint 一致）、段前后距（首段段前距不计入，与 PowerPoint 一致）、缩进、项目符号（Wingdings 符号字体字符按字形映射为通用 Unicode 图形，如 n→■、l→●、Ø→➢，符号字形视觉中心对齐首行文字字形视觉中心（兼容 ■ 与汉字重心差异及倍数行距下文字中心低于行盒中线））；占位符样式组：title/ctrTitle 走 `titleStyle`，body/obj/subTitle 等走 `bodyStyle`（副标题由版式 `buNone` 去除项目符号）；`normAutofit` 按 `fontScale` / `lnSpcReduction` 近似缩放；竖排文本 `bodyPr vert`：`vert` / `eaVert` 字符直立逐字自上而下、满列向左换列，`vert270` 整段逆时针旋转 90°（自下而上），保留字号、粗斜体、颜色等 run 样式 |
 | 预设几何 | 一级 | `prstGeom` 全部预设（core 几何库约 290 项，含流程图、标注、星形、齿轮及 12 个 `actionButton*` 动作按钮）与 `avLst` 调节值；未知预设按矩形近似并提示 `slide.shape`（仅新未知预设兜底） |
 | 自定义几何 | 一级 | `custGeom` 路径命令（`moveTo` / `lnTo` / `cubicBezTo` / `quadBezTo` / `arcTo` / `close`）、多路径、`w`/`h` 坐标空间、路径级 `fill`/`stroke` 覆盖 |
@@ -147,6 +148,7 @@
 | 组合 | 一级 | `SpgrContainer` + `FSPGR` 子坐标矩形与分组锚点构造仿射矩阵（含嵌套组合） |
 | 图片 | 一级 | 按 `OfficeArtBStoreContainer(0xF001)` → `BSE(0xF007)` 顺序枚举 BLIP，`pib` 1 基索引精确对应；按 BLIP 类型精确映射：`0xF01A` EMF、`0xF01B` WMF、`0xF01C` PICT（由 core 图元引擎光栅化为 canvas；`0xF01C` BLIP 从 `00 11 02 FF` 标记定位 PICT 起点）、`0xF01D`/`0xF02A` JPEG、`0xF01E` PNG、`0xF01F` DIB（补齐 BMP 文件头）、`0xF029` TIFF（由 core TIFF 解码）；OLE / 图表 / 媒体对象的预览 BLIP 同法按图片绘制；仅损坏或未知数据占位并提示 `slide.image`（每个 deck 一次） |
 | 图表 / OLE / 媒体 | 一级 | 以预览 BLIP 呈现静态外观：图表、OLE 对象、媒体对象的 `pib` 形状按图片绘制（EMF/WMF 预览由 core metafile 光栅化）；不播放音视频 |
+| 隐藏页 | 一级 | 识别 Slide 容器内 `SSSlideInfoAtom`（记录类型 1017）`effectTransitionFlags` 的隐藏位（bit2）并标记该页隐藏；默认仍显示全部页面，开启 core `hideHiddenPages: true`（element `hide-hidden-pages` 属性）后仅显示未隐藏页，页数 / 页码 / 跳转与滚动定位按过滤后的页面计算，全部隐藏时显示空态提示 |
 | 单页失败 | — | 容错：某页解析异常时跳过该页并提示 `slide.page_failed` |
 
 ## docx（plugin-word）
@@ -296,7 +298,7 @@
 | 包结构解析 | 一级 | OFD.xml / Document.xml / 资源（字体、多介质、颜色空间）/ 页面区域与对象（Path / Text / Image）解析；页面尺寸、坐标、线宽、字号以毫米为单位按 96dpi（1mm = 96 / 25.4 px）换算；结构异常提示 `ofd.structure` |
 | 路径与变换 | 二级（近似） | CTM / 边界矩阵变换近似（无法解析提示 `ofd.transform`）；无法解析的路径数据跳过并提示 `ofd.path`；嵌入字体不还原、按系统字体近似（`ofd.font`）；模板页不展开（`ofd.template`） |
 | 图片 | 一级 | 内嵌图片按 MIME 解码后以 Canvas 绘制；缺失 / 损坏 / 超过 20MB 上限跳过并提示 `ofd.image` |
-| 分页与限额 | — | 最多 500 页、每页最多 5000 个对象，超出截断并提示 `ofd.limit`；Canvas 连续滚动多页，单页物理像素超 2400 万时降低绘制精度（`ofd.canvas`）；单页渲染异常显示空白页并提示 `ofd.page`；工具栏缩放（25%–400%、Ctrl+滚轮） |
+| 分页与限额 | — | 最多 500 页、每页最多 5000 个对象，超出截断并提示 `ofd.limit`；Canvas 连续滚动多页，单页物理像素超 2400 万时降低绘制精度（`ofd.canvas`）；单页渲染异常显示空白页并提示 `ofd.page`；工具栏缩放（25%–400%、Ctrl+滚轮 10% 步进） |
 
 ## XPS / OpenXPS（plugin-xps）
 
@@ -305,7 +307,7 @@
 | 格式识别 | 一级 | OPC 签名（`_rels/.rels` 且有 `.fdseq` / `.fpage`，或存在 `FixedDocumentSequence.fdseq` / `.fpage`）权重 100，`xps` / `oxps` 扩展名兜底权重 1 |
 | 包结构解析 | 一级 | FixedDocumentSequence → FixedDocument → FixedPage 导航，解析 WPF 路径、画刷颜色、矩阵变换与 Glyphs 文本；OPC / 文档结构异常提示 `xps.structure` |
 | 路径与文本 | 二级（近似） | Canvas 单页绘制路径与文本图元；文本按系统字体近似、不使用嵌入字形（提示 `xps.glyphs`）；无法解析的路径数据跳过（`xps.path`）；未支持的 XPS 特性（图像、资源引用、裁剪、复杂变换等）跳过并提示 `xps.unsupported` |
-| 限额与渲染 | — | 最多 500 页、每页最多 5000 个元素、嵌套深度受限，超出截断提示 `xps.limit`；画布像素超限降低渲染分辨率（`xps.canvas_limit`）；无法创建画布或渲染异常显示占位 / 空白页并提示 `xps.render_failed`；连续滚动多页、工具栏页码跳转与缩放 30%–400% |
+| 限额与渲染 | — | 最多 500 页、每页最多 5000 个元素、嵌套深度受限，超出截断提示 `xps.limit`；画布像素超限降低渲染分辨率（`xps.canvas_limit`）；无法创建画布或渲染异常显示占位 / 空白页并提示 `xps.render_failed`；连续滚动多页、工具栏页码跳转与缩放 30%–400%（Ctrl+滚轮 10% 步进） |
 
 ## SQLite（plugin-sqlite）
 
@@ -322,6 +324,7 @@
 |---|---|---|
 | 格式识别 | 一级 | `mimetype` 条目前缀 `application/vnd.oasis.opendocument.` 权重 100（按子类型区分 ods / odp / odt），`odt` / `ods` / `odp` 扩展名兜底权重 1 |
 | 内容解析 | 一级 | 解析 `content.xml`：ODT 正文块（标题、段落、列表、表格、图片等基础结构）；ODS 工作表矩阵（多工作表、重复行列展开）；ODP 幻灯片页面文本与元素；结构异常提示 `odf.structure` |
+| 隐藏页（ODP） | 一级 | 从 `content.xml` 与 `styles.xml` 的 drawing-page 样式收集 `presentation:visibility="hidden"`（`style:drawing-page-properties`），按页面 `draw:style-name` 引用标记隐藏页；默认显示全部页面，开启 core `hideHiddenPages: true`（element `hide-hidden-pages` 属性）后仅显示未隐藏页，页码 / 下拉 / 角标按过滤后的页面计算，全部隐藏时显示「（没有可显示的幻灯片）」 |
 | 渲染 | 二级（近似） | ODT 纸张式 DOM 排版 / ODS 网格表格 / ODP 连续滚动幻灯片卡片（页面下拉定位）；复杂样式继承、页眉页脚、批注、嵌入对象等简化或跳过；渲染异常提示 `odf.render` |
 | 限额 | — | 文本段 20 万字符、文本块 5000、列表条目 1000、表格 1000×200、工作表 64 张 / 每表 2000×200 且总单元格 50 万、幻灯片 200 页等上限，超出截断并提示 `odf.limit` |
 
@@ -357,7 +360,7 @@
 | 格式识别 | 一级 | XMind ZIP 容器（`content.json` / `content.xml`）权重 100；drawio XML（`mxfile` / `mxGraphModel`）、Excalidraw JSON（`"excalidraw"`）与 BPMN 2.0 XML（BPMN MODEL 命名空间 + `definitions` 根元素）权重 90；`drawio` / `dio` / `xmind` / `excalidraw` / `bpmn` 扩展名兜底权重 1 |
 | 格式解析 | 一级 | drawio（支持压缩 / base64 内容解压）、XMind（节点树布局）、Excalidraw（元素 JSON）统一为页面模型（矩形、椭圆、连线、文字）；节点缺少坐标按网格自动布局（`diagram.layout`），连线缺少有效端点忽略（`diagram.edge`） |
 | BPMN 2.0 | 一级 | 基于 BPMNDI 的 `BPMNShape`（`dc:Bounds`）与 `BPMNEdge`（`di:waypoint`）坐标绘制：池 / 泳道（底层矩形）、开始/中间/结束/边界事件（椭圆 + 事件符号）、任务（用户/服务/脚本/发送/接收/人工/业务规则标记）、调用活动、网关（排他/并行/包容/事件/复杂）、折叠与展开子流程、文本注释（括号线 + 文本）、数据对象 / 数据存储、分组、序列流（实心箭头）/ 消息流（虚线线形箭头）/ 关联（虚线无箭头）；标签优先取 `BPMNLabel` 的 `Bounds`，缺失时取连线中点上方；支持 bpmn.io `bioc` 颜色扩展（BPMNShape 优先，语义元素兜底）；缺少 `BPMNDiagram` 或坐标时跳过绘制并提示 `diagram.layout` |
-| 渲染 | 二级（近似） | Canvas 连续滚动多页绘制（纵向原生滚动）；椭圆按外接矩形近似并提示 `diagram.ellipse`（BPMN 事件直接按椭圆绘制）；工具栏页面下拉定位、缩放（10%–800%，步进 1.25）与适应窗口；渲染异常提示 `diagram.render` |
+| 渲染 | 二级（近似） | Canvas 连续滚动多页绘制（纵向原生滚动）；椭圆按外接矩形近似并提示 `diagram.ellipse`（BPMN 事件直接按椭圆绘制）；工具栏页面下拉定位、缩放（10%–800%，步进 1.25，Ctrl+滚轮 10% 步进）与适应窗口；渲染异常提示 `diagram.render` |
 | 限额 | — | 单页最多 2000 个元素、XMind 主题最多 1500 个节点，超出截断并提示 `diagram.limit`（BPMN 同样受单页 2000 元素上限约束） |
 
 ## 3D 模型（plugin-mesh）
@@ -409,13 +412,15 @@
 - **OFD 范围边界**：CTM / 边界矩阵、嵌入字体、路径与模板页按近似或跳过处理（`ofd.transform` / `ofd.font` / `ofd.path` / `ofd.template`）；渐变、裁剪等复杂效果简化；最多 500 页、每页 5000 个对象、单图 20MB 上限。
 - **XPS 范围边界**：仅解析路径、文本与基础画刷，文本按系统字体近似（不还原嵌入字形）；图像、ResourceDictionary、裁剪与部分变换等未支持特性跳过并提示 `xps.unsupported`；不支持 ZIP64 与加密包；最多 500 页、每页 5000 个元素。
 - **SQLite 范围边界**：仅只读展示表数据，不展示视图 / 索引 / 触发器，不执行 SQL；`WITHOUT ROWID` 表跳过；每表最多读取 5000 行并按每页 500 行分页展示（只渲染当前页）、单元格 2000 字符、最多 100 张表、master 5000 行、全库 20000 行与累计读取页数限额；非 SQLite / 损坏文件按错误码抛出（`UNSUPPORTED_FORMAT` / `CORRUPT`）。
-- **OpenDocument 范围边界**：按 `mimetype` 识别文档类型、缺失时按扩展名兜底；仅解析 `content.xml` 的正文块 / 工作表矩阵 / 幻灯片文本与基础结构，不还原完整样式继承、页眉页脚、批注与嵌入对象；各项数量超限截断并告警。
+- **OpenDocument 范围边界**：按 `mimetype` 识别文档类型、缺失时按扩展名兜底；仅解析 `content.xml` 的正文块 / 工作表矩阵 / 幻灯片文本与基础结构，不还原完整样式继承、页眉页脚、批注与嵌入对象；ODP 隐藏页仅识别 drawing-page 样式的 `presentation:visibility="hidden"`（含 `styles.xml` 中的样式定义），其余显示属性简化忽略；各项数量超限截断并告警。
+- **隐藏页范围边界**：页面级隐藏仅适用于 PPTX（含 pptm / potm / potx / ppsx）、二进制 PPT（含 pps）与 ODP 演示文稿；Excel 仅支持隐藏行 / 隐藏列（非页面隐藏）、EPUB 暂未处理 `spine linear="no"`、PDF / OFD / XPS / Word / RTF 等无页面级隐藏语义，均不受 `hideHiddenPages` 影响。默认显示全部页面（含隐藏页），仅当显式传入 `hideHiddenPages: true` / `hide-hidden-pages` 属性或勾选 playground「仅显示未隐藏页面」开关后才过滤隐藏页。
 - **EPUB 范围边界**：仅渲染 spine 指向的白名单章节，XHTML 按标签白名单简化（不加载脚本、外部样式与远程资源）；内嵌图片单张 5MB / 总量 30MB 上限；不解析 DRM 加密书籍与复杂媒体叠层。
 - **可执行与字节码范围边界**：仅静态解析文件头、节 / 段、导入表与基础信息，不执行、不反汇编、不解析调试符号；节表最多 20 节、PE 导入 DLL 最多 50 个；PE / WASM 异常按告警码降级展示可读部分。
 - **字体范围边界**：仅解析基础表（name / head / maxp / OS/2 / cmap），WOFF 表数据经 fflate 解压；码点上限 5000、字符表展示前 256 字符；预览字体依赖 FontFace API，不支持或加载失败时降级系统字体并告警。
 - **图表范围边界**：覆盖 drawio / XMind / Excalidraw 的矩形、椭圆、连线与文字等基础元素；椭圆按外接矩形近似、未识别的样式 / 图标 / 图片元素跳过；BPMN 2.0 仅按 BPMNDI 坐标还原，不自动布局（缺少 DI 坐标时跳过并告警 `diagram.layout`），不支持附件、消息、数据关联的图标样式与 BPMNLabel 的自动避让，仅解析常见事件 / 任务 / 网关 / 子流程 / 注释 / 数据对象 / 分组 / 池与泳道；单页 2000 元素、XMind 主题 1500 节点上限。
 - **DICOM 范围边界**：仅只读预览标签元数据与单帧/多帧图像，不解析序列嵌套（SQ）、私有标签、结构化报告（SR）、波形（ECG）与 DICOMDIR 目录；JPEG Extended / JPEG Lossless / JPEG-LS / JPEG 2000 / HTJ2K / MPEG 等压缩像素不渲染，仅展示元数据并告警 `dicom.transfer`；不支持多窗口预设切换（仅取首个 WindowCenter/WindowWidth）、测量标注、缩放平移与三维重建；图像尺寸单边 16384、像素总量 4096×4096、帧数 256 与像素数据 256MB 上限。
 - **3D 模型范围边界**：glTF 仅支持 data URI 或 GLB 内嵌二进制缓冲，不加载外部资源；仅渲染 `TRIANGLES` 图元，不应用节点变换、不解析材质 / 贴图 / 动画；WebGL1 不可用时降级占位提示；顶点 50 万 / 三角面 100 万上限。
+- **大文件按需读取边界**：超过 `rangeThresholdBytes`（默认 10MB，传 `0` 关闭）的 Blob/File 与 GET URL 输入，在插件声明 `sparseContainers: ["zip"]` 时仅读取 ZIP 中央目录与元数据 XML，媒体等大条目在渲染或交互时再按需拉取（pptx / docx / xlsx / odf / ofd / xps / epub / 图表压缩包、压缩包插件按点击条目按需解压）；CFB 容器（ppt / doc / xls）、PDF、`Request` 对象、非 GET 请求、ArrayBuffer/Uint8Array 输入及服务端不支持 `Range`（返回 200）时回退整包读取；稀疏模式不改变各格式本身的尺寸与数量限额，按需拉取的延迟条目仍受单条目与总量限额约束。
 
 ## 浏览器兼容与移动端
 
@@ -434,9 +439,9 @@
 | 面板惯性滚动（`-webkit-overflow-scrolling`） | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ |
 | 多页文档连续纵向滚动浏览（Word 式连续滚动，纵向滑动即原生滚动翻页；`overscroll-behavior: contain` 防止滚动穿透；PDF / PPT / OFD / XPS / ODP / 多页图表与 Word 一致） | —（表格原生双向滚动） | ✅ | ✅ | ✅ | — | —（内嵌子预览继承对应插件能力） | — |
 | 拦截横向滑动到边缘后的浏览器默认手势（避免 Android Chrome 右滑返回上一页） | ✅ | ✅ | ✅ | ✅ | ✅ | —（内嵌子预览继承对应插件能力） | — |
-| 缩放方式 | 原生双向滚动（暂无缩放手势/控件） | 默认动态（移动端或 PC 下内容超渲染区域 1.5 倍时适应窗口，否则 100%）+ 工具栏缩放（适应窗口 / 固定比例） | 默认动态（同上）+ 工具栏缩放（适应窗口 / 固定比例） | 默认动态（同上，96dpi 换算）+ 工具栏缩放（适应窗口 / 50%–300%） | 默认动态（移动端或 PC 下图片超渲染区域 1.5 倍时适应窗口，否则 100%）/ 预设缩放 + 工具栏缩放（25%–400%） | 目录树原生双向滚动（无缩放；内嵌子预览继承对应插件缩放能力） | 原生纵向滚动（行内过长截断，无缩放；Markdown 可在渲染视图与原文间切换） |
+| 缩放方式 | 原生双向滚动（暂无缩放手势/控件） | 默认动态（移动端或 PC 下内容超渲染区域 1.5 倍时适应窗口，否则 100%）+ 工具栏缩放（适应窗口 / 固定比例）+ Ctrl+滚轮 10% 步进 | 默认动态（同上）+ 工具栏缩放（适应窗口 / 固定比例）+ Ctrl+滚轮 10% 步进 | 默认动态（同上，96dpi 换算）+ 工具栏缩放（适应窗口 / 50%–300%）+ Ctrl+滚轮 10% 步进 | 默认动态（移动端或 PC 下图片超渲染区域 1.5 倍时适应窗口，否则 100%）/ 预设缩放 + 工具栏缩放（25%–400%）+ Ctrl+滚轮 10% 步进 | 目录树原生双向滚动（无缩放；内嵌子预览继承对应插件缩放能力） | 原生纵向滚动（行内过长截断，无缩放；Markdown 可在渲染视图与原文间切换） |
 
-playground 在 ≤820px 下改为纵向布局、查看区固定视口高度，≤480px 进一步收紧品牌区与按钮尺寸；playground 生产构建会把各插件已构建的 `dist/worker.js` 输出为 `assets/worker-<插件>.js` 并改写对应引用，因此需先完成 `pnpm build` 再 `pnpm --filter playground build`。已在桌面 Chrome 移动模拟视口（390×844，触控与 DPR 模拟）下实测上述行为，真机与其他内核未逐一实测。`@open-loom.com/fileviewer-element` 因动态 `import()` 懒加载插件，Firefox 最低 67+。压缩包插件窄屏（≤640px）下改为上下布局（左侧目录树占 38% 高度、右侧预览在下），触控粗指针下树节点最小高度 40px。新增的 13 个插件（email / notebook / media / ofd / xps / sqlite / odf / epub / binary / font / diagram / mesh / dicom）均提供窄屏（≤640px）样式收紧与面板惯性滚动（`-webkit-overflow-scrolling: touch`），多数带 `pointer: coarse` 触控热区放大规则（binary / mesh 除外）；dicom 提供帧下拉、窗位/窗宽滑块与可展开元数据面板，窄屏下工具栏自动换行；ofd / xps 提供 Canvas 连续滚动多页与缩放工具栏，diagram 提供连续滚动多页与缩放工具栏，mesh 提供拖拽旋转、滚轮缩放与双击复位。窄屏 / 触控设备下默认隐藏各插件工具栏（`-toolbar` 类名统一由 core 样式隐藏，图片灯箱工具栏除外），PDF / Word / PPT / OFD / XPS / ODF 演示文稿 / 多页图表在预览区左下角显示半透明页码角标（仅多页时出现、单页隐藏）；需要工具栏时传 core 选项 `mobileToolbar: true` 或给 `<openloom-fileviewer>` 加 `mobile-toolbar` 属性即可恢复显示。PDF / PPT / Word / OFD / XPS / 图片 / 图表支持双指捏合缩放预览内容（`touch-action` 阻止整页缩放）。未纳入一级范围：表格触控缩放（pinch-zoom）与缩放控件、移动端真机专项测试。
+playground 在 ≤820px 下改为纵向布局、查看区固定视口高度，≤480px 进一步收紧品牌区与按钮尺寸；两个演示页顶栏均提供「仅显示未隐藏页面」开关（默认关闭，切换后按当前文件与最新设置重新打开；内置 pptx / ppt / odp 样本各含一个隐藏页，分别位于第 2 / 4 / 2 页）；playground 生产构建会把各插件已构建的 `dist/worker.js` 输出为 `assets/worker-<插件>.js` 并改写对应引用，因此需先完成 `pnpm build` 再 `pnpm --filter playground build`。已在桌面 Chrome 移动模拟视口（390×844，触控与 DPR 模拟）下实测上述行为，真机与其他内核未逐一实测。`@open-loom.com/fileviewer-element` 因动态 `import()` 懒加载插件，Firefox 最低 67+。压缩包插件窄屏（≤640px）下改为上下布局（左侧目录树占 38% 高度、右侧预览在下），触控粗指针下树节点最小高度 40px。新增的 13 个插件（email / notebook / media / ofd / xps / sqlite / odf / epub / binary / font / diagram / mesh / dicom）均提供窄屏（≤640px）样式收紧与面板惯性滚动（`-webkit-overflow-scrolling: touch`），多数带 `pointer: coarse` 触控热区放大规则（binary / mesh 除外）；dicom 提供帧下拉、窗位/窗宽滑块与可展开元数据面板，窄屏下工具栏自动换行；ofd / xps 提供 Canvas 连续滚动多页与缩放工具栏，diagram 提供连续滚动多页与缩放工具栏，mesh 提供拖拽旋转、滚轮缩放与双击复位。窄屏 / 触控设备下默认隐藏各插件工具栏（`-toolbar` 类名统一由 core 样式隐藏，图片灯箱工具栏除外），PDF / Word / PPT / OFD / XPS / ODF 演示文稿 / 多页图表在预览区左下角显示半透明页码角标（仅多页时出现、单页隐藏）；需要工具栏时传 core 选项 `mobileToolbar: true` 或给 `<openloom-fileviewer>` 加 `mobile-toolbar` 属性即可恢复显示。PDF / PPT / Word / OFD / XPS / 图片 / 图表支持双指捏合缩放预览内容（`touch-action` 阻止整页缩放）。未纳入一级范围：表格触控缩放（pinch-zoom）与缩放控件、移动端真机专项测试。
 
 ## 容错告警码清单
 

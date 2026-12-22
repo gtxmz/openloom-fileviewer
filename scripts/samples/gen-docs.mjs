@@ -434,7 +434,12 @@ function buildOds() {
 function buildOdp() {
   const mime = "application/vnd.oasis.opendocument.presentation";
   const contentXml = `${XML_HEADER}
-<office:document-content ${NS_OFFICE} ${NS_DRAW} ${NS_TEXT} ${NS_TABLE} ${NS_PRES} office:version="1.3" xml:lang="zh-CN">
+<office:document-content ${NS_OFFICE} ${NS_DRAW} ${NS_TEXT} ${NS_TABLE} ${NS_PRES} ${NS_STYLE} office:version="1.3" xml:lang="zh-CN">
+  <office:automatic-styles>
+    <style:style style:name="dpHidden" style:family="drawing-page">
+      <style:drawing-page-properties presentation:visibility="hidden"/>
+    </style:style>
+  </office:automatic-styles>
   <office:body>
     <office:presentation>
       <draw:page draw:name="封面">
@@ -442,10 +447,10 @@ function buildOdp() {
           <draw:text-box><text:p>OpenLoom ODP 演示样例</text:p></draw:text-box>
         </draw:frame>
         <draw:frame presentation:class="subtitle">
-          <draw:text-box><text:p>两页幻灯片：标题、要点与表格文本</text:p></draw:text-box>
+          <draw:text-box><text:p>两页幻灯片：标题页与隐藏页（默认显示，开启「仅显示未隐藏页面」后过滤）</text:p></draw:text-box>
         </draw:frame>
       </draw:page>
-      <draw:page draw:name="内容页">
+      <draw:page draw:name="内容页（隐藏页）" draw:style-name="dpHidden">
         <draw:frame presentation:class="title">
           <draw:text-box><text:p>特性要点</text:p></draw:text-box>
         </draw:frame>
@@ -644,7 +649,7 @@ export function generate(outDir) {
     {
       name: "演示文稿（odp）",
       file: "odp-sample.odp",
-      desc: "2 页幻灯片：标题页与内容页（要点列表、文本框，忽略演讲者备注）",
+      desc: "2 页幻灯片（第 2 页为隐藏页，默认显示，开启「仅显示未隐藏页面」后过滤）：标题页与内容页（要点列表、文本框，忽略演讲者备注）",
       data: buildOdp()
     },
     {

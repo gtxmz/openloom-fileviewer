@@ -137,9 +137,73 @@ body {
 }
 
 .btn-quiet:hover,
-.format-help[open] .btn-quiet {
+.format-help[open] .btn-quiet,
+.url-help[open] .btn-quiet {
   border-color: var(--border);
   background: #f4f6f9;
+  color: var(--text);
+}
+
+.url-popover {
+  width: 380px;
+}
+
+.url-fields {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.url-name-row {
+  display: flex;
+  gap: 8px;
+}
+
+.input {
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  font-family: inherit;
+  font-size: 12px;
+  color: var(--text);
+  background: #f8f9fb;
+  outline: none;
+}
+
+.input:focus {
+  border-color: var(--accent);
+  background: #fff;
+}
+
+.url-input {
+  width: 100%;
+}
+
+.name-input {
+  flex: 1 1 auto;
+  min-width: 0;
+}
+
+.url-error {
+  margin-top: 8px;
+  font-size: 12px;
+  color: var(--danger);
+}
+
+.url-error[hidden] {
+  display: none;
+}
+
+.url-tip {
+  margin: 8px 0 0;
+  font-size: 11px;
+  line-height: 1.6;
+  color: var(--text-sub);
+}
+
+.url-tip code {
+  font-family: Consolas, monospace;
   color: var(--text);
 }
 
@@ -189,16 +253,54 @@ body {
   opacity: 0.75;
 }
 
-.format-help {
+.page-option {
+  display: inline-flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 6px;
+  height: 30px;
+  padding: 0 10px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--text);
+  font-size: 12px;
+  white-space: nowrap;
+  cursor: pointer;
+  user-select: none;
+}
+
+.page-option input {
+  margin: 0;
+  width: 14px;
+  height: 14px;
+  accent-color: var(--accent);
+  cursor: pointer;
+}
+
+.page-option:hover {
+  border-color: var(--accent);
+}
+
+.page-option:has(input:checked) {
+  border-color: var(--accent);
+  background: var(--accent-weak);
+  color: var(--accent);
+}
+
+.format-help,
+.url-help {
   position: relative;
   flex: 0 0 auto;
 }
 
-.format-help summary {
+.format-help summary,
+.url-help summary {
   list-style: none;
 }
 
-.format-help summary::-webkit-details-marker {
+.format-help summary::-webkit-details-marker,
+.url-help summary::-webkit-details-marker {
   display: none;
 }
 
@@ -217,7 +319,8 @@ body {
   z-index: 20;
 }
 
-.format-help[open] .format-popover {
+.format-help[open] .format-popover,
+.url-help[open] .format-popover {
   display: block;
 }
 
@@ -537,6 +640,10 @@ openloom-fileviewer {
     height: 36px;
     padding: 0 12px;
   }
+
+  .page-option {
+    height: 36px;
+  }
 }
 
 @media (max-width: 480px) {
@@ -574,6 +681,11 @@ openloom-fileviewer {
     height: 34px;
     padding: 0 10px;
     font-size: 12px;
+  }
+
+  .page-option {
+    height: 34px;
+    padding: 0 8px;
   }
 
   .workspace {

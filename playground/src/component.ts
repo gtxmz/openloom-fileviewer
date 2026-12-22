@@ -27,6 +27,7 @@ const errorMessage = $("wc-error-message");
 const warningsEl = $("wc-warnings");
 const warningsList = $("wc-warnings-list");
 const fileInput = $<HTMLInputElement>("wc-file-input");
+const hideHiddenPagesInput = $<HTMLInputElement>("wc-hide-hidden-pages");
 
 $("wc-formats").textContent = briefFormats(BUILTIN_FORMATS, FORMAT_BRIEF_GROUPS).join(" / ");
 
@@ -99,14 +100,24 @@ function resetForOpen(): void {
   grid.hidden = true;
 }
 
+let activeSample: string | null = null;
+let activeFile: File | null = null;
+
 function openSample(file: string): void {
   resetForOpen();
+  activeSample = file;
+  activeFile = null;
   // 通过 src 属性驱动：与直接在 HTML 里写 <openloom-fileviewer src="..."> 等价
-  viewer.src = new URL(`./samples/${file}`, window.location.href).href;
+  const url = new URL(`./samples/${file}`, window.location.href).href;
+  // src 值未变化时不会触发重新打开（例如切换隐藏页设置后重建了查看器），先清空再赋值
+  if (viewer.src === url) viewer.src = null;
+  viewer.src = url;
 }
 
 async function openFile(file: File): Promise<void> {
   resetForOpen();
+  activeSample = null;
+  activeFile = file;
   sampleSelect.value = "";
   // 清空 src 属性，避免残留的样本 URL 与拖入文件的打开状态互相干扰
   viewer.src = null;
@@ -116,6 +127,16 @@ async function openFile(file: File): Promise<void> {
     // 失败时元素已转发 openloom-fileviewer-error 事件，错误面板由事件监听更新
   }
 }
+
+viewer.hideHiddenPages = hideHiddenPagesInput.checked;
+hideHiddenPagesInput.addEventListener("change", () => {
+  const hide = hideHiddenPagesInput.checked;
+  if (viewer.hideHiddenPages === hide) return;
+  // 属性变更会重建底层查看器并清空已渲染内容，需按当前源重新打开
+  viewer.hideHiddenPages = hide;
+  if (activeSample) openSample(activeSample);
+  else if (activeFile) void openFile(activeFile);
+});
 
 const viewerShell = viewer.parentElement;
 if (!viewerShell) throw new Error("缺少 .viewer-shell 容器");

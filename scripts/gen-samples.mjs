@@ -1304,9 +1304,10 @@ function cell(runsXml, opts = {}) {
 const spTreeOpen = `<p:grpSpPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="0"/><a:chOff x="0" y="0"/><a:chExt cx="0" cy="0"/></a:xfrm></p:grpSpPr>`;
 const nvGrp = `<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>`;
 
-function slideXml(nodes, bgXml = "") {
+function slideXml(nodes, bgXml = "", opts = {}) {
+  const showAttr = opts.hidden ? ' show="0"' : "";
   return `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
-<p:sld ${P_NS}><p:cSld>${bgXml}<p:spTree>${nvGrp}${spTreeOpen}${nodes.join("\n")}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`;
+<p:sld${showAttr} ${P_NS}><p:cSld>${bgXml}<p:spTree>${nvGrp}${spTreeOpen}${nodes.join("\n")}</p:spTree></p:cSld><p:clrMapOvr><a:masterClrMapping/></p:clrMapOvr></p:sld>`;
 }
 
 const PPTX_THEME = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
@@ -1488,7 +1489,7 @@ const PPTX_SLIDE2 = slideXml([
     line: { color: "1A6DFF", w: 1.25 },
     text: { paras: p(r("Worker 内解析", { sz: 13, b: true, color: "1A6DFF" }), { algn: "ctr" }), opts: { anchor: "ctr" } }
   })
-]);
+], "", { hidden: true });
 
 /* ── 第 3 页：形状与表格 ── */
 const PPTX_TABLE = `<p:graphicFrame>
@@ -4884,7 +4885,21 @@ function buildPptSample() {
     }
     return rec(0xf004, concat(parts), { ver: 0xf });
   };
-  const slide = shapes => rec(1006, rec(1036, rec(0xf003, concat(shapes.map(shape)), { ver: 0xf }), { ver: 0xf }), { ver: 0xf });
+  /** SSSlideInfoAtom(1017)：16 字节负载，offset 10 处的 effectTransitionFlags 置隐藏位（bit2） */
+  const slideInfoHidden = () => {
+    const body = new Uint8Array(16);
+    new DataView(body.buffer).setUint16(10, 1 << 2, true);
+    return rec(1017, body);
+  };
+  const slide = (shapes, opts = {}) =>
+    rec(
+      1006,
+      concat(
+        rec(1036, rec(0xf003, concat(shapes.map(shape)), { ver: 0xf }), { ver: 0xf }),
+        ...(opts.hidden ? [slideInfoHidden()] : [])
+      ),
+      { ver: 0xf }
+    );
   const blip = (type, payload) => {
     const data = new Uint8Array(16 + (payload ? payload.length : 0));
     if (payload) data.set(payload, 16);
@@ -5027,7 +5042,7 @@ function buildPptSample() {
         anchor: a(100, 660, 1200, 300),
         text: { type: 4, raw: "BSE 4：EMF 矢量图（0xF01A，16 字节 UID + tag + 34 字节 metafileHeader + EMF）\rBSE 5：WMF 矢量图（0xF01B，Placeable WMF + 34 字节 metafileHeader）\r前 3 个 BSE 保持原样（1=PNG、2=PICT 矢量、3=空 PNG 告警）" }
       }
-    ])
+    ], { hidden: true })
   ];
 
   // 文档级资源：字体表、配色方案（索引 1 → 默认文字色 #1F2937）、标题/正文母版文本样式
@@ -5526,8 +5541,8 @@ const samples = [
   { name: "特性总览（xls）", file: "sheet-rich.xls", desc: "特性覆盖：完整 XF 填充/边框/继承、空样式单元格、冻结窗格、批注、条件格式、数据验证、内嵌图片与宏表，另含内嵌柱形图与「销量图表」整页图表工作表；阶段 F 追加 BStore BLIP：EMF/WMF/TIFF/DIB（pib 2..5）；阶段 G 追加 PICT BLIP（pib 6，0xF01C）" },
   { name: "公式求值（xls）", file: "sheet-formula.xls", desc: "BIFF8 FORMULA rgce/rgcb 解码与求值：算术、SUM/AVERAGE/MAX/COUNTIF、CONCATENATE 字符串结果（STRING）、ptgExp 共享公式平移、跨表引用（EXTERNSHEET + ptgRef3d/ptgArea3d）、公式型条件格式与引用区域的数据验证" },
   { name: "BIFF5 旧格式（xls）", file: "biff5-sample.xls", desc: "Excel 5.0/95（Book 流、BOF vers=0x0500）：BIFF5 布局的 FONT/XF/FORMAT/LABEL/BOUNDSHEET、16 位字节文本、FORMULA rgce 求值与 STRING 结果" },
-  { name: "产品介绍（pptx）", file: "slide-sample.pptx", desc: "7 页：标题页、多级要点、形状与表格、图片裁剪与组合（含 EMF/WMF/SVG 矢量图）、图表与 SmartArt 真实绘制、全量几何/渐变/自定义路径/图片填充/组合旋转翻转/normAutofit、视频/音频 poster 与 OLE 嵌入对象（EMF 预览）、竖排文本 vert/vert270、形状外阴影与文字发光、PICT 矢量图" },
-  { name: "演示文稿（ppt）", file: "slide-sample.ppt", desc: "PowerPoint 97 二进制：4 页，字符/段落/母版文字样式、配色与字体表、预设几何与渐变虚线翻转、文本框属性、BStoreContainer→BSE 图片映射（BSE 1..5：PNG、PICT 实际绘制、空 PNG 告警、EMF、WMF）" },
+  { name: "产品介绍（pptx）", file: "slide-sample.pptx", desc: "7 页（第 2 页为隐藏页，默认显示，开启「仅显示未隐藏页面」后过滤）：标题页、多级要点、形状与表格、图片裁剪与组合（含 EMF/WMF/SVG 矢量图）、图表与 SmartArt 真实绘制、全量几何/渐变/自定义路径/图片填充/组合旋转翻转/normAutofit、视频/音频 poster 与 OLE 嵌入对象（EMF 预览）、竖排文本 vert/vert270、形状外阴影与文字发光、PICT 矢量图" },
+  { name: "演示文稿（ppt）", file: "slide-sample.ppt", desc: "PowerPoint 97 二进制：4 页（第 4 页为隐藏页，默认显示，开启「仅显示未隐藏页面」后过滤），字符/段落/母版文字样式、配色与字体表、预设几何与渐变虚线翻转、文本框属性、BStoreContainer→BSE 图片映射（BSE 1..5：PNG、PICT 实际绘制、空 PNG 告警、EMF、WMF）" },
   { name: "文档样例（docx）", file: "doc-sample.docx", desc: "2 页：标题样式、字符格式、列表、合并表格、内嵌 PNG/EMF/SVG 图片、w:object OLE 嵌入对象（WMF 预览）、超链接、页眉页脚与柱形图真实绘制" },
   { name: "文档进阶特性（docx）", file: "doc-rich.docx", desc: "特性覆盖：多节与横向页面、双栏与分栏符、首页/偶数页/默认页眉、脚注尾注与编号格式、DrawingML/VML 文本框、浮动对象绕排、tcBorders 对角线与外链图片，另含 EMF/SVG 矢量图" },
   { name: "Word 97 样例（doc）", file: "doc-sample.doc", desc: "特性覆盖：样式与中西文字体表、9 级列表与起始编号覆盖、合并单元格/底纹/逐格边框表格、段落四边框与底纹、PICF 图片（PNG/EMF）与 OLE 预览（PNG/WMF 预览）、脚注尾注、页眉页脚、分节与不等宽双栏" },

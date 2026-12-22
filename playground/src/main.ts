@@ -49,6 +49,12 @@ const progressLabel = $("progress-label");
 const warningsEl = $("warnings");
 const warningsCount = $("warnings-count");
 const warningsList = $("warnings-list");
+const hideHiddenPagesInput = $<HTMLInputElement>("hide-hidden-pages");
+const urlHelp = document.querySelector<HTMLDetailsElement>(".url-help");
+const urlInput = $<HTMLInputElement>("url-input");
+const urlNameInput = $<HTMLInputElement>("url-name");
+const urlOpenBtn = $<HTMLButtonElement>("url-open-btn");
+const urlError = $("url-error");
 
 const plugins = [
   sheetPlugin, slidePlugin, wordPlugin, pdfPlugin, imagePlugin, archivePlugin,
@@ -61,7 +67,11 @@ const formatsText = briefFormats(supportedFormats, FORMAT_BRIEF_GROUPS).join(" /
 $("supported-formats").textContent = formatsText;
 $("drop-formats").textContent = formatsText;
 
-const office = new OpenLoomFileViewer({ container: "#viewer", plugins });
+const office = new OpenLoomFileViewer({
+  container: "#viewer",
+  plugins,
+  limits: { maxInputBytes: 500 * 1024 * 1024 }
+});
 
 let currentWarnings: Warning[] = [];
 
@@ -143,7 +153,10 @@ office.on("warn", w => {
   renderWarnings();
 });
 
+let activeSource: { source: File | Blob | string; name: string } | null = null;
+
 async function openSource(source: File | Blob | string, name: string): Promise<void> {
+  activeSource = { source, name };
   clearError();
   currentWarnings = [];
   renderWarnings();
@@ -152,7 +165,7 @@ async function openSource(source: File | Blob | string, name: string): Promise<v
   infoGrid.hidden = true;
   let ok = false;
   try {
-    const result = await office.open(source, { name });
+    const result = await office.open(source, { name, hideHiddenPages: hideHiddenPagesInput.checked });
     showResult(name, result);
     ok = true;
   } catch (err) {
@@ -165,10 +178,74 @@ async function openSource(source: File | Blob | string, name: string): Promise<v
   }
 }
 
+hideHiddenPagesInput.addEventListener("change", () => {
+  if (activeSource) void openSource(activeSource.source, activeSource.name);
+});
+
 async function openFile(file: File): Promise<void> {
   sampleSelect.value = "";
   await openSource(file, file.name);
 }
+
+function fileNameFromUrl(url: string): string {
+  try {
+    const parsed = new URL(url);
+    const pathName = parsed.pathname.split("/").filter(Boolean).pop() ?? "";
+    let name = "";
+    try {
+      name = decodeURIComponent(pathName);
+    } catch {
+      name = pathName;
+    }
+    if (name.includes(".")) return name;
+    const queryPath = parsed.searchParams.get("path");
+    if (queryPath) {
+      const queryName = queryPath.split(/[\\/]/).filter(Boolean).pop() ?? "";
+      if (queryName) return queryName;
+    }
+    return name || "file";
+  } catch {
+    return "file";
+  }
+}
+
+function showUrlFailure(code: string, message: string): void {
+  hideProgress();
+  infoGrid.hidden = true;
+  infoEmpty.hidden = false;
+  infoEmpty.textContent = "打开失败";
+  showError({ code, message } as OpenLoomFileViewerError);
+}
+
+function openUrl(rawUrl: string, rawName: string): void {
+  const text = rawUrl.trim();
+  urlError.hidden = true;
+  if (!text) {
+    urlError.textContent = "请输入文件 URL";
+    urlError.hidden = false;
+    urlInput.focus();
+    return;
+  }
+  let href: string;
+  try {
+    href = new URL(text, window.location.href).href;
+  } catch {
+    showUrlFailure("INVALID_URL", `无法解析的 URL：${text}`);
+    return;
+  }
+  const name = rawName.trim() || fileNameFromUrl(href);
+  if (urlHelp) urlHelp.open = false;
+  sampleSelect.value = "";
+  void openSource(href, name);
+}
+
+urlOpenBtn.addEventListener("click", () => openUrl(urlInput.value, urlNameInput.value));
+urlInput.addEventListener("keydown", ev => {
+  if (ev.key === "Enter") openUrl(urlInput.value, urlNameInput.value);
+});
+urlNameInput.addEventListener("keydown", ev => {
+  if (ev.key === "Enter") openUrl(urlInput.value, urlNameInput.value);
+});
 
 fileInput.addEventListener("change", () => {
   const files = Array.from(fileInput.files ?? []);
@@ -218,17 +295,30 @@ sampleSelect.addEventListener("change", () => {
   void openSource(new URL(`./samples/${file}`, window.location.href).href, file);
 });
 
-const formatHelp = document.querySelector<HTMLDetailsElement>(".format-help");
-if (formatHelp) {
+const popovers = Array.from(document.querySelectorAll<HTMLDetailsElement>("details.url-help, details.format-help"));
+if (popovers.length > 0) {
   document.addEventListener("click", ev => {
-    if (formatHelp.open && !formatHelp.contains(ev.target as Node)) formatHelp.open = false;
-  });
-  document.addEventListener("keydown", ev => {
-    if (ev.key === "Escape" && formatHelp.open) {
-      formatHelp.open = false;
-      formatHelp.querySelector("summary")?.focus();
+    for (const d of popovers) {
+      if (d.open && !d.contains(ev.target as Node)) d.open = false;
     }
   });
+  document.addEventListener("keydown", ev => {
+    if (ev.key !== "Escape") return;
+    for (const d of popovers) {
+      if (!d.open) continue;
+      d.open = false;
+      d.querySelector("summary")?.focus();
+    }
+  });
+}
+
+const initialParams = new URLSearchParams(window.location.search);
+const initialSrc = initialParams.get("src") ?? initialParams.get("url");
+const initialName = initialParams.get("name") ?? "";
+if (initialSrc) {
+  urlInput.value = initialSrc;
+  urlNameInput.value = initialName;
+  openUrl(initialSrc, initialName);
 }
 
 void loadSamples().then(items => {
@@ -251,8 +341,9 @@ void loadSamples().then(items => {
   }
   sampleSelect.disabled = false;
   if (placeholder) placeholder.textContent = "选择内置样本…";
+  if (initialSrc) return;
   // 支持 ?sample=<文件名> 直接打开内置样本（便于分享链接与自动化验收）
-  const wanted = new URLSearchParams(window.location.search).get("sample");
+  const wanted = initialParams.get("sample");
   if (wanted) {
     if (items.some(item => item.file === wanted)) sampleSelect.value = wanted;
     void openSource(new URL(`./samples/${wanted}`, window.location.href).href, wanted);

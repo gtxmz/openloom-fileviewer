@@ -38,12 +38,12 @@
     {
       "name": "产品介绍（pptx）",
       "file": "slide-sample.pptx",
-      "desc": "7 页：标题页、多级要点、形状与表格、图片裁剪与组合（含 EMF/WMF/SVG 矢量图）、图表与 SmartArt 真实绘制、全量几何/渐变/自定义路径/图片填充/组合旋转翻转/normAutofit、视频/音频 poster 与 OLE 嵌入对象（EMF 预览）、竖排文本 vert/vert270、形状外阴影与文字发光、PICT 矢量图"
+      "desc": "7 页（第 2 页为隐藏页，默认显示，开启「仅显示未隐藏页面」后过滤）：标题页、多级要点、形状与表格、图片裁剪与组合（含 EMF/WMF/SVG 矢量图）、图表与 SmartArt 真实绘制、全量几何/渐变/自定义路径/图片填充/组合旋转翻转/normAutofit、视频/音频 poster 与 OLE 嵌入对象（EMF 预览）、竖排文本 vert/vert270、形状外阴影与文字发光、PICT 矢量图"
     },
     {
       "name": "演示文稿（ppt）",
       "file": "slide-sample.ppt",
-      "desc": "PowerPoint 97 二进制：4 页，字符/段落/母版文字样式、配色与字体表、预设几何与渐变虚线翻转、文本框属性、BStoreContainer→BSE 图片映射（BSE 1..5：PNG、PICT 实际绘制、空 PNG 告警、EMF、WMF）"
+      "desc": "PowerPoint 97 二进制：4 页（第 4 页为隐藏页，默认显示，开启「仅显示未隐藏页面」后过滤），字符/段落/母版文字样式、配色与字体表、预设几何与渐变虚线翻转、文本框属性、BStoreContainer→BSE 图片映射（BSE 1..5：PNG、PICT 实际绘制、空 PNG 告警、EMF、WMF）"
     },
     {
       "name": "文档样例（docx）",
@@ -168,7 +168,7 @@
     {
       "name": "演示文稿（odp）",
       "file": "odp-sample.odp",
-      "desc": "2 页幻灯片：标题页与内容页（要点列表、文本框，忽略演讲者备注）"
+      "desc": "2 页幻灯片（第 2 页为隐藏页，默认显示，开启「仅显示未隐藏页面」后过滤）：标题页与内容页（要点列表、文本框，忽略演讲者备注）"
     },
     {
       "name": "示例数据库（sqlite）",

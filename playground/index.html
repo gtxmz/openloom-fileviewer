@@ -16,11 +16,46 @@
           </div>
         </div>
         <div class="actions">
+          <details class="url-help">
+            <summary class="btn btn-quiet">打开 URL</summary>
+            <div class="format-popover url-popover">
+              <div class="format-popover-title">打开远程 URL</div>
+              <div class="url-fields">
+                <input
+                  id="url-input"
+                  class="input url-input"
+                  type="text"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="文件 URL，如 http://localhost:8080/..."
+                />
+                <div class="url-name-row">
+                  <input
+                    id="url-name"
+                    class="input name-input"
+                    type="text"
+                    autocomplete="off"
+                    spellcheck="false"
+                    placeholder="文件名（可选，如 report.pptx）"
+                  />
+                  <button id="url-open-btn" class="btn btn-primary" type="button">打开</button>
+                </div>
+              </div>
+              <div id="url-error" class="url-error" hidden></div>
+              <p class="url-tip">
+                大文件支持 Range 按需读取；远程文件需允许跨域读取，也可用直达参数 <code>?src=...&amp;name=...</code>。
+              </p>
+            </div>
+          </details>
           <label class="sample-picker">
             <span class="sample-picker-label">样本</span>
             <select id="sample-select" aria-label="选择内置样本" disabled>
               <option value="">加载中…</option>
             </select>
+          </label>
+          <label class="page-option" title="开启后演示文稿仅显示未设置为隐藏的页面（默认显示全部页面）">
+            <input id="hide-hidden-pages" type="checkbox" />
+            <span>仅显示未隐藏页面</span>
           </label>
           <details class="format-help">
             <summary class="btn btn-quiet">支持格式</summary>
@@ -43,7 +78,7 @@
           <div class="drop-hint" id="drop-hint">
             <div class="drop-card">
               <div class="drop-title">把文件拖到这里</div>
-              <div class="drop-sub">或点击右上角「选择文件」，支持 <span id="drop-formats"></span></div>
+              <div class="drop-sub">或点击右上角「选择文件」，或通过「打开 URL」；支持 <span id="drop-formats"></span></div>
             </div>
           </div>
           <div class="error-panel" id="error-panel" hidden>

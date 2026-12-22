@@ -10,7 +10,9 @@
 - 加载与翻页：打开文件从读取数据开始显示旋转加载遮罩直至渲染完成（core `loading: false` 可关闭）；分页渲染时按需显示页面级加载提示；多页文档（Word / PDF / PPT / OFD / XPS / ODP / 多页图表）统一采用连续滚动视图，纵向原生滚动翻页；PDF / Word / PPT / OFD / XPS 工具栏支持输入页码跳转到指定页
 - Word 页间空白：鼠标移到两页之间双击（或聚焦间隙条后按 Enter / 空格）可隐藏 / 显示页面上下页边距空白，隐藏时每页只保留正文区并以 4px 细线分隔、随缩放同步裁剪；间隙处光标为上下相向双箭头（Word 隐藏空白光标样式）
 - 移动端工具栏：窄屏 / 触控设备默认隐藏各预览工具栏以扩大内容区，多页文件在预览区左下角显示半透明页码角标（1 / 3 形式）；需要工具栏时传 core 选项 `mobileToolbar: true` 或给 `<openloom-fileviewer>` 加 `mobile-toolbar` 属性即可恢复显示（工具栏内页码同步可见，角标随之隐藏）
+- 隐藏页控制：PPTX / PPT / ODP 默认显示全部页面（含文档中设置为隐藏的页面）；传 core 选项 `hideHiddenPages: true`（`open()` 选项可单次覆盖）或给 `<openloom-fileviewer>` 加 `hide-hidden-pages` 属性后，仅显示未设置为隐藏的页面（页数、页码、下拉与滚动定位同步按过滤后的页面计算，全部隐藏时显示空态提示）；隐藏页识别来源：pptx `p:sld show="0"`、ppt Slide 容器内 `SSSlideInfoAtom` 隐藏位、odp drawing-page 样式 `presentation:visibility="hidden"`；playground 顶栏提供「仅显示未隐藏页面」开关（默认关闭）
 - 默认缩放：PDF / PPT / Word / 图片按视口与内容动态决定初始缩放——移动端默认适应窗口；PC 端内容在 100% 下宽或高超过渲染区域对应尺寸的 1.5 倍时默认适应窗口，否则保持 100%，用户手动调整后不再自动覆盖
+- PC 端 Ctrl+滚轮缩放：PDF / Word / PPT / OFD / XPS / 图表 / 图片与图片灯箱按住 Ctrl 滚动鼠标滚轮时缩放预览内容并阻止浏览器整页缩放，每次滚动按 10 个百分点步进（如 80% → 90%），以光标位置为锚点；未按 Ctrl 时保留原有滚动或缩放行为
 
 ## 格式支持
 
@@ -20,8 +22,8 @@
 | xls（BIFF8 / BIFF5） | `@open-loom.com/fileviewer-plugin-excel` | ✅ 已实现（公式求值、共享公式、条件格式、数据验证、批注、图片与 OLE 预览（BLIP 类型精确映射，含 EMF/WMF/PICT/DIB/TIFF）、图表） |
 | xlsb | `@open-loom.com/fileviewer-plugin-archive` | ⚠️ 部分支持（`.xlsb` 为 ZIP 容器，自动按压缩包目录树浏览包内结构与文本条目；Excel 插件不接管 xlsb，直接解析会抛 `UNSUPPORTED_FORMAT` 并提示暂不支持预览） |
 | csv | `@open-loom.com/fileviewer-plugin-excel` | ✅ 已实现（自动识别逗号 / 制表符 / 分号 / 竖线分隔符，RFC 4180 引号字段与字段内换行，UTF-8 BOM / UTF-16 / GBK 解码，数值识别保留原文，单趟解析仅物化前 200000 行，接入虚拟滚动表格渲染器并复用单元格节点） |
-| pptx / pptm / potm / potx / ppsx | `@open-loom.com/fileviewer-plugin-ppt` | ✅ 已实现（画布渲染，连续滚动多页、缩放，文本/全量几何与渐变/图片/表格/组合变换；竖排文本 vert/vert270、形状与文字外阴影/内阴影/光晕、12 个动作按钮精确路径；图表与 SmartArt 真实绘制；OLE 预览图、视频/音频 poster 静态封面与图标） |
-| ppt（PowerPoint 97 二进制） / pps | `@open-loom.com/fileviewer-plugin-ppt` | ✅ 已实现（记录流、文字样式与母版继承、预设几何/渐变/虚线、组合变换、文本阴影与浮雕 2D 近似、BSE 图片映射（EMF/WMF/PICT/DIB/TIFF/OLE 预览）） |
+| pptx / pptm / potm / potx / ppsx | `@open-loom.com/fileviewer-plugin-ppt` | ✅ 已实现（画布渲染，连续滚动多页、缩放，文本/全量几何与渐变/图片/表格/组合变换；竖排文本 vert/vert270、形状与文字外阴影/内阴影/光晕、12 个动作按钮精确路径；图表与 SmartArt 真实绘制；OLE 预览图、视频/音频 poster 静态封面与图标；识别隐藏页 `p:sld show="0"`，支持 `hideHiddenPages` 过滤） |
+| ppt（PowerPoint 97 二进制） / pps | `@open-loom.com/fileviewer-plugin-ppt` | ✅ 已实现（记录流、文字样式与母版继承、预设几何/渐变/虚线、组合变换、文本阴影与浮雕 2D 近似、BSE 图片映射（EMF/WMF/PICT/DIB/TIFF/OLE 预览）；识别 `SSSlideInfoAtom` 隐藏页标记，支持 `hideHiddenPages` 过滤） |
 | docx / docm / dotx / dotm | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（样式继承/列表/表格合并与逐格边框/两端对齐拉伸/图片与浮动绕排/文本框/多节与分栏/页眉页脚/脚注尾注/图表与 SmartArt，分页 DOM 渲染（支持双击页间间隙隐藏 / 显示页边距空白；已填充页面灰度抗锯齿消除 Windows ClearType 文字边缘彩边）；EMF/WMF/TIFF/SVG 图片与 `w:object`/drawing OLE 预览图） |
 | doc（Word 97 二进制） | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（样式与字体表/9 级列表/合并与逐格边框表格/段落四边框与底纹/两端对齐拉伸/图片与 OLE 预览/脚注尾注/页眉页脚/多节与分栏，分页 DOM 渲染（支持双击页间间隙隐藏 / 显示页边距空白）；PICF 支持 PNG/JPEG/GIF/BMP/TIFF/EMF/WMF） |
 | rtf | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（字体表 / 颜色表 / 段落格式与页面设置 / 字符格式与 Unicode 转义 / 基础表格，按 ansicpg 与 `\'hh` 字节解码；内嵌图片与对象跳过并告警，复用分页 DOM 渲染器并支持双击页间间隙隐藏 / 显示页边距空白） |
@@ -35,7 +37,7 @@
 | ofd | `@open-loom.com/fileviewer-plugin-ofd` | ✅ 已实现（自研 OFD 解析与 Canvas 渲染：页面/文本/矢量路径/图片，mm→px 按 96dpi 换算；连续滚动多页、缩放与 Ctrl+滚轮；CTM 近似平移缩放并告警，不支持模板页/嵌入字体/渐变/裁剪） |
 | xps / oxps | `@open-loom.com/fileviewer-plugin-xps` | ✅ 已实现（自研 XPS / OpenXPS 解析与 Canvas 渲染：WPF 路径 mini-language、MatrixTransform、文本按系统字体近似；连续滚动多页、缩放 30%–400%；忽略图像与复杂变换并告警） |
 | sqlite / sqlite3 / db / s3db | `@open-loom.com/fileviewer-plugin-sqlite` | ✅ 已实现（纯 JS 只读解析：表列表与数据浏览，UTF-8 / UTF-16 文本、溢出页、INTEGER PRIMARY KEY 补值；每页 500 行分页浏览、每表最多读取 5000 行、单元格超 2000 字符截断；不支持视图/索引/触发器，WITHOUT ROWID 表跳过并告警） |
-| odt / ods / odp | `@open-loom.com/fileviewer-plugin-odf` | ✅ 已实现（自研解析 content.xml / meta.xml：文字文档纸质排版、电子表格网格、演示文稿幻灯片卡片；按 mimetype 识别，缺失时按扩展名推断并告警） |
+| odt / ods / odp | `@open-loom.com/fileviewer-plugin-odf` | ✅ 已实现（自研解析 content.xml / meta.xml：文字文档纸质排版、电子表格网格、演示文稿幻灯片卡片；按 mimetype 识别，缺失时按扩展名推断并告警；ODP 识别 drawing-page 样式 `presentation:visibility="hidden"` 隐藏页，支持 `hideHiddenPages` 过滤） |
 | epub | `@open-loom.com/fileviewer-plugin-epub` | ✅ 已实现（ZIP / OPF 解析、白名单章节 XHTML 排版与内嵌图片（单张 5MB / 总量 30MB）、章节导航与纸面阅读视图） |
 | exe / dll / so / dylib / wasm / class / sys / ocx / node | `@open-loom.com/fileviewer-plugin-binary` | ✅ 已实现（仅文件头与元信息只读查看，不执行：PE（COFF/可选头、节表最多 20 个、导入 DLL 最多 50 个）、ELF、Mach-O、WebAssembly 段、Java Class 版本与类名；未知魔数按扩展名回退为 unknown 文档） |
 | ttf / otf / woff | `@open-loom.com/fileviewer-plugin-font` | ✅ 已实现（解析 name / head / maxp / OS/2 / cmap（format 4 / 12，最多 5000 码点），展示元数据、预览文本与前 256 字符表；FontFace 加载失败降级系统字体并告警） |
@@ -131,11 +133,43 @@ el.addEventListener("openloom-fileviewer-warn", e => console.log(e.detail.code, 
 el.addEventListener("openloom-fileviewer-error", e => console.log(e.detail.code, e.detail.message));
 ```
 
-- 属性：`src`（设置/变更自动打开）、`name`（文件名提示）、`format`（显式格式提示）、`no-worker`（关闭 Worker 解析）、`mobile-toolbar`（移动端显示工具栏，默认隐藏；隐藏时多页文件在左下角显示页码）。
+- 属性：`src`（设置/变更自动打开）、`name`（文件名提示）、`format`（显式格式提示）、`no-worker`（关闭 Worker 解析）、`mobile-toolbar`（移动端显示工具栏，默认隐藏；隐藏时多页文件在左下角显示页码）、`hide-hidden-pages`（隐藏演示文稿中的隐藏页，默认显示全部页面；切换属性会重建查看器，需要重新打开文件或重新设置 `src`）。
+- 文件大小限制：通过 JS 属性 `el.limits = { maxInputBytes: ... }` 配置（不是 HTML 属性），未设置时使用 `DEFAULT_LIMITS.maxInputBytes` 默认值；详见下方「配置安全限额」。
 - 懒加载：按扩展名或容器结构只动态导入命中的插件包——ZIP 条目（Office / ODF / EPUB / OFD / XPS）、CFB 流名、RAR / GZIP / TAR 魔数与 SQLite 魔数；其余插件不下载；文本扩展名与未知后缀的文本内容直接使用 core 内置 `textPlugin`，无需额外插件包；压缩包内被点击的文件也会按格式懒加载对应插件；插件包声明为可选 `peerDependencies`，用到哪个装哪个（完整插件包清单见上方「包结构」）。命中的插件包未安装或加载失败时不回退其他插件，`open()` 以 `UNSUPPORTED_FORMAT` 拒绝并触发 `openloom-fileviewer-error`，错误消息提示「未安装或无法加载 .xxx 格式的预览插件」。
 - 自定义插件：`el.plugins = [myPlugin]`，或 `[{ formats: ["docx"], load: async () => myPlugin }]`（带格式声明的懒加载器优先于内置加载器），也支持无格式信息的加载函数作为兜底。
 - 事件（`CustomEvent`，均冒泡）：`openloom-fileviewer-progress` / `openloom-fileviewer-warn` / `openloom-fileviewer-rendered` / `openloom-fileviewer-error`。
 - 方法：`open(source, opts?)`、`destroy()`。
+
+### 配置安全限额（文件大小限制）
+
+默认输入文件大小上限由 `Limits.maxInputBytes` 控制（未设置时使用 `DEFAULT_LIMITS.maxInputBytes`，当前为 200MB），通过 `limits` 选项覆盖即可；只传需要修改的字段，其余限额保持默认，超过上限时抛出 `LIMIT_EXCEEDED`。所有安全限额（输入大小、ZIP 条目与解压大小、XML 深度、文本解码字节数、解析超时等）共用同一套 `Limits`。
+
+Web Component 通过 JS 属性 `limits` 配置（需在打开前设置；修改后会重建底层查看器，需要重新调用 `open()`）：
+
+```ts
+const el = document.querySelector("openloom-fileviewer")!;
+el.limits = { maxInputBytes: 500 * 1024 * 1024 };
+await el.open(file, { name: "report.pdf" });
+```
+
+core 编程式通过构造参数 `limits` 配置：
+
+```ts
+import { OpenLoomFileViewer } from "@open-loom.com/fileviewer-core";
+import { pdfPlugin } from "@open-loom.com/fileviewer-plugin-pdf";
+
+const viewer = new OpenLoomFileViewer({
+  container: "#viewer",
+  plugins: [pdfPlugin],
+  limits: {
+    maxInputBytes: 500 * 1024 * 1024, // 主输入文件大小上限
+    maxTextBytes: 32 * 1024 * 1024    // 文本预览解码字节上限（可选）
+  }
+});
+```
+
+- 未设置 `limits`，或某项传入非正数 / 非有限值时，自动使用 `DEFAULT_LIMITS` 中的默认值。
+- 其他常用限额：`maxZipEntryBytes`（单个 ZIP 条目解压上限）、`maxZipTotalBytes`（ZIP 累计解压上限）、`maxXmlBytes`（单个 XML 文本上限）、`parseTimeoutMs`（单次解析超时毫秒数）。
 
 ### 直接使用 core + 插件（编程式）
 
@@ -160,7 +194,9 @@ const result = await viewer.open(fileOrBlobOrUrlOrArrayBuffer, { name: "demo.xls
 ```
 
 - 输入源支持 `File | Blob | ArrayBuffer | ArrayBufferView | Request | string`（`string` 为 URL），支持传入 `AbortSignal` 取消。
+- 安全限额：通过构造参数 `limits` 覆盖，如 `limits: { maxInputBytes: 500 * 1024 * 1024 }`；未设置时使用默认值（详见上方「配置安全限额」）。
 - 移动端工具栏：默认在窄屏 / 触控设备隐藏各插件工具栏，多页文件（PDF / Word / PPT / OFD / XPS / ODF 演示文稿 / 多页图表）在预览区左下角显示页码角标；传入 `mobileToolbar: true` 恢复工具栏显示（element 对应 `mobile-toolbar` 属性）。
+- 隐藏页设置：`hideHiddenPages`（默认 `false`，构造选项与 `open()` 选项均支持，单次 `open()` 选项优先；内嵌预览继承当前设置）。开启后 PPTX / PPT / ODP 仅显示未设置为隐藏的页面；其他格式无页面级隐藏语义，不受影响。
 - 需要文本预览时把 core 导出的 `textPlugin` 加入 `plugins` 即可（未注册时，未命中任何插件的格式仍按既有契约抛 `UNSUPPORTED_FORMAT`）：`new OpenLoomFileViewer({ container, plugins: [textPlugin] })`。
 - 每个插件提供 `dist/index.js` 与 `dist/worker.js` 两个入口：`createWorker()` 以 `new URL("./worker.js", import.meta.url)` 定位与 `index.js` 同目录的 `worker.js` 启动解析 Worker（源码直连调试时按 module worker 加载）；无 Worker 环境（如 jsdom/单测）或 Worker 加载失败时自动回退主线程解析。
 - 错误码：`UNSUPPORTED_FORMAT` / `ENCRYPTED` / `CORRUPT` / `LIMIT_EXCEEDED` / `ABORTED` / `PARSE_FAILED`。
@@ -206,13 +242,15 @@ await viewer.open(request, { name: "report.pdf" });
 - `request` 选项仅对 URL 字符串输入生效，字段与 `fetch` 的 `RequestInit` 一致，常用于 `method`、`headers`、`credentials`、`body`；`src` 属性始终为 `GET`。
 - `Request` 对象的 body 是一次性的（流），同一个 `Request` 实例需要重复打开时请先调用 `request.clone()`。
 - `fetch` 非 2xx 响应抛出 `PARSE_FAILED`（消息含 `HTTP <status>`），无内置重试与 token 刷新。
-- 不支持 `Range` / 分片流式读取：整个响应一次性读入内存；默认输入上限 200MB（`limits.maxInputBytes`，可通过构造参数 `limits` 调整），超限抛出 `LIMIT_EXCEEDED`。
+- 大文件按需读取（稀疏模式）：默认对超过 10MB 的 GET URL 或 Blob/File 输入，在容器支持稀疏读取时启用 HTTP Range / Blob 分片按需读取——先读取 ZIP 中央目录与 XML 元数据，媒体等大条目在渲染或交互时按需拉取，不等待整包下载完成即可开始解析与渲染。当前覆盖声明 `sparseContainers: ["zip"]` 的插件（pptx / docx / xlsx / odf / ofd / xps / epub / zip 压缩包 / 图表等）；CFB 容器（ppt / doc / xls）、PDF 及其他非容器格式仍为整包读取。可通过 core 构造参数 `rangeThresholdBytes` 调整阈值（默认 10MB，传 `0` 关闭），`Request` 对象、非 GET 请求与不支持 Range 的服务端自动降级整包读取。
+- 默认输入上限 200MB（可通过 core 构造参数 `limits.maxInputBytes` 或 Web Component 的 `el.limits.maxInputBytes` 调整，未设置时使用默认值），超限抛出 `LIMIT_EXCEEDED`；配置示例见「配置安全限额」。
 - 取消由 `opts.signal`、`request.signal` 与 `Request.signal` 合并控制（任一中止即取消）；重复调用 `open()` 也会取消进行中的请求（`ABORTED`）。
 
 对接口与部署的要求：
 
 - **跨域接口需支持 CORS**：浏览器需能读取响应（如返回 `Access-Control-Allow-Origin` 等响应头），否则 `fetch` 失败并报 `PARSE_FAILED`。同源接口不受影响；使用 `credentials: "include"` 时服务端还需返回 `Access-Control-Allow-Credentials` 且不能使用 `*` 源。
-- **不要求** `Range`、`Content-Disposition` 或特定 `Content-Type`：格式识别依据文件内容（魔数）与文件名扩展名，不使用响应头。
+- **大文件按需读取建议支持 HTTP Range**：服务端响应 `Range: bytes=start-end` 时返回 `206 Partial Content`、`Content-Range: bytes start-end/total`，并建议返回强 `ETag` 以支持 `If-Range` 校验；跨域时需通过 `Access-Control-Expose-Headers` 暴露 `Content-Range`、`ETag`、`Accept-Ranges`、`Content-Length`，并允许 `Range`、`If-Range` 请求头（含 `OPTIONS` 预检）。服务端忽略 Range 返回 `200` 时自动降级为整包读取。
+- **不要求** `Content-Disposition` 或特定 `Content-Type`：格式识别依据文件内容（魔数）与文件名扩展名，不使用响应头。
 - **文件名与扩展名**：默认取 URL 路径最后一段（去掉 `?` 与 `#` 后）作为文件名来推断扩展名；若接口 URL 没有扩展名，建议通过 `name`（或 `ext`）传入，Web Component 使用 `name` / `format` 属性。PDF 与图片可凭文件头识别，Office 格式建议始终提供文件名。
 - **页面 CSP**：若启用严格 CSP，需允许请求目标源；独立图片渲染会创建 blob URL，需允许 `img-src blob:`。
 
@@ -346,7 +384,7 @@ declare module "react" {
       "openloom-fileviewer": React.DetailedHTMLProps<
         React.HTMLAttributes<OpenLoomFileViewerElement>,
         OpenLoomFileViewerElement
-      > & { src?: string; name?: string; format?: string; "no-worker"?: string; "mobile-toolbar"?: string };
+      > & { src?: string; name?: string; format?: string; "no-worker"?: string; "mobile-toolbar"?: string; "hide-hidden-pages"?: string };
     }
   }
 }
@@ -514,7 +552,7 @@ readSource → sniffContainer（ZIP / OLE2 / 加密检测）→ PluginRegistry.r
 
 - 主库不含任何格式知识；格式识别通过插件的 `detect(buf, hint)` 返回权重（结构确认 100，扩展名兜底 1）。
 - 解析产物为纯数据对象（可结构化克隆），渲染器在主线程按虚拟视口/分页按需创建 DOM 或 Canvas 元素。
-- 安全限额（条目数、单条目与总解压大小、压缩比、XML 深度、文本预览解码大小 `maxTextBytes` 等）统一由 `Limits` 控制，超限报 `LIMIT_EXCEEDED`（文本超限按设计截断并告警 `text.truncated`）；压缩包目录浏览不受单条目解压大小上限影响，读取/预览超限条目时才报错。
+- 安全限额（输入文件大小 `maxInputBytes`、条目数、单条目与总解压大小、压缩比、XML 深度、文本预览解码大小 `maxTextBytes` 等）统一由 `Limits` 控制，可通过 `limits` 覆盖部分字段（未设置时使用默认值，配置方式见「配置安全限额」），超限报 `LIMIT_EXCEEDED`（文本超限按设计截断并告警 `text.truncated`）；压缩包目录浏览不受单条目解压大小上限影响，读取/预览超限条目时才报错。
 
 ## 浏览器要求
 
@@ -550,11 +588,13 @@ readSource → sniffContainer（ZIP / OLE2 / 加密检测）→ PluginRegistry.r
 - Office 文档新增宏 / 模板 / 放映变体支持：xlsm / xltx / xltm、pptm / potm / potx / ppsx / pps、docm / dotx / dotm；PDF 插件支持 PDF 兼容的 `.ai`。
 - 文本预览新增 CMake、Terraform (HCL)、Protobuf、GraphQL、Nix、Zig、Solidity、Assembly 语法高亮及对应 Markdown 代码块语言别名；`.gitignore` / `.dockerignore` 等忽略文件按 INI 高亮。
 - 新增根目录静态使用文档页 `index.html`。
+- 新增隐藏页控制：PPTX / PPT / ODP 默认显示全部页面（含隐藏页），支持 core 选项 `hideHiddenPages: true`（`open()` 可单次覆盖）与 element `hide-hidden-pages` 属性按需隐藏；pptx 识别 `p:sld show="0"`、ppt 识别 `SSSlideInfoAtom` 隐藏位、odp 识别 drawing-page 样式 `presentation:visibility="hidden"`；playground 两个演示页顶栏提供「仅显示未隐藏页面」开关，内置样本同步加入隐藏页。
 
 **修复与改进**
 
 - Word 渲染与交互改进：修正单倍行高系数（1.2 → 1.3）解决分页位置偏差；已填充页面启用 `filter: opacity(0.999)` 灰度抗锯齿，消除 Windows ClearType 亚像素文字边缘彩边；新增双击页间间隙隐藏 / 显示页边距空白（隐藏时只保留正文区并以 4px 细线分隔、随缩放同步裁剪，支持聚焦后按 Enter / 空格，间隙光标为上下相向双箭头）。
 - 多页文档统一为 Word 式连续滚动视图：PDF / PPT / OFD / XPS / ODP / 多页图表改为多页连续排布、纵向原生滚动翻页；双指缩放期间只更新画布显示尺寸不重绘，手势结束后重绘恢复清晰，大幅提升移动端缩放跟手度；纵向滑动不再触发翻页或被外层页面接管，横向边缘手势仍被拦截避免误触返回。PDF / PPT / OFD / XPS / ODP 工具栏去掉上一页 / 下一页按钮（PC 与移动端一致），改由连续滚动、键盘、页码输入与缩放下拉操作，窄屏工具栏收紧为单行。
+- PC 端 Ctrl+滚轮缩放统一：PDF / Word / PPT / OFD / XPS / 图表 / 图片与图片灯箱支持按住 Ctrl + 滚轮缩放预览内容（阻止浏览器整页缩放），每次滚动按 10 个百分点步进（如 80% → 90%）并以光标位置为锚点；OFD 原 Ctrl+滚轮预设档位跳转同步改为 10% 步进，图片与灯箱普通滚轮仍保持原有平滑缩放。
 - 移动端预览体验优化：默认隐藏各预览工具栏（core `mobileToolbar: true` / element `mobile-toolbar` 属性可开启），隐藏时多页文件在预览区左下角显示页码角标；移动端控件尺寸缩小；支持双指捏合缩放预览内容而不缩放整页；修复 PDF / PPT 移动端横向滑动翻页失效（放大后横向拖动平移内容不翻页）。
 - 修正 `.xlsb` 识别：不再由表格插件解析，改由压缩包插件按 ZIP 目录树浏览并提示暂不支持直接预览。
 - 调整压缩包插件格式探测权重（ZIP 容器 90），ODF / EPUB / OFD / XPS 等专用 ZIP 容器格式优先由对应插件接管。
