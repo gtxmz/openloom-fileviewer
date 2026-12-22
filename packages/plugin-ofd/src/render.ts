@@ -1,8 +1,12 @@
 /** OFD 预览渲染器：工具栏翻页/缩放、Canvas 绘制页面对象、异步图像加载与重绘 */
 import {
+  attachPinchZoom,
+  createPageBadge,
   createScaledCanvas,
   cssFontFamily,
   paintPath,
+  syncZoomSelect,
+  zoomAroundContent,
   type RenderHost,
   type Renderer
 } from "@open-loom.com/fileviewer-core";
@@ -73,25 +77,29 @@ function ensureStyle(): void {
 .openloom-fileviewer-ofd-zoom-out, .openloom-fileviewer-ofd-zoom-in { width:28px; padding:0; font-weight:600; }
 .openloom-fileviewer-ofd-page { min-width:72px; text-align:center; color:#667085; }
 .openloom-fileviewer-ofd-info { margin-left:6px; color:#475467; white-space:nowrap; font-variant-numeric:tabular-nums; }
-.openloom-fileviewer-ofd-scroll { flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; overscroll-behavior-x:none; }
-.openloom-fileviewer-ofd-holder { margin:0 auto; background:#fff; box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10); }
+.openloom-fileviewer-ofd-scroll { position:relative; flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; touch-action:pan-x pan-y; }
+.openloom-fileviewer-ofd-holder { position:relative; margin:0 auto 16px; background:#fff; box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10); }
+.openloom-fileviewer-ofd-holder:last-child { margin-bottom:0; }
+.openloom-fileviewer-ofd-holder canvas { display:block; }
 .openloom-fileviewer-ofd-empty { display:flex; align-items:center; justify-content:center; height:100%; color:#667085; font-size:13px; }
 .openloom-fileviewer-ofd-hint { margin-left:auto; color:#98a2b3; font-size:11px; }
 @media (max-width: 640px) {
   .openloom-fileviewer-ofd-toolbar { padding:2px 8px 2px 4px; font-size:13px; }
   .openloom-fileviewer-ofd-toolbar > * { margin:3px 6px 3px 0; }
-  .openloom-fileviewer-ofd-toolbar button { height:34px; padding:0 12px; font-size:13px; }
-  .openloom-fileviewer-ofd-toolbar select { height:34px; font-size:13px; }
-  .openloom-fileviewer-ofd-toolbar input { height:34px; font-size:13px; }
-  .openloom-fileviewer-ofd-zoom-out, .openloom-fileviewer-ofd-zoom-in { width:34px; padding:0; }
-  .openloom-fileviewer-ofd-info { margin-left:2px; font-size:12px; }
+  .openloom-fileviewer-ofd-toolbar button { height:30px; padding:0 10px; font-size:13px; }
+  .openloom-fileviewer-ofd-toolbar select { height:30px; font-size:13px; }
+  .openloom-fileviewer-ofd-toolbar input { height:30px; width:44px; font-size:13px; }
+  .openloom-fileviewer-ofd-page { min-width:58px; }
+  .openloom-fileviewer-ofd-zoom-out, .openloom-fileviewer-ofd-zoom-in { width:30px; padding:0; }
+  .openloom-fileviewer-ofd-info { display:none; }
   .openloom-fileviewer-ofd-scroll { padding:8px; }
+  .openloom-fileviewer-ofd-holder { margin-bottom:8px; }
   .openloom-fileviewer-ofd-hint { display:none; }
 }
 @media (pointer: coarse) {
-  .openloom-fileviewer-ofd-toolbar button { min-height:38px; }
-  .openloom-fileviewer-ofd-toolbar select { min-height:38px; }
-  .openloom-fileviewer-ofd-toolbar input { min-height:38px; }
+  .openloom-fileviewer-ofd-toolbar button { min-height:32px; }
+  .openloom-fileviewer-ofd-toolbar select { min-height:32px; }
+  .openloom-fileviewer-ofd-toolbar input { min-height:32px; }
 }
 `;
   document.head.appendChild(style);
@@ -160,12 +168,23 @@ function drawImageItem(
   ctx.restore();
 }
 
+interface PageEl {
+  holder: HTMLDivElement;
+  canvas: HTMLCanvasElement | null;
+  filled: boolean;
+  renderedZoom: number;
+}
+
 export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
   ensureStyle();
   let destroyed = false;
+  let built = false;
   let current = 0;
   let zoomMode: "fit" | number = "fit";
   let frameHandle: number | null = null;
+  let pinching = false;
+  let io: IntersectionObserver | null = null;
+  let ro: ResizeObserver | null = null;
 
   const root = document.createElement("div");
   root.className = "openloom-fileviewer-ofd";
@@ -175,14 +194,8 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
   const toolbar = document.createElement("div");
   toolbar.className = "openloom-fileviewer-ofd-toolbar";
 
-  const prevBtn = document.createElement("button");
-  prevBtn.type = "button";
-  prevBtn.textContent = "上一页";
   const pageLabel = document.createElement("span");
   pageLabel.className = "openloom-fileviewer-ofd-page";
-  const nextBtn = document.createElement("button");
-  nextBtn.type = "button";
-  nextBtn.textContent = "下一页";
 
   const gotoInput = document.createElement("input");
   gotoInput.type = "text";
@@ -218,23 +231,22 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
   info.className = "openloom-fileviewer-ofd-info";
   const hint = document.createElement("span");
   hint.className = "openloom-fileviewer-ofd-hint";
-  hint.textContent = "← → 翻页 · Ctrl+滚轮缩放";
+  hint.textContent = "← → 翻页 · 连续滚动 · Ctrl+滚轮缩放";
 
-  toolbar.append(prevBtn, pageLabel, nextBtn, gotoInput, gotoBtn, zoomOutBtn, zoomSelect, zoomInBtn, info, hint);
+  toolbar.append(pageLabel, gotoInput, gotoBtn, zoomOutBtn, zoomSelect, zoomInBtn, info, hint);
 
   const scroll = document.createElement("div");
   scroll.className = "openloom-fileviewer-ofd-scroll";
   scroll.style.cssText = "flex:1 1 auto;min-height:0;overflow:auto;box-sizing:border-box;";
-  const holder = document.createElement("div");
-  holder.className = "openloom-fileviewer-ofd-holder";
-  holder.style.cssText =
-    "margin:0 auto;background:#fff;box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10);";
-  scroll.appendChild(holder);
   root.append(toolbar, scroll);
   host.container.appendChild(root);
+  const pageBadge = createPageBadge(root);
 
   const pages = doc.pages;
   if (current >= pages.length) current = 0;
+
+  const pageEls: PageEl[] = [];
+  const pendingPages = new Set<number>();
 
   const warned = new Set<string>();
   const warnOnce = (code: string, message: string): void => {
@@ -246,12 +258,12 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
 
   const imageEntries = new Map<string, ImageEntry>();
   const pendingImgs: HTMLImageElement[] = [];
-  let pendingAssets = new Set<string>();
+  let renderHadPending = false;
 
   function resolveImage(resourceId: string): CanvasImageSource | null {
     const existing = imageEntries.get(resourceId);
     if (existing) {
-      if (existing.state === "loading") pendingAssets.add(resourceId);
+      if (existing.state === "loading") renderHadPending = true;
       return existing.state === "ready" ? existing.source : null;
     }
     const asset = doc.resources[resourceId];
@@ -267,7 +279,7 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
       return null;
     }
     imageEntries.set(resourceId, { state: "loading" });
-    pendingAssets.add(resourceId);
+    renderHadPending = true;
     const img = document.createElement("img");
     img.alt = "";
     img.decoding = "async";
@@ -277,7 +289,7 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
       if (idx >= 0) pendingImgs.splice(idx, 1);
       if (destroyed || host.signal.aborted) return;
       imageEntries.set(resourceId, { state: "ready", source: img });
-      scheduleRedraw();
+      scheduleRepaint();
     };
     img.onerror = () => {
       const idx = pendingImgs.indexOf(img);
@@ -285,23 +297,32 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
       if (destroyed) return;
       imageEntries.set(resourceId, { state: "error" });
       warnOnce("ofd.image", "图像解码失败，已跳过该图片");
-      scheduleRedraw();
+      scheduleRepaint();
     };
     img.src = url;
     return null;
   }
 
+  function updateInfo(): void {
+    if (pages.length === 0) {
+      info.textContent = "OFD";
+      return;
+    }
+    const page = pages[current];
+    const zoom = currentZoom();
+    info.textContent = `${Math.round(page.width)} × ${Math.round(page.height)} px · ${Math.round(zoom * 100)}%`;
+  }
+
   function updateToolbar(): void {
     const has = pages.length > 0;
     pageLabel.textContent = has ? `第 ${current + 1} / ${pages.length} 页` : "无页面";
-    prevBtn.disabled = !has || current <= 0;
-    nextBtn.disabled = !has || current >= pages.length - 1;
+    pageBadge.update(current, pages.length);
     gotoInput.disabled = pages.length <= 1;
     gotoBtn.disabled = pages.length <= 1;
     zoomSelect.disabled = !has;
     zoomOutBtn.disabled = !has;
     zoomInBtn.disabled = !has;
-    if (!has) info.textContent = "OFD";
+    updateInfo();
   }
 
   function canvasScaleFor(w: number, h: number): number {
@@ -312,37 +333,43 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
     return Math.max(0.05, Math.min(dpr, Math.sqrt(MAX_CANVAS_PIXELS / pixels)));
   }
 
-  function computeZoom(): number {
+  function currentZoom(): number {
     if (zoomMode !== "fit") return clampZoom(zoomMode);
-    const page = pages[current];
-    if (!page || !(page.width > 0)) return 1;
+    let maxW = 0;
+    for (const p of pages) {
+      if (p.width > maxW) maxW = p.width;
+    }
+    if (!(maxW > 0)) return 1;
     const pad = scrollPadding(scroll);
     const availW = scroll.clientWidth > 0 ? scroll.clientWidth - pad.x : 0;
     if (!(availW > 0)) return 1;
-    return clampZoom(availW / page.width);
+    return clampZoom(availW / maxW);
   }
 
-  function redraw(): void {
-    frameHandle = null;
-    if (destroyed || host.signal.aborted) return;
-    clearChildren(holder);
-    pendingAssets = new Set<string>();
-    updateToolbar();
-    if (pages.length === 0) {
-      const empty = document.createElement("div");
-      empty.className = "openloom-fileviewer-ofd-empty";
-      empty.style.cssText =
-        "display:flex;align-items:center;justify-content:center;height:100%;color:#667085;font-size:13px;";
-      empty.textContent = "没有可显示的页面";
-      holder.appendChild(empty);
-      holder.style.width = "auto";
-      holder.style.height = "auto";
-      holder.style.padding = "48px 32px";
-      return;
+  function applyZoom(): void {
+    const zoom = currentZoom();
+    for (let i = 0; i < pageEls.length; i++) {
+      const page = pages[i];
+      const pe = pageEls[i];
+      if (!page || !pe) continue;
+      const cssW = Math.max(1, Math.round(page.width * zoom));
+      const cssH = Math.max(1, Math.round(page.height * zoom));
+      pe.holder.style.width = `${cssW}px`;
+      pe.holder.style.height = `${cssH}px`;
+      if (pe.canvas) {
+        pe.canvas.style.width = `${cssW}px`;
+        pe.canvas.style.height = `${cssH}px`;
+      }
     }
-    holder.style.padding = "";
-    const page = pages[current];
-    const zoom = computeZoom();
+    updateInfo();
+  }
+
+  function renderPage(index: number): void {
+    if (destroyed || host.signal.aborted) return;
+    const page = pages[index];
+    const pe = pageEls[index];
+    if (!page || !pe) return;
+    const zoom = currentZoom();
     const cssW = Math.max(1, Math.round(page.width * zoom));
     const cssH = Math.max(1, Math.round(page.height * zoom));
     const dpr =
@@ -351,12 +378,27 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
     if (scale < dpr - 1e-6) {
       warnOnce("ofd.canvas", "页面画布像素超过上限，已降低绘制精度");
     }
-    const scaled = createScaledCanvas(cssW, cssH, { scale });
-    holder.style.width = `${cssW}px`;
-    holder.style.height = `${cssH}px`;
-    holder.appendChild(scaled.canvas);
-    info.textContent = `${Math.round(page.width)} × ${Math.round(page.height)} px · ${Math.round(zoom * 100)}%`;
-    const ctx = scaled.ctx;
+    pe.holder.style.width = `${cssW}px`;
+    pe.holder.style.height = `${cssH}px`;
+    let ctx: Ctx;
+    if (!pe.canvas) {
+      const scaled = createScaledCanvas(cssW, cssH, { scale });
+      pe.canvas = scaled.canvas;
+      pe.holder.appendChild(scaled.canvas);
+      pe.canvas.style.width = `${cssW}px`;
+      pe.canvas.style.height = `${cssH}px`;
+      ctx = scaled.ctx;
+    } else {
+      pe.canvas.width = Math.max(1, Math.round(cssW * scale));
+      pe.canvas.height = Math.max(1, Math.round(cssH * scale));
+      pe.canvas.style.width = `${cssW}px`;
+      pe.canvas.style.height = `${cssH}px`;
+      const next = pe.canvas.getContext("2d") as Ctx | null;
+      if (!next) return;
+      if (typeof next.setTransform === "function") next.setTransform(scale, 0, 0, scale, 0, 0);
+      ctx = next;
+    }
+    renderHadPending = false;
     ctx.save();
     try {
       const sx = cssW / Math.max(1e-6, page.width);
@@ -374,14 +416,35 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
       warnOnce("ofd.page", "页面渲染失败，已显示空白页");
     }
     ctx.restore();
+    pe.filled = true;
+    pe.renderedZoom = zoom;
+    if (renderHadPending) pendingPages.add(index);
+    else pendingPages.delete(index);
+    updateInfo();
   }
 
-  function scheduleRedraw(): void {
-    if (frameHandle !== null || destroyed || host.signal.aborted) return;
+  function repaintStale(): void {
+    if (destroyed || host.signal.aborted || pinching) return;
+    const zoom = currentZoom();
+    for (let i = 0; i < pageEls.length; i++) {
+      const pe = pageEls[i];
+      if (!pe || !pe.filled) continue;
+      if (Math.abs(pe.renderedZoom - zoom) > 1e-6 || pendingPages.has(i)) {
+        renderPage(i);
+      }
+    }
+    updateInfo();
+  }
+
+  function scheduleRepaint(): void {
+    if (frameHandle !== null || destroyed || host.signal.aborted || pinching) return;
     if (typeof requestAnimationFrame === "function") {
-      frameHandle = requestAnimationFrame(() => redraw());
+      frameHandle = requestAnimationFrame(() => {
+        frameHandle = null;
+        repaintStale();
+      });
     } else {
-      redraw();
+      repaintStale();
     }
   }
 
@@ -398,9 +461,44 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
       return;
     }
     current = next;
-    redraw();
-    scroll.scrollTop = 0;
-    scroll.scrollLeft = 0;
+    updateToolbar();
+    const pe = pageEls[next];
+    if (pe) {
+      if (!pe.filled) renderPage(next);
+      let padTop = 0;
+      if (typeof getComputedStyle === "function") {
+        try {
+          const v = parseFloat(getComputedStyle(scroll).paddingTop);
+          if (!isNaN(v)) padTop = v;
+        } catch {
+          /* ignore */
+        }
+      }
+      scroll.scrollTop = Math.max(0, pe.holder.offsetTop - padTop);
+      scroll.scrollLeft = 0;
+    }
+  }
+
+  function updateCurrentPageFromScroll(): void {
+    if (destroyed || pages.length <= 1) return;
+    let hasGeometry = false;
+    for (const pe of pageEls) {
+      if (pe.holder.offsetTop > 0 || pe.holder.offsetHeight > 0) {
+        hasGeometry = true;
+        break;
+      }
+    }
+    if (!hasGeometry) return;
+    const probe = scroll.scrollTop + Math.max(1, scroll.clientHeight * 0.35);
+    let found = 0;
+    for (let i = 0; i < pageEls.length; i++) {
+      if (pageEls[i].holder.offsetTop <= probe) found = i;
+      else break;
+    }
+    if (found !== current) {
+      current = found;
+      updateToolbar();
+    }
   }
 
   function commitGoto(): void {
@@ -415,25 +513,16 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
     gotoInput.value = "";
   }
 
-  function syncZoomSelect(): void {
-    if (zoomMode === "fit") {
-      zoomSelect.value = "fit";
-      return;
-    }
-    const s = String(zoomMode);
-    zoomSelect.value = ZOOM_STEPS.indexOf(zoomMode) >= 0 ? s : "fit";
-  }
-
   function setZoom(z: number): void {
     zoomMode = clampZoom(z);
-    syncZoomSelect();
-    redraw();
-    scroll.scrollTop = 0;
+    syncZoomSelect(zoomSelect, zoomMode);
+    applyZoom();
+    repaintStale();
   }
 
   function stepZoom(delta: number): void {
     if (pages.length === 0) return;
-    const cur = computeZoom();
+    const cur = currentZoom();
     let next: number;
     if (delta > 0) {
       next = ZOOM_MAX;
@@ -455,12 +544,16 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
     setZoom(next);
   }
 
-  const onPrev = (): void => {
-    go(-1);
-  };
-  const onNext = (): void => {
-    go(1);
-  };
+  function pageHolderAt(clientX: number, clientY: number): HTMLElement | null {
+    for (const pe of pageEls) {
+      const rect = pe.holder.getBoundingClientRect();
+      if (clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
+        return pe.holder;
+      }
+    }
+    return null;
+  }
+
   const onGotoKey = (e: KeyboardEvent): void => {
     if (e.key === "Enter") {
       e.preventDefault();
@@ -478,15 +571,79 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
   };
   const onZoomSelect = (): void => {
     const v = zoomSelect.value;
-    zoomMode = v === "fit" ? "fit" : clampZoom(parseFloat(v));
-    redraw();
-    scroll.scrollTop = 0;
+    if (v === "fit") {
+      zoomMode = "fit";
+      syncZoomSelect(zoomSelect, zoomMode);
+    } else {
+      const parsed = parseFloat(v);
+      if (!isFinite(parsed)) {
+        syncZoomSelect(zoomSelect, zoomMode);
+        return;
+      }
+      zoomMode = clampZoom(parsed);
+      syncZoomSelect(zoomSelect, zoomMode);
+    }
+    applyZoom();
+    repaintStale();
   };
+  const detachPinch = attachPinchZoom({
+    target: scroll,
+    enabled: () => !destroyed && !host.signal.aborted && pages.length > 0,
+    getZoom: () => currentZoom(),
+    minZoom: ZOOM_MIN,
+    maxZoom: ZOOM_MAX,
+    onStart: () => {
+      pinching = true;
+    },
+    onZoom: (next, pinchInfo) => {
+      if (destroyed || host.signal.aborted || pages.length === 0) return;
+      const anchor = pageHolderAt(pinchInfo.clientX, pinchInfo.clientY) || scroll;
+      zoomAroundContent(scroll, anchor, pinchInfo.clientX, pinchInfo.clientY, () => {
+        zoomMode = clampZoom(next);
+        applyZoom();
+        syncZoomSelect(zoomSelect, zoomMode);
+      });
+    },
+    onEnd: () => {
+      pinching = false;
+      if (destroyed || host.signal.aborted) return;
+      applyZoom();
+      repaintStale();
+    }
+  });
   const onWheel = (e: WheelEvent): void => {
     // 仅 Ctrl + 滚轮（或触控板捏合）缩放，普通滚轮保留原生滚动
     if (destroyed || !e.ctrlKey || pages.length === 0) return;
     e.preventDefault();
     stepZoom(e.deltaY < 0 ? 1 : -1);
+  };
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchTracking = false;
+  const onTouchStart = (e: TouchEvent): void => {
+    if (e.touches.length !== 1) {
+      touchTracking = false;
+      return;
+    }
+    touchTracking = true;
+    touchStartX = e.touches[0].clientX;
+    touchStartY = e.touches[0].clientY;
+  };
+  const onTouchMove = (e: TouchEvent): void => {
+    if (!touchTracking || e.touches.length !== 1) return;
+    const dx = e.touches[0].clientX - touchStartX;
+    const dy = e.touches[0].clientY - touchStartY;
+    if (Math.abs(dx) < 6) return;
+    if (Math.abs(dx) <= Math.abs(dy)) return;
+    const maxLeft = Math.max(0, scroll.scrollWidth - scroll.clientWidth);
+    const atEdge = (dx > 0 && scroll.scrollLeft <= 1) || (dx < 0 && scroll.scrollLeft >= maxLeft - 1);
+    if (atEdge) {
+      e.preventDefault();
+      touchTracking = false;
+    }
+  };
+  const onScroll = (): void => {
+    updateCurrentPageFromScroll();
   };
   const onKeyDown = (e: KeyboardEvent): void => {
     if (destroyed || pages.length === 0) return;
@@ -496,21 +653,95 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
     else if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") go(1);
   };
   const onResize = (): void => {
-    if (zoomMode === "fit") scheduleRedraw();
+    if (destroyed || host.signal.aborted || pinching) return;
+    if (zoomMode === "fit") {
+      applyZoom();
+      repaintStale();
+    }
   };
 
-  prevBtn.addEventListener("click", onPrev);
-  nextBtn.addEventListener("click", onNext);
+  function build(): void {
+    if (io) {
+      io.disconnect();
+      io = null;
+    }
+    if (frameHandle !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(frameHandle);
+      frameHandle = null;
+    }
+    clearChildren(scroll);
+    pageEls.length = 0;
+    pendingPages.clear();
+    current = 0;
+    built = true;
+    if (pages.length === 0) {
+      const holder = document.createElement("div");
+      holder.className = "openloom-fileviewer-ofd-holder openloom-fileviewer-ofd-holder-empty";
+      holder.style.cssText = "margin:0 auto;";
+      holder.style.padding = "48px 32px";
+      const empty = document.createElement("div");
+      empty.className = "openloom-fileviewer-ofd-empty";
+      empty.style.cssText =
+        "display:flex;align-items:center;justify-content:center;height:100%;color:#667085;font-size:13px;";
+      empty.textContent = "没有可显示的页面";
+      holder.appendChild(empty);
+      scroll.appendChild(holder);
+      updateToolbar();
+      return;
+    }
+    const supportsIO = typeof IntersectionObserver !== "undefined";
+    if (supportsIO) {
+      io = new IntersectionObserver(
+        entries => {
+          if (destroyed || host.signal.aborted) return;
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const idx = Number((entry.target as HTMLElement).dataset.page);
+            const pe = pageEls[idx];
+            if (!pe) continue;
+            if (!pe.filled) {
+              renderPage(idx);
+            } else if (!pinching) {
+              const zoom = currentZoom();
+              if (Math.abs(pe.renderedZoom - zoom) > 1e-6 || pendingPages.has(idx)) renderPage(idx);
+            }
+          }
+        },
+        { root: scroll, rootMargin: "600px 0px 600px 0px" }
+      );
+    }
+    for (let i = 0; i < pages.length; i++) {
+      const holder = document.createElement("div");
+      holder.className = "openloom-fileviewer-ofd-holder";
+      holder.dataset.page = String(i);
+      holder.style.cssText =
+        "margin:0 auto 16px;background:#fff;box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10);";
+      scroll.appendChild(holder);
+      pageEls.push({ holder, canvas: null, filled: false, renderedZoom: 0 });
+    }
+    updateToolbar();
+    applyZoom();
+    if (supportsIO && io) {
+      for (const pe of pageEls) io.observe(pe.holder);
+      renderPage(0);
+    } else {
+      for (let i = 0; i < pages.length; i++) renderPage(i);
+    }
+    updateToolbar();
+  }
+
   gotoInput.addEventListener("keydown", onGotoKey);
   gotoBtn.addEventListener("click", onGotoClick);
   zoomOutBtn.addEventListener("click", onZoomOut);
   zoomInBtn.addEventListener("click", onZoomIn);
   zoomSelect.addEventListener("change", onZoomSelect);
   scroll.addEventListener("wheel", onWheel, { passive: false });
+  scroll.addEventListener("touchstart", onTouchStart, { passive: true });
+  scroll.addEventListener("touchmove", onTouchMove, { passive: false });
+  scroll.addEventListener("scroll", onScroll, { passive: true });
   if (typeof window !== "undefined") {
     window.addEventListener("keydown", onKeyDown);
   }
-  let ro: ResizeObserver | null = null;
   if (typeof ResizeObserver !== "undefined") {
     ro = new ResizeObserver(onResize);
     ro.observe(scroll);
@@ -519,14 +750,16 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
   }
 
   function cleanup(): void {
-    prevBtn.removeEventListener("click", onPrev);
-    nextBtn.removeEventListener("click", onNext);
+    detachPinch();
     gotoInput.removeEventListener("keydown", onGotoKey);
     gotoBtn.removeEventListener("click", onGotoClick);
     zoomOutBtn.removeEventListener("click", onZoomOut);
     zoomInBtn.removeEventListener("click", onZoomIn);
     zoomSelect.removeEventListener("change", onZoomSelect);
     scroll.removeEventListener("wheel", onWheel);
+    scroll.removeEventListener("touchstart", onTouchStart);
+    scroll.removeEventListener("touchmove", onTouchMove);
+    scroll.removeEventListener("scroll", onScroll);
     if (typeof window !== "undefined") {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("resize", onResize);
@@ -534,6 +767,10 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
     if (ro) {
       ro.disconnect();
       ro = null;
+    }
+    if (io) {
+      io.disconnect();
+      io = null;
     }
     if (frameHandle !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(frameHandle);
@@ -546,15 +783,26 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
     }
     pendingImgs.length = 0;
     imageEntries.clear();
-    pendingAssets.clear();
+    pendingPages.clear();
+    pageEls.length = 0;
+    pageBadge.destroy();
   }
 
   return {
     render() {
-      redraw();
+      if (destroyed) return;
+      build();
     },
     resize() {
-      redraw();
+      if (destroyed || host.signal.aborted) return;
+      if (!built) {
+        build();
+        return;
+      }
+      if (zoomMode === "fit") {
+        applyZoom();
+        repaintStale();
+      }
     },
     destroy() {
       if (destroyed) return;

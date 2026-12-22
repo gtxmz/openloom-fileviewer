@@ -335,9 +335,8 @@ function pageLabel(container: HTMLElement): string | null {
   return container.querySelector(".openloom-fileviewer-slide-page")?.textContent ?? null;
 }
 
-function buttons(container: HTMLElement): [HTMLButtonElement, HTMLButtonElement] {
-  const list = Array.from(container.querySelectorAll("button"));
-  return [list[0], list[1]] as [HTMLButtonElement, HTMLButtonElement];
+function hasPageTurnButtons(el: HTMLElement): boolean {
+  return Array.from(el.querySelectorAll("button")).some(b => b.textContent === "上一页" || b.textContent === "下一页");
 }
 
 describe("slide 渲染器", () => {
@@ -388,11 +387,8 @@ describe("slide 渲染器", () => {
     expect(rec.fillRects.some(r => r.fill === "#FFFF00")).toBe(true);
     // 工具栏与状态
     expect(pageLabel(container)).toBe("第 1 / 2 页");
-    const [prev, next] = buttons(container);
-    expect(prev.textContent).toBe("上一页");
-    expect(next.textContent).toBe("下一页");
-    expect(prev.disabled).toBe(true);
-    expect(next.disabled).toBe(false);
+    // 连续滚动视图不再提供上一页/下一页按钮
+    expect(hasPageTurnButtons(container)).toBe(false);
     expect(container.textContent).toContain("← → 翻页");
     // 未识别的预设只告警一次
     expect(warnings.filter(w => w === "slide.shape")).toHaveLength(1);
@@ -579,31 +575,34 @@ describe("slide 渲染器", () => {
     renderer.destroy?.();
   });
 
-  it("按钮、键盘与边界翻页", async () => {
+  it("连续滚动：键盘定位页面，边界不越界", async () => {
     const renderer = mount(container);
     renderer.render();
 
-    const [prev, next] = buttons(container);
-    // 第一页向前越界无变化
-    prev.click();
-    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
-    expect(pageLabel(container)).toBe("第 1 / 2 页");
-
-    rec.texts.length = 0;
-    next.click();
-    expect(pageLabel(container)).toBe("第 2 / 2 页");
-    expect(prev.disabled).toBe(false);
-    expect(next.disabled).toBe(true);
-    const secondText = rec.texts.join("");
-    expect(secondText).toContain("第二页内容");
-    expect(secondText).toContain("表头");
-    expect(secondText).toContain("甲");
-    expect(secondText).toContain("乙");
-    expect(secondText).not.toContain("幻灯片标题");
+    // 连续滚动下所有页面一次性排布并渲染
+    expect(container.querySelectorAll(".openloom-fileviewer-slide-holder").length).toBe(2);
+    const allText = rec.texts.join("");
+    expect(allText).toContain("幻灯片标题");
+    expect(allText).toContain("第二页内容");
+    expect(allText).toContain("表头");
+    expect(allText).toContain("甲");
+    expect(allText).toContain("乙");
     // 第二页背景渐变被填充
     expect(rec.fillRects.some(r => r.w === 640 && r.h === 360)).toBe(true);
 
-    // 下一页再往后无变化
+    // 多页时左下角页码角标同步显示当前页
+    const badge = (): HTMLElement | null => container.querySelector(".openloom-fileviewer-page-badge");
+    expect(badge()?.textContent).toBe("1 / 2");
+    expect(badge()?.getAttribute("data-total")).toBe("2");
+    // 第一页向前越界无变化
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
+    expect(pageLabel(container)).toBe("第 1 / 2 页");
+
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
+    expect(pageLabel(container)).toBe("第 2 / 2 页");
+    expect(badge()?.textContent).toBe("2 / 2");
+
+    // 第二页继续向后无变化
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "PageDown" }));
     expect(pageLabel(container)).toBe("第 2 / 2 页");
 
@@ -955,10 +954,9 @@ describe("slide 渲染器", () => {
     doc.pages[1].elements.push({ kind: "shape", id: "sx", x: 0, y: 0, w: 10, h: 10, preset: "mysteryShape" });
     const renderer = mount(container, doc, warnings);
     renderer.render();
-    const [, next] = buttons(container);
-    next.click();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
-    next.click();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
     expect(warnings.filter(w => w === "slide.shape")).toHaveLength(1);
     renderer.destroy?.();
   });
@@ -1047,11 +1045,8 @@ describe("slide 渲染器", () => {
 
     expect(container.textContent).toContain("没有可显示的幻灯片");
     expect(pageLabel(container)).toBe("无页面");
-    const [prev, next] = buttons(container);
-    expect(prev.disabled).toBe(true);
-    expect(next.disabled).toBe(true);
+    expect(hasPageTurnButtons(container)).toBe(false);
     expect(() => {
-      next.click();
       window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
     }).not.toThrow();
     expect(container.querySelector("canvas")).toBeNull();
@@ -1190,7 +1185,7 @@ describe("slide 渲染器", () => {
     renderer.destroy?.();
   });
 
-  it("滚轮翻页：适应窗口下滚动翻页且同手势只翻一页；放大可滚动时优先滚动内容", async () => {
+  it("滚轮交给原生连续滚动，不触发翻页", async () => {
     const renderer = mount(container);
     renderer.render();
     await flush();
@@ -1201,40 +1196,16 @@ describe("slide 渲染器", () => {
       return ev;
     };
     expect(pageLabel(container)).toBe("第 1 / 2 页");
-    // 向下滚：达到阈值翻至下一页，并阻止外层页面滚动
     const ev = fire(60);
-    expect(ev.defaultPrevented).toBe(true);
-    expect(pageLabel(container)).toBe("第 2 / 2 页");
-    // 同一次滚动手势的惯性事件（停歇 200ms 内）不再翻页
-    fire(80);
-    expect(pageLabel(container)).toBe("第 2 / 2 页");
-    // 手势停歇后向上滚回上一页
-    await new Promise(r => setTimeout(r, 240));
-    fire(-60);
+    expect(ev.defaultPrevented).toBe(false);
     expect(pageLabel(container)).toBe("第 1 / 2 页");
-
-    // 放大模式（150%）：仍有滚动空间时滚轮交给原生滚动，不翻页
-    await new Promise(r => setTimeout(r, 240));
+    // 放大后滚轮仍交给原生滚动
     const select = container.querySelector("select") as HTMLSelectElement;
     select.value = "1.5";
     select.dispatchEvent(new Event("change"));
-    Object.defineProperty(scroll, "clientHeight", { value: 400, configurable: true });
-    Object.defineProperty(scroll, "scrollHeight", { value: 2000, configurable: true });
-    let scrollTop = 0;
-    Object.defineProperty(scroll, "scrollTop", {
-      get: () => scrollTop,
-      set: (v: number) => {
-        scrollTop = v;
-      },
-      configurable: true
-    });
-    const evScroll = fire(100);
-    expect(evScroll.defaultPrevented).toBe(false);
+    const evUp = fire(-120);
+    expect(evUp.defaultPrevented).toBe(false);
     expect(pageLabel(container)).toBe("第 1 / 2 页");
-    // 滚到底后继续向下滚才翻页
-    scrollTop = 1600;
-    fire(100);
-    expect(pageLabel(container)).toBe("第 2 / 2 页");
     renderer.destroy?.();
   });
 
@@ -1636,27 +1607,31 @@ describe("slide 渲染器", () => {
     renderer.destroy?.();
   });
 
-  it("触屏水平滑动翻页，纵向滑动不误触", async () => {
+  it("触屏横向边缘手势被拦截避免触发返回，纵向滑动不拦截", async () => {
     const renderer = mount(container);
     renderer.render();
     await flush();
     const scroll = container.querySelector(".openloom-fileviewer-slide-scroll") as HTMLElement;
 
-    const swipe = (x0: number, y0: number, x1: number, y1: number): void => {
-      const start = new Event("touchstart");
-      Object.defineProperty(start, "touches", { value: [{ clientX: x0, clientY: y0 }] });
-      scroll.dispatchEvent(start);
-      const end = new Event("touchend");
-      Object.defineProperty(end, "changedTouches", { value: [{ clientX: x1, clientY: y1 }] });
-      scroll.dispatchEvent(end);
+    const touchEv = (type: string, touches: Array<{ clientX: number; clientY: number }>): Event => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "touches", { value: touches });
+      Object.defineProperty(ev, "changedTouches", { value: touches });
+      return ev;
     };
-
-    expect(pageLabel(container)).toBe("第 1 / 2 页");
-    swipe(300, 200, 120, 210); // 左滑 → 下一页
-    expect(pageLabel(container)).toBe("第 2 / 2 页");
-    swipe(120, 200, 300, 195); // 右滑 → 上一页
-    expect(pageLabel(container)).toBe("第 1 / 2 页");
-    swipe(200, 100, 180, 260); // 以纵向为主的滑动不翻页
+    // 横向主导且无横向滚动空间：拦截默认手势，避免触发浏览器右滑返回
+    scroll.dispatchEvent(touchEv("touchstart", [{ clientX: 300, clientY: 200 }]));
+    const move = touchEv("touchmove", [{ clientX: 280, clientY: 202 }]);
+    scroll.dispatchEvent(move);
+    expect(move.defaultPrevented).toBe(true);
+    scroll.dispatchEvent(touchEv("touchend", [{ clientX: 280, clientY: 202 }]));
+    // 纵向滑动不拦截，交给原生连续滚动
+    scroll.dispatchEvent(touchEv("touchstart", [{ clientX: 200, clientY: 100 }]));
+    const vertical = touchEv("touchmove", [{ clientX: 185, clientY: 260 }]);
+    scroll.dispatchEvent(vertical);
+    expect(vertical.defaultPrevented).toBe(false);
+    scroll.dispatchEvent(touchEv("touchend", [{ clientX: 185, clientY: 260 }]));
+    // 触屏滑动不改变页码（连续滚动由滚动位置更新当前页）
     expect(pageLabel(container)).toBe("第 1 / 2 页");
     renderer.destroy?.();
   });
@@ -1824,11 +1799,11 @@ describe("slide 渲染器", () => {
     holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 310, clientY: 120 }));
     expect(lightboxMock).toHaveBeenCalledTimes(2);
 
-    // 切页后清空命中
-    const [, next] = buttons(container);
-    next.click();
-    await flush();
-    holder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 60, clientY: 50 }));
+    // 第 2 页无图：在其上双击同坐标不命中
+    const secondHolder = container.querySelectorAll(".openloom-fileviewer-slide-holder")[1] as HTMLElement;
+    secondHolder.getBoundingClientRect = () =>
+      ({ left: 0, top: 0, width: 640, height: 360, right: 640, bottom: 360, x: 0, y: 0, toJSON: () => ({}) }) as DOMRect;
+    secondHolder.dispatchEvent(new MouseEvent("dblclick", { bubbles: true, clientX: 60, clientY: 50 }));
     expect(lightboxMock).toHaveBeenCalledTimes(2);
 
     // destroy 后解绑

@@ -1,3 +1,4 @@
+import { createPageBadge } from "@open-loom.com/fileviewer-core";
 import type { RenderHost, Renderer } from "@open-loom.com/fileviewer-core";
 import type { OdfDoc, OdfSheet, OdfSheetDoc, OdfSlideDoc, OdfTextDoc } from "./model";
 
@@ -62,7 +63,7 @@ function ensureStyle(): void {
 .openloom-fileviewer-odf-toolbar button:disabled { opacity:0.45; cursor:default; }
 .openloom-fileviewer-odf-toolbar select { height:28px; padding:0 4px; border:1px solid #dfe3ea; border-radius:5px; background:#fff; color:#1c2430; font-size:12px; max-width:220px; }
 .openloom-fileviewer-odf-page { min-width:72px; text-align:center; color:#667085; }
-.openloom-fileviewer-odf-body { flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; overscroll-behavior-x:none; }
+.openloom-fileviewer-odf-body { position:relative; flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; touch-action:pan-x pan-y; }
 .openloom-fileviewer-odf-body.is-sheet { padding:0; background:#fff; }
 .openloom-fileviewer-odf-body.is-slide { padding:24px 16px; }
 .openloom-fileviewer-odf-empty { display:flex; align-items:center; justify-content:center; min-height:140px; padding:24px; color:#667085; font-size:13px; text-align:center; }
@@ -91,6 +92,7 @@ function ensureStyle(): void {
 .openloom-fileviewer-odf-grid td { background:#fff; }
 .openloom-fileviewer-odf-grid tbody tr:nth-child(even) td { background:#fafbfc; }
 .openloom-fileviewer-odf-slide { max-width:900px; margin:0 auto 20px; background:#fff; border-radius:8px; box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 8px 22px rgba(16,24,40,0.08); overflow:hidden; }
+.openloom-fileviewer-odf-slide:last-child { margin-bottom:0; }
 .openloom-fileviewer-odf-slide-head { padding:10px 20px; background:#fbfcfd; border-bottom:1px solid #eef1f5; color:#667085; font-size:12px; font-weight:600; letter-spacing:0.2px; }
 .openloom-fileviewer-odf-slide-content { padding:28px 32px 32px; min-height:220px; box-sizing:border-box; }
 .openloom-fileviewer-odf-slide-p { margin:0 0 12px; font-size:16px; line-height:1.7; color:#1c2430; white-space:pre-wrap; word-break:break-word; }
@@ -98,8 +100,8 @@ function ensureStyle(): void {
 @media (max-width: 640px) {
   .openloom-fileviewer-odf-toolbar { padding:2px 8px 2px 4px; font-size:13px; }
   .openloom-fileviewer-odf-toolbar > * { margin:3px 6px 3px 0; }
-  .openloom-fileviewer-odf-toolbar button { height:34px; font-size:13px; }
-  .openloom-fileviewer-odf-toolbar select { height:34px; font-size:13px; max-width:150px; }
+  .openloom-fileviewer-odf-toolbar button { height:30px; font-size:13px; }
+  .openloom-fileviewer-odf-toolbar select { height:30px; font-size:13px; max-width:150px; }
   .openloom-fileviewer-odf-title { max-width:45%; font-size:12px; }
   .openloom-fileviewer-odf-body { padding:8px; }
   .openloom-fileviewer-odf-body.is-sheet { padding:0; }
@@ -109,8 +111,8 @@ function ensureStyle(): void {
   .openloom-fileviewer-odf-slide-p { font-size:15px; }
 }
 @media (pointer: coarse) {
-  .openloom-fileviewer-odf-toolbar button { min-height:38px; }
-  .openloom-fileviewer-odf-toolbar select { min-height:38px; }
+  .openloom-fileviewer-odf-toolbar button { min-height:32px; }
+  .openloom-fileviewer-odf-toolbar select { min-height:32px; }
 }
 `;
   document.head.appendChild(style);
@@ -153,6 +155,9 @@ export function createOdfRenderer(doc: OdfDoc, host: RenderHost): Renderer {
   root.appendChild(toolbar);
   root.appendChild(body);
   host.container.appendChild(root);
+  const pageBadge = createPageBadge(root);
+
+  let cleanupView: (() => void) | null = null;
 
   const onHostAbort = (): void => {
     destroyed = true;
@@ -269,7 +274,7 @@ export function createOdfRenderer(doc: OdfDoc, host: RenderHost): Renderer {
     renderActive();
   }
 
-  /** ODP：卡片式幻灯片视图（单页切换 + 下拉跳转） */
+  /** ODP：卡片式幻灯片连续滚动视图（所有卡片顺序排布 + 下拉定位） */
   function buildSlide(d: OdfSlideDoc): void {
     body.className = "openloom-fileviewer-odf-body is-slide";
     const slides = d.slides;
@@ -279,42 +284,29 @@ export function createOdfRenderer(doc: OdfDoc, host: RenderHost): Renderer {
       return;
     }
     let current = 0;
-    const prevBtn = document.createElement("button");
-    prevBtn.type = "button";
-    prevBtn.className = "openloom-fileviewer-odf-prev";
-    prevBtn.textContent = "上一页";
+    const total = slides.length;
     const pageLabel = makeEl("span", "openloom-fileviewer-odf-page");
-    const nextBtn = document.createElement("button");
-    nextBtn.type = "button";
-    nextBtn.className = "openloom-fileviewer-odf-next";
-    nextBtn.textContent = "下一页";
     const select = document.createElement("select");
     select.className = "openloom-fileviewer-odf-slide-select";
     select.setAttribute("aria-label", "幻灯片");
-    for (let i = 0; i < slides.length; i++) {
+    for (let i = 0; i < total; i++) {
       const opt = document.createElement("option");
       opt.value = String(i);
       const rawName = slides[i] && typeof slides[i].name === "string" ? slides[i].name.trim() : "";
       opt.textContent = rawName ? `第 ${i + 1} 页 · ${rawName}` : `第 ${i + 1} 页`;
       select.appendChild(opt);
     }
-    toolbar.appendChild(prevBtn);
     toolbar.appendChild(pageLabel);
-    toolbar.appendChild(nextBtn);
     toolbar.appendChild(select);
 
-    function renderCurrent(): void {
-      const total = slides.length;
-      prevBtn.disabled = current <= 0;
-      nextBtn.disabled = current >= total - 1;
-      pageLabel.textContent = `第 ${current + 1} / ${total} 页`;
-      select.value = String(current);
-      clearNode(body);
-      const slide = slides[current];
+    const cards: HTMLElement[] = [];
+    for (let i = 0; i < total; i++) {
+      const slide = slides[i];
       const card = makeEl("article", "openloom-fileviewer-odf-slide");
+      card.dataset.page = String(i);
       const name = slide && typeof slide.name === "string" ? slide.name.trim() : "";
       const head = makeEl("div", "openloom-fileviewer-odf-slide-head");
-      head.textContent = name ? `第 ${current + 1} 页 · ${name}` : `第 ${current + 1} 页`;
+      head.textContent = name ? `第 ${i + 1} 页 · ${name}` : `第 ${i + 1} 页`;
       card.appendChild(head);
       const content = makeEl("div", "openloom-fileviewer-odf-slide-content");
       const paragraphs = (slide && slide.paragraphs) || [];
@@ -324,36 +316,106 @@ export function createOdfRenderer(doc: OdfDoc, host: RenderHost): Renderer {
         for (const text of paragraphs) content.appendChild(makeEl("p", "openloom-fileviewer-odf-slide-p", text));
       }
       card.appendChild(content);
+      cards.push(card);
       body.appendChild(card);
     }
 
-    function go(index: number): void {
-      const total = slides.length;
-      const next = index < 0 ? 0 : index >= total ? total - 1 : index;
-      if (next === current) return;
-      current = next;
-      renderCurrent();
+    function updateToolbar(): void {
+      pageLabel.textContent = `第 ${current + 1} / ${total} 页`;
+      pageBadge.update(current, total);
+      select.value = String(current);
     }
 
-    prevBtn.addEventListener("click", () => {
-      if (destroyed) return;
-      go(current - 1);
-    });
-    nextBtn.addEventListener("click", () => {
-      if (destroyed) return;
-      go(current + 1);
-    });
-    select.addEventListener("change", () => {
+    function scrollToPage(index: number): void {
+      const card = cards[index];
+      if (!card) return;
+      body.scrollTop = Math.max(0, card.offsetTop - 24);
+      body.scrollLeft = 0;
+    }
+
+    function go(index: number): void {
+      const next = index < 0 ? 0 : index >= total ? total - 1 : index;
+      if (next === current) {
+        updateToolbar();
+        return;
+      }
+      current = next;
+      updateToolbar();
+      scrollToPage(current);
+    }
+
+    const updateFromScroll = (): void => {
+      if (destroyed || total <= 1) return;
+      let hasGeometry = false;
+      for (const c of cards) {
+        if (c.offsetTop > 0 || c.offsetHeight > 0) {
+          hasGeometry = true;
+          break;
+        }
+      }
+      if (!hasGeometry) return;
+      const probe = body.scrollTop + Math.max(1, body.clientHeight * 0.35);
+      let found = 0;
+      for (let i = 0; i < total; i++) {
+        if (cards[i].offsetTop <= probe) found = i;
+        else break;
+      }
+      if (found !== current) {
+        current = found;
+        updateToolbar();
+      }
+    };
+
+    let touchStartX = 0;
+    let touchStartY = 0;
+    let touchTracking = false;
+    const onTouchStart = (e: TouchEvent): void => {
+      if (e.touches.length !== 1) {
+        touchTracking = false;
+        return;
+      }
+      touchTracking = true;
+      touchStartX = e.touches[0].clientX;
+      touchStartY = e.touches[0].clientY;
+    };
+    const onTouchMove = (e: TouchEvent): void => {
+      if (!touchTracking || e.touches.length !== 1) return;
+      const dx = e.touches[0].clientX - touchStartX;
+      const dy = e.touches[0].clientY - touchStartY;
+      if (Math.abs(dx) < 6 || Math.abs(dx) <= Math.abs(dy)) return;
+      const maxLeft = Math.max(0, body.scrollWidth - body.clientWidth);
+      if ((dx > 0 && body.scrollLeft <= 1) || (dx < 0 && body.scrollLeft >= maxLeft - 1)) {
+        e.preventDefault();
+        touchTracking = false;
+      }
+    };
+
+    const onSelect = (): void => {
       if (destroyed) return;
       const idx = parseInt(select.value, 10);
       go(Number.isFinite(idx) ? idx : 0);
-    });
-    renderCurrent();
+    };
+
+    body.addEventListener("scroll", updateFromScroll, { passive: true });
+    body.addEventListener("touchstart", onTouchStart, { passive: true });
+    body.addEventListener("touchmove", onTouchMove, { passive: false });
+    select.addEventListener("change", onSelect);
+    cleanupView = () => {
+      body.removeEventListener("scroll", updateFromScroll);
+      body.removeEventListener("touchstart", onTouchStart);
+      body.removeEventListener("touchmove", onTouchMove);
+    };
+    updateToolbar();
   }
 
   function build(): void {
+    if (cleanupView) {
+      cleanupView();
+      cleanupView = null;
+    }
     clearNode(toolbar);
     clearNode(body);
+    pageBadge.update(0, 0);
     body.className = "openloom-fileviewer-odf-body";
     const formatLabel = doc && typeof doc.format === "string" ? doc.format.toUpperCase() : "ODF";
     toolbar.appendChild(makeEl("span", "openloom-fileviewer-odf-badge", formatLabel));
@@ -378,9 +440,14 @@ export function createOdfRenderer(doc: OdfDoc, host: RenderHost): Renderer {
     destroy(): void {
       if (destroyed) return;
       destroyed = true;
+      if (cleanupView) {
+        cleanupView();
+        cleanupView = null;
+      }
       host.signal.removeEventListener("abort", onHostAbort);
       clearNode(toolbar);
       clearNode(body);
+      pageBadge.destroy();
       if (root.parentNode) root.parentNode.removeChild(root);
     }
   };

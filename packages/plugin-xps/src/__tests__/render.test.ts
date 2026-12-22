@@ -220,18 +220,17 @@ describe("createXpsRenderer", () => {
     expect(document.getElementById("openloom-fileviewer-xps-style")).not.toBeNull();
     const toolbar = root!.querySelector(".openloom-fileviewer-xps-toolbar");
     expect(toolbar).not.toBeNull();
-    expect(toolbar!.textContent).toContain("上一页");
-    expect(toolbar!.textContent).toContain("下一页");
+    expect(toolbar!.textContent).not.toContain("上一页");
+    expect(toolbar!.textContent).not.toContain("下一页");
     expect(toolbar!.textContent).toContain("跳转");
     expect(toolbar!.textContent).toContain("适应宽度");
     const pageLabel = root!.querySelector(".openloom-fileviewer-xps-page");
     expect(pageLabel!.textContent).toBe("第 1 / 2 页");
+    const badge = root!.querySelector(".openloom-fileviewer-page-badge");
+    expect(badge?.textContent).toBe("1 / 2");
+    expect(badge?.getAttribute("data-total")).toBe("2");
 
-    const [prevBtn, nextBtn, gotoBtn] = toolbarButtons(root!);
-    expect(prevBtn.textContent).toBe("上一页");
-    expect(prevBtn.disabled).toBe(true);
-    expect(nextBtn.textContent).toBe("下一页");
-    expect(nextBtn.disabled).toBe(false);
+    const [gotoBtn] = toolbarButtons(root!);
     expect(gotoBtn.textContent).toBe("跳转");
     expect(gotoBtn.disabled).toBe(false);
 
@@ -271,24 +270,16 @@ describe("createXpsRenderer", () => {
     renderer.destroy!();
   });
 
-  it("翻页按钮、键盘与页码跳转切换页面", () => {
+  it("键盘与页码跳转切换页面", () => {
     const renderer = createXpsRenderer(makeDoc(), makeHost(container));
     renderer.render();
     const root = container.querySelector(".openloom-fileviewer-xps")!;
     const pageLabel = root.querySelector(".openloom-fileviewer-xps-page")!;
-    const [prevBtn, nextBtn, gotoBtn] = toolbarButtons(root);
-
-    nextBtn.click();
-    expect(pageLabel.textContent).toBe("第 2 / 2 页");
-    expect(nextBtn.disabled).toBe(true);
-    expect(prevBtn.disabled).toBe(false);
-    expect(mock.canvases[mock.canvases.length - 1]).toEqual({ width: 300, height: 400, scale: 1 });
-
-    prevBtn.click();
-    expect(pageLabel.textContent).toBe("第 1 / 2 页");
+    const [gotoBtn] = toolbarButtons(root);
 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
     expect(pageLabel.textContent).toBe("第 2 / 2 页");
+    expect(mock.canvases[mock.canvases.length - 1]).toEqual({ width: 300, height: 400, scale: 1 });
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
     expect(pageLabel.textContent).toBe("第 1 / 2 页");
 
@@ -324,13 +315,14 @@ describe("createXpsRenderer", () => {
 
     select.value = "0.5";
     select.dispatchEvent(new Event("change", { bubbles: true }));
-    expect(mock.canvases[mock.canvases.length - 1]).toEqual({ width: 300, height: 400, scale: 1 });
-    const rec = mock.recs[mock.recs.length - 1];
+    // 连续滚动下缩放会重绘所有已渲染页：倒数第二条为第 1 页（600×800 → 300×400）
+    expect(mock.canvases[mock.canvases.length - 2]).toEqual({ width: 300, height: 400, scale: 1 });
+    const rec = mock.recs[mock.recs.length - 2];
     expect(rec.scales[0]).toEqual([0.5, 0.5]);
 
     select.value = "4";
     select.dispatchEvent(new Event("change", { bubbles: true }));
-    expect(mock.canvases[mock.canvases.length - 1].width).toBe(2400);
+    expect(mock.canvases[mock.canvases.length - 2].width).toBe(2400);
 
     // 非 fit 模式下 resize 不重绘
     const beforeResize = mock.recs.length;
@@ -339,15 +331,15 @@ describe("createXpsRenderer", () => {
 
     select.value = "fit";
     select.dispatchEvent(new Event("change", { bubbles: true }));
-    expect(mock.canvases[mock.canvases.length - 1]).toEqual({ width: 600, height: 800, scale: 1 });
+    expect(mock.canvases[mock.canvases.length - 2]).toEqual({ width: 600, height: 800, scale: 1 });
     const beforeFitResize = mock.recs.length;
     renderer.resize!(800, 600);
-    expect(mock.recs.length).toBe(beforeFitResize + 1);
+    expect(mock.recs.length).toBe(beforeFitResize + 2);
 
     renderer.destroy!();
   });
 
-  it("空文档显示占位并禁用翻页控件", () => {
+  it("空文档显示占位并禁用跳转等控件", () => {
     const renderer = createXpsRenderer({ format: "xps", pages: [] }, makeHost(container));
     renderer.render();
     const root = container.querySelector(".openloom-fileviewer-xps")!;
@@ -356,9 +348,7 @@ describe("createXpsRenderer", () => {
     expect(empty).not.toBeNull();
     expect(empty!.textContent).toBe("没有可显示的页面");
     expect(root.querySelector("canvas")).toBeNull();
-    const [prevBtn, nextBtn, gotoBtn] = toolbarButtons(root);
-    expect(prevBtn.disabled).toBe(true);
-    expect(nextBtn.disabled).toBe(true);
+    const [gotoBtn] = toolbarButtons(root);
     expect(gotoBtn.disabled).toBe(true);
     expect((root.querySelector("input") as HTMLInputElement).disabled).toBe(true);
     expect(mock.recs.length).toBe(0);

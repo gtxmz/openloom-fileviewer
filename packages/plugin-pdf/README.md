@@ -2,7 +2,7 @@
 
 ## 作用
 
-OpenLoom FileViewer 的 PDF 插件，导出 `pdfPlugin`：使用自研 PDF 解析器解析文档结构，并在主线程通过 Canvas 渲染器完成分页只读预览，支持翻页与缩放。解析在 Worker 中执行，无 Worker 环境自动回退主线程。
+OpenLoom FileViewer 的 PDF 插件，导出 `pdfPlugin`：使用自研 PDF 解析器解析文档结构，并在主线程通过 Canvas 渲染器完成连续滚动多页只读预览，支持缩放。解析在 Worker 中执行，无 Worker 环境自动回退主线程。
 
 ## 用法与文档
 

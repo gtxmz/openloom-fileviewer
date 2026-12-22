@@ -1,8 +1,10 @@
 import * as core from "@open-loom.com/fileviewer-core";
 import {
+  attachPinchZoom,
   cssFontFamily,
   ptToPx,
   createLoadingIndicator,
+  createPageBadge,
   createScaledCanvas,
   decodeBmp,
   decodeTiff,
@@ -10,6 +12,7 @@ import {
   hexToRgb,
   isMobileViewport,
   openImageLightbox,
+  OpenLoomFileViewerError,
   paintChart,
   paintPath,
   parseMetafile,
@@ -21,8 +24,10 @@ import {
   resolveCustomGeometry,
   resolvePresetGeometry,
   shouldDefaultFit,
+  syncZoomSelect,
   transformPath,
   translateMatrix,
+  zoomAroundContent,
   type ImageLightboxSource,
   type PathCmd,
   type RenderHost,
@@ -1616,23 +1621,26 @@ function ensureStyle(): void {
 .openloom-fileviewer-slide-toolbar input:focus { outline:none; border-color:#1a6dff; }
 .openloom-fileviewer-slide-toolbar input:disabled { opacity:0.45; cursor:default; }
 .openloom-fileviewer-slide-page { min-width:60px; text-align:center; color:#667085; }
-.openloom-fileviewer-slide-scroll { flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; overscroll-behavior-x:none; }
-.openloom-fileviewer-slide-holder { margin:0 auto; background:#fff; box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10); }
+.openloom-fileviewer-slide-scroll { position:relative; flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; touch-action:pan-x pan-y; }
+.openloom-fileviewer-slide-holder { position:relative; margin:0 auto 16px; background:#fff; box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10); }
+.openloom-fileviewer-slide-holder:last-child { margin-bottom:0; }
+.openloom-fileviewer-slide-holder canvas { display:block; }
 .openloom-fileviewer-slide-empty { display:flex; align-items:center; justify-content:center; height:100%; color:#667085; font-size:13px; }
 .openloom-fileviewer-slide-hint { margin-left:auto; color:#98a2b3; font-size:11px; }
 @media (max-width: 640px) {
   .openloom-fileviewer-slide-toolbar { padding:2px 8px 2px 4px; font-size:13px; }
   .openloom-fileviewer-slide-toolbar > * { margin:3px 6px 3px 0; }
-  .openloom-fileviewer-slide-toolbar button { height:34px; padding:0 12px; font-size:13px; }
-  .openloom-fileviewer-slide-toolbar select { height:34px; font-size:13px; }
-  .openloom-fileviewer-slide-toolbar input { height:34px; font-size:13px; }
+  .openloom-fileviewer-slide-toolbar button { height:30px; padding:0 10px; font-size:13px; }
+  .openloom-fileviewer-slide-toolbar select { height:30px; font-size:13px; }
+  .openloom-fileviewer-slide-toolbar input { height:30px; width:44px; font-size:13px; }
   .openloom-fileviewer-slide-scroll { padding:8px; }
+  .openloom-fileviewer-slide-holder { margin-bottom:8px; }
   .openloom-fileviewer-slide-hint { display:none; }
 }
 @media (pointer: coarse) {
-  .openloom-fileviewer-slide-toolbar button { min-height:38px; }
-  .openloom-fileviewer-slide-toolbar select { min-height:38px; }
-  .openloom-fileviewer-slide-toolbar input { min-height:38px; }
+  .openloom-fileviewer-slide-toolbar button { min-height:32px; }
+  .openloom-fileviewer-slide-toolbar select { min-height:32px; }
+  .openloom-fileviewer-slide-toolbar input { min-height:32px; }
 }
 `;
   document.head.appendChild(style);
@@ -1640,12 +1648,27 @@ function ensureStyle(): void {
 
 export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Renderer {
   ensureStyle();
+  const PINCH_MIN_ZOOM = 0.1;
+  const PINCH_MAX_ZOOM = 2;
   let destroyed = false;
   let current = 0;
   let zoomMode: "fit" | number = 1;
   let zoomInitialized = false;
-  let currentCanvas: HTMLCanvasElement | null = null;
   let frameHandle: number | null = null;
+  let io: IntersectionObserver | null = null;
+  let ro: ResizeObserver | null = null;
+  let pinching = false;
+
+  interface PageEl {
+    holder: HTMLDivElement;
+    canvas: HTMLCanvasElement | null;
+    filled: boolean;
+    renderedZoom: number;
+    imageHits: PptImageHit[];
+  }
+  const pageEls: PageEl[] = [];
+  /** 当前仍有异步图片处于加载中的页 */
+  const pendingPages = new Set<number>();
 
   const root = document.createElement("div");
   root.className = "openloom-fileviewer-slide";
@@ -1654,12 +1677,6 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
   const toolbar = document.createElement("div");
   toolbar.className = "openloom-fileviewer-slide-toolbar";
 
-  const prevBtn = document.createElement("button");
-  prevBtn.type = "button";
-  prevBtn.textContent = "上一页";
-  const nextBtn = document.createElement("button");
-  nextBtn.type = "button";
-  nextBtn.textContent = "下一页";
   const pageLabel = document.createElement("span");
   pageLabel.className = "openloom-fileviewer-slide-page";
   const gotoInput = document.createElement("input");
@@ -1685,24 +1702,22 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
   zoomSelect.value = "1";
   const hint = document.createElement("span");
   hint.className = "openloom-fileviewer-slide-hint";
-  hint.textContent = "← → 翻页 · 滚轮翻页 · 双击图片放大";
-  toolbar.append(prevBtn, pageLabel, nextBtn, gotoInput, gotoBtn, zoomSelect, hint);
+  hint.textContent = "← → 翻页 · 连续滚动 · 双击图片放大";
+  toolbar.append(pageLabel, gotoInput, gotoBtn, zoomSelect, hint);
 
   const pageLoading = createLoadingIndicator({ variant: "floating", label: "正在渲染页面…" });
 
   const scroll = document.createElement("div");
   scroll.className = "openloom-fileviewer-slide-scroll";
   scroll.style.cssText = "flex:1 1 auto;min-height:0;overflow:auto;box-sizing:border-box;";
-  const holder = document.createElement("div");
-  holder.className = "openloom-fileviewer-slide-holder";
-  holder.style.cssText = "margin:0 auto;background:#fff;box-shadow:0 1px 3px rgba(16,24,40,0.12),0 6px 18px rgba(16,24,40,0.10);";
-  scroll.appendChild(holder);
   root.append(toolbar, scroll);
   host.container.appendChild(root);
+  const pageBadge = createPageBadge(root);
 
   const images = new Map<string, ImageState>();
   const warnedPresets = new Set<string>();
-  const imageHits: PptImageHit[] = [];
+  const pages = doc.pages;
+  if (current >= pages.length) current = 0;
 
   function setPageLoading(show: boolean): void {
     if (show) {
@@ -1712,58 +1727,105 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
     }
   }
 
-  const pages = doc.pages;
-  if (current >= pages.length) current = 0;
+  function refreshPageLoading(): void {
+    setPageLoading(pendingPages.size > 0);
+  }
 
   function updateToolbar(): void {
     pageLabel.textContent = pages.length > 0 ? `第 ${current + 1} / ${pages.length} 页` : "无页面";
-    prevBtn.disabled = current <= 0;
-    nextBtn.disabled = current >= pages.length - 1;
+    pageBadge.update(current, pages.length);
     gotoInput.disabled = pages.length <= 1;
     gotoBtn.disabled = pages.length <= 1;
   }
 
-  function redraw(): void {
-    frameHandle = null;
-    if (destroyed) return;
-    clearChildren(holder);
-    currentCanvas = null;
-    imageHits.length = 0;
-    updateToolbar();
-    if (pages.length === 0) {
-      setPageLoading(false);
-      const empty = document.createElement("div");
-      empty.className = "openloom-fileviewer-slide-empty";
-      empty.style.cssText = "display:flex;align-items:center;justify-content:center;height:100%;color:#667085;font-size:13px;";
-      empty.textContent = "没有可显示的幻灯片";
-      holder.appendChild(empty);
-      holder.style.width = "auto";
-      return;
+  function canvasDpr(): number {
+    return typeof window !== "undefined" && window.devicePixelRatio ? Math.min(Math.max(window.devicePixelRatio, 1), 2) : 1;
+  }
+
+  function maxPageSize(): { w: number; h: number } {
+    let w = 0;
+    let h = 0;
+    for (const p of pages) {
+      if (p.width > 0) w = Math.max(w, p.width);
+      if (p.height > 0) h = Math.max(h, p.height);
     }
-    const page = pages[current];
+    return { w, h };
+  }
+
+  function currentZoom(): number {
+    if (pages.length === 0) return 1;
+    if (zoomMode !== "fit") return zoomMode;
+    const size = maxPageSize();
+    if (!(size.w > 0) || !(size.h > 0)) return 1;
     const viewport = getScrollContentSize(scroll);
-    if (!zoomInitialized && page.width > 0 && page.height > 0) {
-      if (isMobileViewport() || (viewport.width > 0 && viewport.height > 0)) {
-        zoomInitialized = true;
-        zoomMode = shouldDefaultFit({ width: page.width, height: page.height }, viewport) ? "fit" : 1;
-        zoomSelect.value = zoomMode === "fit" ? "fit" : "1";
+    const zw = viewport.width > 0 ? viewport.width / size.w : Infinity;
+    const zh = viewport.height > 0 ? viewport.height / size.h : Infinity;
+    const z = Math.min(zw, zh);
+    return isFinite(z) && z > 0 ? Math.min(PINCH_MAX_ZOOM, Math.max(PINCH_MIN_ZOOM, z)) : 1;
+  }
+
+  function initDefaultZoom(): void {
+    if (zoomInitialized || pages.length === 0) return;
+    const size = maxPageSize();
+    if (!(size.w > 0) || !(size.h > 0)) return;
+    const viewport = getScrollContentSize(scroll);
+    if (!isMobileViewport() && !(viewport.width > 0 && viewport.height > 0)) return;
+    zoomInitialized = true;
+    zoomMode = shouldDefaultFit({ width: size.w, height: size.h }, viewport) ? "fit" : 1;
+    zoomSelect.value = zoomMode === "fit" ? "fit" : "1";
+  }
+
+  /** 仅更新页面容器与画布的 CSS 尺寸（捏合过程中手势即时生效，不重绘像素） */
+  function applyZoom(): void {
+    if (pages.length === 0) return;
+    const zoom = currentZoom();
+    for (let i = 0; i < pageEls.length; i++) {
+      const el = pageEls[i];
+      const page = pages[i];
+      if (!el || !page) continue;
+      const cssW = Math.max(1, Math.round(page.width * zoom));
+      const cssH = Math.max(1, Math.round(page.height * zoom));
+      el.holder.style.width = `${cssW}px`;
+      el.holder.style.height = `${cssH}px`;
+      if (el.canvas) {
+        el.canvas.style.width = `${cssW}px`;
+        el.canvas.style.height = `${cssH}px`;
       }
     }
-    let zoom: number;
-    if (zoomMode === "fit") {
-      const zw = viewport.width > 0 ? viewport.width / page.width : Infinity;
-      const zh = viewport.height > 0 ? viewport.height / page.height : Infinity;
-      const z = Math.min(zw, zh);
-      zoom = isFinite(z) && z > 0 ? Math.min(2, Math.max(0.1, z)) : 1;
-    } else {
-      zoom = zoomMode;
-    }
+  }
+
+  function renderPage(index: number): void {
+    const el = pageEls[index];
+    const page = pages[index];
+    if (!el || !page || destroyed) return;
+    const zoom = currentZoom();
     const cssW = Math.max(1, Math.round(page.width * zoom));
-    const scaled = createScaledCanvas(cssW, Math.max(1, Math.round(page.height * zoom)));
-    holder.style.width = `${cssW}px`;
-    currentCanvas = scaled.canvas;
-    holder.appendChild(scaled.canvas);
-    const ctx = scaled.ctx;
+    const cssH = Math.max(1, Math.round(page.height * zoom));
+    el.holder.style.width = `${cssW}px`;
+    el.holder.style.height = `${cssH}px`;
+    const dpr = canvasDpr();
+    let canvas = el.canvas;
+    let ctx: CanvasRenderingContext2D | null = null;
+    if (!canvas) {
+      clearChildren(el.holder);
+      const created = createScaledCanvas(cssW, cssH, { scale: dpr });
+      canvas = created.canvas;
+      ctx = created.ctx;
+      el.holder.appendChild(canvas);
+      el.canvas = canvas;
+    } else {
+      canvas.width = Math.max(1, Math.round(cssW * dpr));
+      canvas.height = Math.max(1, Math.round(cssH * dpr));
+      canvas.style.width = `${cssW}px`;
+      canvas.style.height = `${cssH}px`;
+      ctx = canvas.getContext("2d");
+      if (!ctx) throw new OpenLoomFileViewerError("PARSE_FAILED", "当前环境不支持 Canvas 2D 渲染");
+      ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    }
+    const hits: PptImageHit[] = [];
+    el.imageHits = hits;
+    el.filled = true;
+    el.renderedZoom = zoom;
     const pendingImages = new Set<string>();
     ctx.save();
     ctx.scale(zoom, zoom);
@@ -1773,23 +1835,40 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
       images,
       warnedPresets,
       onImageLoaded: () => {
-        if (!destroyed) scheduleRedraw();
+        if (!destroyed) scheduleRepaint();
       },
       destroyed: () => destroyed,
       zoom,
-      imageHits,
+      imageHits: hits,
       pendingImages
     });
     ctx.restore();
-    setPageLoading(pendingImages.size > 0);
+    if (pendingImages.size > 0) pendingPages.add(index);
+    else pendingPages.delete(index);
+    refreshPageLoading();
   }
 
-  function scheduleRedraw(): void {
-    if (frameHandle !== null || destroyed) return;
+  function repaintStale(): void {
+    if (destroyed || pinching) return;
+    const z = currentZoom();
+    for (let i = 0; i < pageEls.length; i++) {
+      const el = pageEls[i];
+      if (!el || !el.filled) continue;
+      if (Math.abs(el.renderedZoom - z) > 1e-6 || pendingPages.has(i)) renderPage(i);
+    }
+    refreshPageLoading();
+  }
+
+  function scheduleRepaint(): void {
+    if (destroyed || pinching) return;
+    if (frameHandle !== null) return;
     if (typeof requestAnimationFrame === "function") {
-      frameHandle = requestAnimationFrame(() => redraw());
+      frameHandle = requestAnimationFrame(() => {
+        frameHandle = null;
+        repaintStale();
+      });
     } else {
-      redraw();
+      repaintStale();
     }
   }
 
@@ -1801,13 +1880,36 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
   function goTo(index: number): void {
     if (pages.length === 0) return;
     const next = Math.max(0, Math.min(pages.length - 1, Math.trunc(index)));
-    if (next === current) {
-      updateToolbar();
-      return;
-    }
     current = next;
-    redraw();
-    scroll.scrollTop = 0;
+    updateToolbar();
+    const el = pageEls[next];
+    if (!el) return;
+    const paddingTop =
+      typeof getComputedStyle === "function" ? parseFloat(getComputedStyle(scroll).paddingTop) || 0 : 0;
+    scroll.scrollTop = Math.max(0, el.holder.offsetTop - paddingTop);
+    if (!el.filled) renderPage(next);
+  }
+
+  function updateCurrentPageFromScroll(): void {
+    if (pages.length === 0 || pageEls.length === 0) return;
+    let hasGeometry = false;
+    for (const p of pageEls) {
+      if (p.holder.offsetTop !== 0 || p.holder.offsetHeight !== 0) {
+        hasGeometry = true;
+        break;
+      }
+    }
+    if (!hasGeometry) return;
+    const probe = scroll.scrollTop + Math.max(1, scroll.clientHeight * 0.35);
+    let idx = 0;
+    for (let i = 0; i < pageEls.length; i++) {
+      if (pageEls[i].holder.offsetTop <= probe) idx = i;
+      else break;
+    }
+    if (idx !== current) {
+      current = idx;
+      updateToolbar();
+    }
   }
 
   function commitGoto(): void {
@@ -1822,8 +1924,6 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
     gotoInput.value = "";
   }
 
-  prevBtn.addEventListener("click", () => go(-1));
-  nextBtn.addEventListener("click", () => go(1));
   gotoInput.addEventListener("keydown", e => {
     if (e.key === "Enter") {
       e.preventDefault();
@@ -1832,7 +1932,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
   });
   gotoBtn.addEventListener("click", commitGoto);
 
-  function openImageAt(assetKey: string): void {
+  function openImageAt(assetKey: string, pageIndex: number): void {
     const state = images.get(assetKey);
     const asset = doc.assets[assetKey];
     let source: ImageLightboxSource | null = null;
@@ -1842,108 +1942,123 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
       source = { data: asset.data, mime: asset.mime };
     }
     if (!source) return;
-    const pageText = pages.length > 1 ? ` · 第 ${current + 1} 页` : "";
+    const pageText = pages.length > 1 ? ` · 第 ${pageIndex + 1} 页` : "";
     openImageLightbox({ source, title: `图片预览${pageText}` });
   }
 
-  const onHolderDblClick = (e: MouseEvent): void => {
-    if (destroyed || pages.length === 0 || imageHits.length === 0) return;
+  const onScrollDblClick = (e: MouseEvent): void => {
+    if (destroyed || pages.length === 0) return;
+    const target = e.target as Element | null;
+    if (!target || typeof target.closest !== "function") return;
+    const holder = target.closest(".openloom-fileviewer-slide-holder") as HTMLElement | null;
+    if (!holder) return;
+    const idx = Number(holder.dataset.page ?? "-1");
+    const el = pageEls[idx];
+    if (!el || el.imageHits.length === 0) return;
     const rect = holder.getBoundingClientRect();
     if (!(rect.width > 0) || !(rect.height > 0)) return;
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
-    for (let i = imageHits.length - 1; i >= 0; i--) {
-      if (pointInQuad(imageHits[i].points, x, y)) {
-        openImageAt(imageHits[i].asset);
+    for (let i = el.imageHits.length - 1; i >= 0; i--) {
+      if (pointInQuad(el.imageHits[i].points, x, y)) {
+        openImageAt(el.imageHits[i].asset, idx);
         return;
       }
     }
   };
-  holder.addEventListener("dblclick", onHolderDblClick);
+  scroll.addEventListener("dblclick", onScrollDblClick);
+  scroll.addEventListener("scroll", updateCurrentPageFromScroll, { passive: true });
+
   zoomSelect.addEventListener("change", () => {
     const v = zoomSelect.value;
-    zoomInitialized = true;
-    zoomMode = v === "fit" ? "fit" : parseFloat(v);
-    redraw();
-  });
-
-  // 触屏左右滑动翻页：横向位移 ≥ 48px 且明显大于纵向位移时触发（纵向滚动不误触）
-  let touchStartX = 0;
-  let touchStartY = 0;
-  let touchTracking = false;
-  const onTouchStart = (e: TouchEvent): void => {
-    if (destroyed || !e.touches || e.touches.length !== 1) {
-      touchTracking = false;
+    if (v === "fit") {
+      zoomInitialized = true;
+      zoomMode = "fit";
+      syncZoomSelect(zoomSelect, zoomMode);
+      applyZoom();
+      repaintStale();
       return;
     }
+    const parsed = parseFloat(v);
+    if (!isFinite(parsed)) {
+      syncZoomSelect(zoomSelect, zoomMode);
+      return;
+    }
+    zoomInitialized = true;
+    zoomMode = parsed;
+    syncZoomSelect(zoomSelect, zoomMode);
+    applyZoom();
+    repaintStale();
+  });
+
+  // 防 Android Chrome 等浏览器在文档区横向滑到边缘继续滑时触发「右滑返回上一页」；不影响纵向滚动
+  let touchStartX = 0;
+  let touchStartY = 0;
+  const onTouchStart = (e: TouchEvent): void => {
+    if (!e.touches || e.touches.length !== 1) return;
     touchStartX = e.touches[0].clientX;
     touchStartY = e.touches[0].clientY;
-    touchTracking = true;
   };
   const onTouchMove = (e: TouchEvent): void => {
-    if (destroyed || !touchTracking || !e.touches || e.touches.length !== 1) return;
+    if (!e.touches || e.touches.length !== 1) return;
     const t = e.touches[0];
     const dx = t.clientX - touchStartX;
     const dy = t.clientY - touchStartY;
     if (Math.abs(dx) <= 8 || Math.abs(dx) <= Math.abs(dy) * 1.2) return;
-    // 横向主导的触摸默认会触发浏览器手势（如 Android Chrome 右滑返回上一页），需拦截：
-    // 当前无横向滚动空间时一律拦截；放大后有滚动空间时仅在已到左/右边缘仍向外滑时拦截。
     const maxLeft = scroll.scrollWidth - scroll.clientWidth;
     const atLeftEdge = scroll.scrollLeft <= 0;
     const atRightEdge = scroll.scrollLeft >= maxLeft - 1;
     const overscrolling = (dx > 0 && atLeftEdge) || (dx < 0 && atRightEdge);
     if ((maxLeft <= 1 || overscrolling) && e.cancelable) e.preventDefault();
   };
-  const onTouchEnd = (e: TouchEvent): void => {
-    if (destroyed || !touchTracking) return;
-    touchTracking = false;
-    const t = e.changedTouches && e.changedTouches[0];
-    if (!t) return;
-    // 放大后内容横向可滚动时，横向拖动用于滚动查看内容，不触发翻页
-    if (scroll.scrollWidth > scroll.clientWidth + 1) return;
-    const dx = t.clientX - touchStartX;
-    const dy = t.clientY - touchStartY;
-    if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.5) go(dx < 0 ? 1 : -1);
-  };
-  const onTouchCancel = (): void => {
-    touchTracking = false;
-  };
   scroll.addEventListener("touchstart", onTouchStart, { passive: true });
   scroll.addEventListener("touchmove", onTouchMove, { passive: false });
-  scroll.addEventListener("touchend", onTouchEnd, { passive: true });
-  scroll.addEventListener("touchcancel", onTouchCancel, { passive: true });
 
-  // 滚轮翻页：内容无滚动空间（整页可见或已到滚动边界）时，沿滚动方向累积到阈值即翻页；
-  // 仍有滚动空间时交给原生滚动（小窗口/放大时先滚动查看内容）。一次滚动手势（事件流停歇 200ms）只翻一页，避免触控板惯性连翻。
-  const WHEEL_TURN_DELTA = 50;
-  const WHEEL_IDLE_MS = 200;
-  let wheelAcc = 0;
-  let wheelTurned = false;
-  let wheelIdleTimer: ReturnType<typeof setTimeout> | null = null;
-  const onWheel = (e: WheelEvent): void => {
-    if (destroyed || pages.length === 0 || e.ctrlKey) return;
-    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? Math.max(1, scroll.clientHeight) : 1;
-    const dy = e.deltaY * unit;
-    if (Math.abs(dy) <= Math.abs(e.deltaX * unit)) return;
-    const canScroll =
-      dy > 0 ? scroll.scrollTop + scroll.clientHeight < scroll.scrollHeight - 1 : scroll.scrollTop > 0;
-    if (canScroll) return;
-    if (e.cancelable) e.preventDefault();
-    if (wheelIdleTimer !== null) clearTimeout(wheelIdleTimer);
-    wheelIdleTimer = setTimeout(() => {
-      wheelIdleTimer = null;
-      wheelAcc = 0;
-      wheelTurned = false;
-    }, WHEEL_IDLE_MS);
-    if (wheelTurned) return;
-    if (wheelAcc !== 0 && Math.sign(wheelAcc) !== Math.sign(dy)) wheelAcc = 0;
-    wheelAcc += dy;
-    if (Math.abs(wheelAcc) < WHEEL_TURN_DELTA) return;
-    wheelTurned = true;
-    wheelAcc = 0;
-    go(dy > 0 ? 1 : -1);
-  };
-  scroll.addEventListener("wheel", onWheel, { passive: false });
+  /** 取锚点附近（或包含锚点）的页面容器，用于捏合缩放时定位锚点所属页面 */
+  function pageHolderAt(clientX: number, clientY: number): HTMLElement {
+    if (pageEls.length === 0) return scroll;
+    let best = pageEls[0].holder;
+    let bestDist = Infinity;
+    for (const p of pageEls) {
+      const r = p.holder.getBoundingClientRect();
+      if (!(r.width > 0) || !(r.height > 0)) continue;
+      const dx = clientX < r.left ? r.left - clientX : clientX > r.right ? clientX - r.right : 0;
+      const dy = clientY < r.top ? r.top - clientY : clientY > r.bottom ? clientY - r.bottom : 0;
+      const d = dx * dx + dy * dy;
+      if (d === 0) return p.holder;
+      if (d < bestDist) {
+        bestDist = d;
+        best = p.holder;
+      }
+    }
+    return best;
+  }
+
+  const detachPinch = attachPinchZoom({
+    target: scroll,
+    enabled: () => !destroyed && pages.length > 0,
+    getZoom: () => currentZoom(),
+    minZoom: PINCH_MIN_ZOOM,
+    maxZoom: PINCH_MAX_ZOOM,
+    onStart: () => {
+      pinching = true;
+    },
+    onZoom: (next, info) => {
+      if (destroyed || pages.length === 0) return;
+      const anchor = pageHolderAt(info.clientX, info.clientY);
+      zoomAroundContent(scroll, anchor, info.clientX, info.clientY, () => {
+        zoomInitialized = true;
+        zoomMode = Math.min(PINCH_MAX_ZOOM, Math.max(PINCH_MIN_ZOOM, next));
+        applyZoom();
+        syncZoomSelect(zoomSelect, zoomMode);
+      });
+    },
+    onEnd: () => {
+      pinching = false;
+      if (destroyed) return;
+      repaintStale();
+    }
+  });
 
   const onKeyDown = (e: KeyboardEvent): void => {
     if (destroyed) return;
@@ -1955,9 +2070,11 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
   if (typeof window !== "undefined") window.addEventListener("keydown", onKeyDown);
 
   const onResize = (): void => {
-    if (zoomMode === "fit" || !zoomInitialized) scheduleRedraw();
+    if (destroyed || pinching) return;
+    if (!zoomInitialized) initDefaultZoom();
+    applyZoom();
+    repaintStale();
   };
-  let ro: ResizeObserver | null = null;
   if (typeof ResizeObserver !== "undefined") {
     ro = new ResizeObserver(onResize);
     ro.observe(scroll);
@@ -1965,41 +2082,108 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
     window.addEventListener("resize", onResize);
   }
 
-  function cleanup(): void {
-    scroll.removeEventListener("touchstart", onTouchStart);
-    scroll.removeEventListener("touchmove", onTouchMove);
-    scroll.removeEventListener("touchend", onTouchEnd);
-    scroll.removeEventListener("touchcancel", onTouchCancel);
-    scroll.removeEventListener("wheel", onWheel);
-    holder.removeEventListener("dblclick", onHolderDblClick);
-    if (wheelIdleTimer !== null) {
-      clearTimeout(wheelIdleTimer);
-      wheelIdleTimer = null;
+  function build(): void {
+    if (destroyed) return;
+    if (io) {
+      io.disconnect();
+      io = null;
     }
-    if (typeof window !== "undefined") {
-      window.removeEventListener("keydown", onKeyDown);
-      window.removeEventListener("resize", onResize);
+    if (frameHandle !== null && typeof cancelAnimationFrame === "function") {
+      cancelAnimationFrame(frameHandle);
+    }
+    frameHandle = null;
+    clearChildren(scroll);
+    pageEls.length = 0;
+    pendingPages.clear();
+    current = 0;
+    updateToolbar();
+    if (pages.length === 0) {
+      const emptyHolder = document.createElement("div");
+      emptyHolder.className = "openloom-fileviewer-slide-holder";
+      emptyHolder.style.cssText =
+        "margin:0 auto;padding:48px 32px;background:#fff;box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10);";
+      const empty = document.createElement("div");
+      empty.className = "openloom-fileviewer-slide-empty";
+      empty.style.cssText = "display:flex;align-items:center;justify-content:center;height:100%;color:#667085;font-size:13px;";
+      empty.textContent = "没有可显示的幻灯片";
+      emptyHolder.appendChild(empty);
+      scroll.appendChild(emptyHolder);
+      setPageLoading(false);
+      return;
+    }
+    const supportsIO = typeof IntersectionObserver !== "undefined";
+    if (supportsIO) {
+      io = new IntersectionObserver(
+        entries => {
+          if (destroyed) return;
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const idx = Number((entry.target as HTMLElement).dataset.page ?? "-1");
+            const el = pageEls[idx];
+            if (!el) continue;
+            if (!el.filled) renderPage(idx);
+            else if (!pinching && (Math.abs(el.renderedZoom - currentZoom()) > 1e-6 || pendingPages.has(idx))) {
+              renderPage(idx);
+            }
+          }
+        },
+        { root: scroll, rootMargin: "600px 0px 600px 0px" }
+      );
+    }
+    pages.forEach((_, i) => {
+      const holder = document.createElement("div");
+      holder.className = "openloom-fileviewer-slide-holder";
+      holder.dataset.page = String(i);
+      scroll.appendChild(holder);
+      pageEls.push({ holder, canvas: null, filled: false, renderedZoom: 0, imageHits: [] });
+      if (supportsIO && io) io.observe(holder);
+    });
+    initDefaultZoom();
+    applyZoom();
+    if (supportsIO) renderPage(0);
+    else pageEls.forEach((_, i) => renderPage(i));
+    refreshPageLoading();
+  }
+
+  function cleanup(): void {
+    if (io) {
+      io.disconnect();
+      io = null;
     }
     if (ro) {
       ro.disconnect();
       ro = null;
     }
+    if (typeof window !== "undefined") {
+      window.removeEventListener("keydown", onKeyDown);
+      window.removeEventListener("resize", onResize);
+    }
+    scroll.removeEventListener("touchstart", onTouchStart);
+    scroll.removeEventListener("touchmove", onTouchMove);
+    scroll.removeEventListener("scroll", updateCurrentPageFromScroll);
+    scroll.removeEventListener("dblclick", onScrollDblClick);
+    detachPinch();
     if (frameHandle !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(frameHandle);
-      frameHandle = null;
     }
-    currentCanvas = null;
+    frameHandle = null;
     images.clear();
-    imageHits.length = 0;
+    warnedPresets.clear();
+    pendingPages.clear();
+    pageEls.length = 0;
     pageLoading.destroy();
+    pageBadge.destroy();
   }
 
   return {
     render() {
-      redraw();
+      build();
     },
     resize() {
-      redraw();
+      if (destroyed) return;
+      if (!zoomInitialized) initDefaultZoom();
+      applyZoom();
+      repaintStale();
     },
     destroy() {
       destroyed = true;

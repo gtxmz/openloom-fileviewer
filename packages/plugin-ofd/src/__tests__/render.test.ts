@@ -269,8 +269,12 @@ describe("ofd 渲染器", () => {
     const root = rootEl();
     expect(root.classList.contains("openloom-fileviewer-ofd")).toBe(true);
     expect(pageLabelText()).toBe("第 1 / 2 页");
-    expect(buttonByText(root, "上一页").disabled).toBe(true);
-    expect(buttonByText(root, "下一页").disabled).toBe(false);
+    const badge = (): HTMLElement | null => root.querySelector(".openloom-fileviewer-page-badge");
+    expect(badge()?.textContent).toBe("1 / 2");
+    expect(badge()?.getAttribute("data-total")).toBe("2");
+    expect(
+      Array.from(root.querySelectorAll("button")).some(b => b.textContent === "上一页" || b.textContent === "下一页")
+    ).toBe(false);
     expect(infoText()).toBe("200 × 100 px · 100%");
 
     const holder = holderEl();
@@ -302,16 +306,14 @@ describe("ofd 渲染器", () => {
     expect(warnings).toEqual([]);
   });
 
-  it("翻页、跳转与键盘导航", async () => {
+  it("翻页定位、跳转与键盘导航", async () => {
     const renderer = mount();
     renderer.render();
     await flush();
     const root = rootEl();
 
-    buttonByText(root, "下一页").click();
+    window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
     expect(pageLabelText()).toBe("第 2 / 2 页");
-    expect(buttonByText(root, "下一页").disabled).toBe(true);
-    expect(buttonByText(root, "上一页").disabled).toBe(false);
     expect(rec.texts.some(t => t.text === "第二页")).toBe(true);
 
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft" }));
@@ -396,7 +398,7 @@ describe("ofd 渲染器", () => {
     }
   });
 
-  it("空文档显示占位提示，工具栏按钮全部禁用", async () => {
+  it("空文档显示占位提示，工具栏控件全部禁用", async () => {
     const doc: OfdDoc = { format: "ofd", pageWidth: 200, pageHeight: 100, pages: [], resources: {} };
     const renderer = mount(doc);
     renderer.render();
@@ -405,15 +407,12 @@ describe("ofd 渲染器", () => {
     expect(pageLabelText()).toBe("无页面");
     expect(infoText()).toBe("OFD");
     expect(container.querySelector(".openloom-fileviewer-ofd-empty")?.textContent).toBe("没有可显示的页面");
-    expect(buttonByText(root, "上一页").disabled).toBe(true);
-    expect(buttonByText(root, "下一页").disabled).toBe(true);
     expect(buttonByText(root, "跳转").disabled).toBe(true);
     expect(buttonByText(root, "+").disabled).toBe(true);
     expect(buttonByText(root, "-").disabled).toBe(true);
     const select = container.querySelector(".openloom-fileviewer-ofd-toolbar select") as HTMLSelectElement;
     expect(select.disabled).toBe(true);
     // 交互不抛错
-    buttonByText(root, "下一页").click();
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
     expect(pageLabelText()).toBe("无页面");
   });

@@ -2,7 +2,7 @@
 
 ## 作用
 
-OpenLoom FileViewer 的幻灯片插件，导出 `slidePlugin`：将演示文稿解析为幻灯片模型，并在主线程通过 Canvas 渲染器完成只读预览，支持缩放与翻页。解析在 Worker 中执行，无 Worker 环境自动回退主线程。
+OpenLoom FileViewer 的幻灯片插件，导出 `slidePlugin`：将演示文稿解析为幻灯片模型，并在主线程通过 Canvas 渲染器完成只读预览，支持缩放与连续滚动多页。解析在 Worker 中执行，无 Worker 环境自动回退主线程。
 
 ## 用法与文档
 

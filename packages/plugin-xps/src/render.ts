@@ -1,12 +1,16 @@
 /** XPS 预览渲染器：工具栏翻页/跳转/缩放、Canvas 绘制解析后的路径与文本图元 */
 import {
+  attachPinchZoom,
   clearElement,
+  createPageBadge,
   createScaledCanvas,
   cssFont,
   el,
   hexToRgb,
   paintPath,
   rgbToCss,
+  syncZoomSelect,
+  zoomAroundContent,
   type RenderHost,
   type Renderer,
   type ScaledCanvas
@@ -49,23 +53,26 @@ function ensureStyle(): void {
 .openloom-fileviewer-xps-toolbar input:focus { outline:none; border-color:#1a6dff; }
 .openloom-fileviewer-xps-toolbar input:disabled { opacity:0.45; cursor:default; }
 .openloom-fileviewer-xps-page { min-width:72px; text-align:center; color:#667085; }
-.openloom-fileviewer-xps-scroll { flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; overscroll-behavior-x:none; }
-.openloom-fileviewer-xps-holder { margin:0 auto; background:#fff; box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10); }
+.openloom-fileviewer-xps-scroll { position:relative; flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; touch-action:pan-x pan-y; }
+.openloom-fileviewer-xps-holder { position:relative; margin:0 auto 16px; background:#fff; box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10); }
+.openloom-fileviewer-xps-holder:last-child { margin-bottom:0; }
+.openloom-fileviewer-xps-holder canvas { display:block; }
 .openloom-fileviewer-xps-empty { display:flex; align-items:center; justify-content:center; height:100%; color:#667085; font-size:13px; }
 .openloom-fileviewer-xps-hint { margin-left:auto; color:#98a2b3; font-size:11px; }
 @media (max-width: 640px) {
   .openloom-fileviewer-xps-toolbar { padding:2px 8px 2px 4px; font-size:13px; }
   .openloom-fileviewer-xps-toolbar > * { margin:3px 6px 3px 0; }
-  .openloom-fileviewer-xps-toolbar button { height:34px; padding:0 12px; font-size:13px; }
-  .openloom-fileviewer-xps-toolbar select { height:34px; font-size:13px; }
-  .openloom-fileviewer-xps-toolbar input { height:34px; font-size:13px; }
+  .openloom-fileviewer-xps-toolbar button { height:30px; padding:0 10px; font-size:13px; }
+  .openloom-fileviewer-xps-toolbar select { height:30px; font-size:13px; }
+  .openloom-fileviewer-xps-toolbar input { height:30px; width:44px; font-size:13px; }
   .openloom-fileviewer-xps-scroll { padding:8px; }
+  .openloom-fileviewer-xps-holder { margin-bottom:8px; }
   .openloom-fileviewer-xps-hint { display:none; }
 }
 @media (pointer: coarse) {
-  .openloom-fileviewer-xps-toolbar button { min-height:38px; }
-  .openloom-fileviewer-xps-toolbar select { min-height:38px; }
-  .openloom-fileviewer-xps-toolbar input { min-height:38px; }
+  .openloom-fileviewer-xps-toolbar button { min-height:32px; }
+  .openloom-fileviewer-xps-toolbar select { min-height:32px; }
+  .openloom-fileviewer-xps-toolbar input { min-height:32px; }
 }
 `;
   document.head.appendChild(style);
@@ -191,15 +198,25 @@ function drawPage(ctx: Ctx, page: XpsPage, zoomX: number, zoomY: number): void {
   }
 }
 
+interface PageEl {
+  holder: HTMLDivElement;
+  canvas: HTMLCanvasElement | null;
+  filled: boolean;
+  renderedZoom: number;
+}
+
 export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
   ensureStyle();
 
   let destroyed = false;
   let cleaned = false;
   let cleanedRoot = false;
+  let built = false;
   let current = 0;
   let zoomMode: "fit" | number = "fit";
+  let pinching = false;
   let ro: ResizeObserver | null = null;
+  let io: IntersectionObserver | null = null;
 
   const root = document.createElement("div");
   root.className = "openloom-fileviewer-xps";
@@ -209,12 +226,6 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
   const toolbar = document.createElement("div");
   toolbar.className = "openloom-fileviewer-xps-toolbar";
 
-  const prevBtn = document.createElement("button");
-  prevBtn.type = "button";
-  prevBtn.textContent = "上一页";
-  const nextBtn = document.createElement("button");
-  nextBtn.type = "button";
-  nextBtn.textContent = "下一页";
   const pageLabel = document.createElement("span");
   pageLabel.className = "openloom-fileviewer-xps-page";
 
@@ -241,23 +252,21 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
 
   const hint = document.createElement("span");
   hint.className = "openloom-fileviewer-xps-hint";
-  hint.textContent = "← → 翻页 · 自动适应宽度";
+  hint.textContent = "← → 翻页 · 连续滚动";
 
-  toolbar.append(prevBtn, pageLabel, nextBtn, gotoInput, gotoBtn, zoomSelect, hint);
+  toolbar.append(pageLabel, gotoInput, gotoBtn, zoomSelect, hint);
 
   const scroll = document.createElement("div");
   scroll.className = "openloom-fileviewer-xps-scroll";
   scroll.style.cssText = "flex:1 1 auto;min-height:0;overflow:auto;box-sizing:border-box;";
-  const holder = document.createElement("div");
-  holder.className = "openloom-fileviewer-xps-holder";
-  holder.style.cssText =
-    "margin:0 auto;background:#fff;box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10);";
-  scroll.appendChild(holder);
   root.append(toolbar, scroll);
   host.container.appendChild(root);
+  const pageBadge = createPageBadge(root);
 
   const pages: XpsPage[] = doc && doc.pages ? doc.pages : [];
   if (current >= pages.length) current = 0;
+
+  const pageEls: PageEl[] = [];
 
   const warned = new Set<string>();
   const warnOnce = (code: string, message: string): void => {
@@ -268,17 +277,25 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
 
   function updateToolbar(): void {
     pageLabel.textContent = pages.length > 0 ? `第 ${current + 1} / ${pages.length} 页` : "无页面";
-    prevBtn.disabled = current <= 0;
-    nextBtn.disabled = current >= pages.length - 1;
+    pageBadge.update(current, pages.length);
     gotoInput.disabled = pages.length <= 1;
     gotoBtn.disabled = pages.length <= 1;
+    zoomSelect.disabled = pages.length === 0;
   }
 
-  function fitZoom(pageW: number): number {
+  function currentZoom(): number {
+    if (pages.length === 0) return 1;
+    if (zoomMode !== "fit") return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoomMode));
+    let maxW = 0;
+    for (let i = 0; i < pages.length; i++) {
+      const p = pages[i];
+      const pw = p && isFinite(p.width) && p.width > 0 ? p.width : 1;
+      if (pw > maxW) maxW = pw;
+    }
     const pad = scrollPadding(scroll);
     const availW = scroll.clientWidth > 0 ? scroll.clientWidth - pad.x : 0;
-    if (availW <= 0 || !(pageW > 0)) return 1;
-    const z = availW / pageW;
+    if (availW <= 0 || !(maxW > 0)) return 1;
+    const z = availW / maxW;
     if (!isFinite(z) || z <= 0) return 1;
     return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z));
   }
@@ -295,52 +312,86 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
     return { scale: Math.max(0.02, Math.min(dpr, maxScale)), degraded: true };
   }
 
-  function showPlaceholder(text: string): void {
-    holder.style.width = "auto";
-    holder.style.height = "auto";
-    holder.style.padding = "48px 32px";
-    const empty = el("div", undefined, text);
-    empty.className = "openloom-fileviewer-xps-empty";
-    holder.appendChild(empty);
-  }
-
-  function redraw(): void {
-    if (destroyed) return;
-    clearElement(holder);
-    updateToolbar();
-    if (pages.length === 0) {
-      showPlaceholder("没有可显示的页面");
-      return;
-    }
-    const page = pages[current];
-    if (!page || !page.items) {
-      showPlaceholder("没有可显示的页面");
-      return;
-    }
-    holder.style.padding = "";
+  function pageCssSize(page: XpsPage, zoom: number): { pw: number; ph: number; cssW: number; cssH: number } {
     const pw = isFinite(page.width) && page.width > 0 ? page.width : 1;
     const ph = isFinite(page.height) && page.height > 0 ? page.height : 1;
-    const zoom =
-      zoomMode === "fit" ? fitZoom(pw) : Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, zoomMode));
-    const cssW = Math.max(1, Math.round(pw * zoom));
-    const cssH = Math.max(1, Math.round(ph * zoom));
-    const plan = canvasPlan(cssW, cssH);
-    if (plan.degraded) warnOnce("xps.canvas_limit", "页面尺寸较大，已降低画布渲染分辨率");
-    holder.style.width = `${cssW}px`;
-    holder.style.height = `${cssH}px`;
-    let scaled: ScaledCanvas;
-    try {
-      scaled = createScaledCanvas(cssW, cssH, { scale: plan.scale });
-    } catch {
-      warnOnce("xps.render_failed", "当前环境无法创建画布，已显示占位提示");
-      showPlaceholder("当前环境无法渲染该页面");
+    return { pw, ph, cssW: Math.max(1, Math.round(pw * zoom)), cssH: Math.max(1, Math.round(ph * zoom)) };
+  }
+
+  function applyZoom(): void {
+    const zoom = currentZoom();
+    for (let i = 0; i < pageEls.length; i++) {
+      const page = pages[i];
+      const pe = pageEls[i];
+      if (!page || !pe || !page.items) continue;
+      const size = pageCssSize(page, zoom);
+      pe.holder.style.width = `${size.cssW}px`;
+      pe.holder.style.height = `${size.cssH}px`;
+      if (pe.canvas) {
+        pe.canvas.style.width = `${size.cssW}px`;
+        pe.canvas.style.height = `${size.cssH}px`;
+      }
+    }
+  }
+
+  function showPagePlaceholder(pe: PageEl, text: string): void {
+    clearElement(pe.holder);
+    pe.canvas = null;
+    pe.holder.style.width = "auto";
+    pe.holder.style.height = "auto";
+    pe.holder.style.padding = "48px 32px";
+    const empty = el("div", undefined, text);
+    empty.className = "openloom-fileviewer-xps-empty";
+    pe.holder.appendChild(empty);
+  }
+
+  function renderPage(index: number): void {
+    if (destroyed) return;
+    const page = pages[index];
+    const pe = pageEls[index];
+    if (!page || !pe) return;
+    const zoom = currentZoom();
+    if (!page.items) {
+      showPagePlaceholder(pe, "没有可显示的页面");
+      pe.filled = true;
+      pe.renderedZoom = zoom;
       return;
     }
-    holder.appendChild(scaled.canvas);
+    pe.holder.style.padding = "";
+    const size = pageCssSize(page, zoom);
+    const plan = canvasPlan(size.cssW, size.cssH);
+    if (plan.degraded) warnOnce("xps.canvas_limit", "页面尺寸较大，已降低画布渲染分辨率");
+    pe.holder.style.width = `${size.cssW}px`;
+    pe.holder.style.height = `${size.cssH}px`;
+    let scaled: ScaledCanvas;
     try {
-      drawPage(scaled.ctx, page, cssW / pw, cssH / ph);
+      scaled = createScaledCanvas(size.cssW, size.cssH, { scale: plan.scale });
+    } catch {
+      warnOnce("xps.render_failed", "当前环境无法创建画布，已显示占位提示");
+      showPagePlaceholder(pe, "当前环境无法渲染该页面");
+      pe.filled = true;
+      pe.renderedZoom = zoom;
+      return;
+    }
+    clearElement(pe.holder);
+    pe.canvas = scaled.canvas;
+    pe.holder.appendChild(scaled.canvas);
+    try {
+      drawPage(scaled.ctx, page, size.cssW / size.pw, size.cssH / size.ph);
     } catch {
       warnOnce("xps.render_failed", "页面渲染失败，已显示空白页");
+    }
+    pe.filled = true;
+    pe.renderedZoom = zoom;
+  }
+
+  function repaintStale(force = false): void {
+    if (destroyed || pinching) return;
+    const zoom = currentZoom();
+    for (let i = 0; i < pageEls.length; i++) {
+      const pe = pageEls[i];
+      if (!pe || !pe.filled) continue;
+      if (force || Math.abs(pe.renderedZoom - zoom) > 1e-6) renderPage(i);
     }
   }
 
@@ -357,9 +408,44 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
       return;
     }
     current = next;
-    redraw();
-    scroll.scrollTop = 0;
-    scroll.scrollLeft = 0;
+    updateToolbar();
+    const pe = pageEls[next];
+    if (pe) {
+      if (!pe.filled) renderPage(next);
+      let padTop = 0;
+      if (typeof getComputedStyle === "function") {
+        try {
+          const v = parseFloat(getComputedStyle(scroll).paddingTop);
+          if (!isNaN(v)) padTop = v;
+        } catch {
+          /* ignore */
+        }
+      }
+      scroll.scrollTop = Math.max(0, pe.holder.offsetTop - padTop);
+      scroll.scrollLeft = 0;
+    }
+  }
+
+  function updateCurrentPageFromScroll(): void {
+    if (destroyed || pages.length <= 1) return;
+    let hasGeometry = false;
+    for (const pe of pageEls) {
+      if (pe.holder.offsetTop > 0 || pe.holder.offsetHeight > 0) {
+        hasGeometry = true;
+        break;
+      }
+    }
+    if (!hasGeometry) return;
+    const probe = scroll.scrollTop + Math.max(1, scroll.clientHeight * 0.35);
+    let found = 0;
+    for (let i = 0; i < pageEls.length; i++) {
+      if (pageEls[i].holder.offsetTop <= probe) found = i;
+      else break;
+    }
+    if (found !== current) {
+      current = found;
+      updateToolbar();
+    }
   }
 
   function commitGoto(): void {
@@ -374,8 +460,73 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
     gotoInput.value = "";
   }
 
-  const onPrevClick = (): void => go(-1);
-  const onNextClick = (): void => go(1);
+  function pageHolderAt(clientX: number, clientY: number): HTMLElement | null {
+    for (const pe of pageEls) {
+      const rect = pe.holder.getBoundingClientRect();
+      if (clientX >= rect.left && clientX <= rect.right && clientY >= rect.top && clientY <= rect.bottom) {
+        return pe.holder;
+      }
+    }
+    return null;
+  }
+
+  function build(): void {
+    if (io) {
+      io.disconnect();
+      io = null;
+    }
+    clearElement(scroll);
+    pageEls.length = 0;
+    current = 0;
+    built = true;
+    if (pages.length === 0) {
+      const holder = el("div");
+      holder.className = "openloom-fileviewer-xps-holder openloom-fileviewer-xps-holder-empty";
+      holder.style.cssText = "margin:0 auto;";
+      holder.style.padding = "48px 32px";
+      const empty = el("div", undefined, "没有可显示的页面");
+      empty.className = "openloom-fileviewer-xps-empty";
+      holder.appendChild(empty);
+      scroll.appendChild(holder);
+      updateToolbar();
+      return;
+    }
+    const supportsIO = typeof IntersectionObserver !== "undefined";
+    if (supportsIO) {
+      io = new IntersectionObserver(
+        entries => {
+          if (destroyed) return;
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const idx = Number((entry.target as HTMLElement).dataset.page);
+            const pe = pageEls[idx];
+            if (!pe) continue;
+            if (!pe.filled) renderPage(idx);
+            else if (!pinching && Math.abs(pe.renderedZoom - currentZoom()) > 1e-6) renderPage(idx);
+          }
+        },
+        { root: scroll, rootMargin: "600px 0px 600px 0px" }
+      );
+    }
+    for (let i = 0; i < pages.length; i++) {
+      const holder = document.createElement("div");
+      holder.className = "openloom-fileviewer-xps-holder";
+      holder.dataset.page = String(i);
+      holder.style.cssText =
+        "margin:0 auto 16px;background:#fff;box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10);";
+      scroll.appendChild(holder);
+      pageEls.push({ holder, canvas: null, filled: false, renderedZoom: 0 });
+    }
+    updateToolbar();
+    applyZoom();
+    if (supportsIO && io) {
+      for (const pe of pageEls) io.observe(pe.holder);
+      renderPage(0);
+    } else {
+      for (let i = 0; i < pages.length; i++) renderPage(i);
+    }
+  }
+
   const onGotoClick = (): void => commitGoto();
   const onGotoKeyDown = (e: KeyboardEvent): void => {
     if (e.key === "Enter") {
@@ -385,11 +536,46 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
   };
   const onZoomChange = (): void => {
     const v = zoomSelect.value;
-    zoomMode = v === "fit" ? "fit" : parseFloat(v);
-    redraw();
-    scroll.scrollTop = 0;
-    scroll.scrollLeft = 0;
+    if (v === "fit") {
+      zoomMode = "fit";
+      syncZoomSelect(zoomSelect, zoomMode);
+    } else {
+      const parsed = parseFloat(v);
+      if (!isFinite(parsed)) {
+        syncZoomSelect(zoomSelect, zoomMode);
+        return;
+      }
+      zoomMode = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, parsed));
+      syncZoomSelect(zoomSelect, zoomMode);
+    }
+    applyZoom();
+    repaintStale();
   };
+  const detachPinch = attachPinchZoom({
+    target: scroll,
+    enabled: () => !destroyed && pages.length > 0,
+    getZoom: () => currentZoom(),
+    minZoom: MIN_ZOOM,
+    maxZoom: MAX_ZOOM,
+    onStart: () => {
+      pinching = true;
+    },
+    onZoom: (next, info) => {
+      if (destroyed || pages.length === 0) return;
+      const anchor = pageHolderAt(info.clientX, info.clientY) || scroll;
+      zoomAroundContent(scroll, anchor, info.clientX, info.clientY, () => {
+        zoomMode = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
+        applyZoom();
+        syncZoomSelect(zoomSelect, zoomMode);
+      });
+    },
+    onEnd: () => {
+      pinching = false;
+      if (destroyed) return;
+      applyZoom();
+      repaintStale();
+    }
+  });
   const onKeyDown = (e: KeyboardEvent): void => {
     if (destroyed) return;
     const target = e.target as HTMLElement | null;
@@ -398,15 +584,47 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
     else if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") go(1);
   };
   const onResize = (): void => {
-    if (destroyed) return;
-    if (zoomMode === "fit") redraw();
+    if (destroyed || pinching) return;
+    if (zoomMode === "fit") {
+      applyZoom();
+      repaintStale(true);
+    }
+  };
+  const onScroll = (): void => {
+    updateCurrentPageFromScroll();
+  };
+  let touchStartX = 0;
+  let touchStartY = 0;
+  let touchTracking = false;
+  const onTouchStart = (e: TouchEvent): void => {
+    if (e.touches.length !== 1) {
+      touchTracking = false;
+      return;
+    }
+    touchTracking = true;
+    touchStartX = e.touches[0].clientX;
+    touchStartY = e.touches[0].clientY;
+  };
+  const onTouchMove = (e: TouchEvent): void => {
+    if (!touchTracking || e.touches.length !== 1) return;
+    const dx = e.touches[0].clientX - touchStartX;
+    const dy = e.touches[0].clientY - touchStartY;
+    if (Math.abs(dx) < 6) return;
+    if (Math.abs(dx) <= Math.abs(dy)) return;
+    const maxLeft = Math.max(0, scroll.scrollWidth - scroll.clientWidth);
+    const atEdge = (dx > 0 && scroll.scrollLeft <= 1) || (dx < 0 && scroll.scrollLeft >= maxLeft - 1);
+    if (atEdge) {
+      e.preventDefault();
+      touchTracking = false;
+    }
   };
 
-  prevBtn.addEventListener("click", onPrevClick);
-  nextBtn.addEventListener("click", onNextClick);
   gotoBtn.addEventListener("click", onGotoClick);
   gotoInput.addEventListener("keydown", onGotoKeyDown);
   zoomSelect.addEventListener("change", onZoomChange);
+  scroll.addEventListener("scroll", onScroll, { passive: true });
+  scroll.addEventListener("touchstart", onTouchStart, { passive: true });
+  scroll.addEventListener("touchmove", onTouchMove, { passive: false });
   if (typeof window !== "undefined") window.addEventListener("keydown", onKeyDown);
   if (typeof ResizeObserver !== "undefined") {
     ro = new ResizeObserver(onResize);
@@ -422,11 +640,13 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
   function cleanup(): void {
     if (cleaned) return;
     cleaned = true;
-    prevBtn.removeEventListener("click", onPrevClick);
-    nextBtn.removeEventListener("click", onNextClick);
+    detachPinch();
     gotoBtn.removeEventListener("click", onGotoClick);
     gotoInput.removeEventListener("keydown", onGotoKeyDown);
     zoomSelect.removeEventListener("change", onZoomChange);
+    scroll.removeEventListener("scroll", onScroll);
+    scroll.removeEventListener("touchstart", onTouchStart);
+    scroll.removeEventListener("touchmove", onTouchMove);
     if (typeof window !== "undefined") {
       window.removeEventListener("keydown", onKeyDown);
       window.removeEventListener("resize", onResize);
@@ -438,7 +658,13 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
       ro.disconnect();
       ro = null;
     }
-    clearElement(holder);
+    if (io) {
+      io.disconnect();
+      io = null;
+    }
+    clearElement(scroll);
+    pageEls.length = 0;
+    pageBadge.destroy();
   }
 
   function destroyInternal(): void {
@@ -460,11 +686,18 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
   return {
     render() {
       if (destroyed) return;
-      redraw();
+      build();
     },
     resize() {
       if (destroyed) return;
-      if (zoomMode === "fit") redraw();
+      if (!built) {
+        build();
+        return;
+      }
+      if (zoomMode === "fit") {
+        applyZoom();
+        repaintStale(true);
+      }
     },
     destroy() {
       destroyInternal();

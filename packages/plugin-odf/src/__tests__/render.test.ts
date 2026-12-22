@@ -166,42 +166,44 @@ describe("odf 插件渲染", () => {
     renderer.destroy?.();
   });
 
-  it("ODP：卡片视图、翻页按钮与下拉切换", () => {
+  it("ODP：连续滚动卡片视图与下拉定位", () => {
     const renderer = createOdfRenderer(makeSlideDoc(), host);
     renderer.render();
     expect(host.container.querySelector(".openloom-fileviewer-odf-badge")?.textContent).toBe("ODP");
     expect(host.container.querySelector(".openloom-fileviewer-odf-title")?.textContent).toBe("演示");
-    const head = (): string => host.container.querySelector(".openloom-fileviewer-odf-slide-head")?.textContent ?? "";
+    const heads = (): string[] =>
+      Array.from(host.container.querySelectorAll(".openloom-fileviewer-odf-slide-head")).map(n => n.textContent ?? "");
     const pageLabel = (): string => host.container.querySelector(".openloom-fileviewer-odf-page")?.textContent ?? "";
-    const prev = host.container.querySelector<HTMLButtonElement>(".openloom-fileviewer-odf-prev");
-    const next = host.container.querySelector<HTMLButtonElement>(".openloom-fileviewer-odf-next");
     const select = host.container.querySelector<HTMLSelectElement>(".openloom-fileviewer-odf-slide-select");
-    expect(prev).not.toBeNull();
-    expect(next).not.toBeNull();
+    expect(host.container.querySelector(".openloom-fileviewer-odf-prev")).toBeNull();
+    expect(host.container.querySelector(".openloom-fileviewer-odf-next")).toBeNull();
+    expect(
+      Array.from(host.container.querySelectorAll("button")).some(b => b.textContent === "上一页" || b.textContent === "下一页")
+    ).toBe(false);
     expect(select?.options).toHaveLength(2);
-    expect(head()).toContain("第 1 页 · 封面");
+    // 连续滚动：所有幻灯片卡片一次排布
+    expect(host.container.querySelectorAll(".openloom-fileviewer-odf-slide")).toHaveLength(2);
+    expect(heads()).toEqual(["第 1 页 · 封面", "第 2 页 · 第二页"]);
     expect(host.container.querySelector(".openloom-fileviewer-odf-slide-p")?.textContent).toBe("第一页文本");
-    expect(pageLabel()).toBe("第 1 / 2 页");
-    expect(prev?.disabled).toBe(true);
-    expect(next?.disabled).toBe(false);
-
-    next?.click();
-    expect(head()).toContain("第 2 页 · 第二页");
     expect(host.container.querySelector(".openloom-fileviewer-odf-empty-inline")?.textContent).toBe("（无文本内容）");
-    expect(pageLabel()).toBe("第 2 / 2 页");
-    expect(prev?.disabled).toBe(false);
-    expect(next?.disabled).toBe(true);
-
-    prev?.click();
-    expect(head()).toContain("第 1 页 · 封面");
     expect(pageLabel()).toBe("第 1 / 2 页");
+    const badge = (): string | null => host.container.querySelector(".openloom-fileviewer-page-badge")?.textContent ?? null;
+    expect(badge()).toBe("1 / 2");
+    expect(select?.value).toBe("0");
 
     if (select) {
       select.value = "1";
       select.dispatchEvent(new Event("change"));
     }
-    expect(head()).toContain("第 2 页 · 第二页");
     expect(pageLabel()).toBe("第 2 / 2 页");
+    expect(badge()).toBe("2 / 2");
+
+    if (select) {
+      select.value = "0";
+      select.dispatchEvent(new Event("change"));
+    }
+    expect(pageLabel()).toBe("第 1 / 2 页");
+    expect(badge()).toBe("1 / 2");
 
     renderer.destroy?.();
     expect(host.container.querySelector(".openloom-fileviewer-odf")).toBeNull();
