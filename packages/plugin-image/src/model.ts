@@ -16,7 +16,9 @@ export type ImageFormat =
   | "emf"
   | "wmf"
   | "pict"
-  | "avif";
+  | "avif"
+  | "psd"
+  | "tga";
 
 export interface ImageDoc {
   format: ImageFormat;

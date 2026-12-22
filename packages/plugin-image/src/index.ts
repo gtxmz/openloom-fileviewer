@@ -8,7 +8,7 @@ export { detectImage, parseImage, PLUGIN_FORMATS } from "./parse";
 export { createImageRenderer } from "./render";
 
 /**
- * 图片插件：独立图片文件（png / jpeg / gif / bmp / webp / svg / ico / tiff / emf / wmf / pict / avif）只读预览
+ * 图片插件：独立图片文件只读预览（含位图、矢量、图元文件、PSD 合成图、TGA 等）
  */
 export const imagePlugin: OpenLoomFileViewerPlugin<ImageDoc> = {
   name: "image",

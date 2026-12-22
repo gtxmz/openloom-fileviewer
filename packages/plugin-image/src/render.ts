@@ -10,6 +10,8 @@ import {
   type Renderer
 } from "@open-loom.com/fileviewer-core";
 import type { ImageDoc } from "./model";
+import { decodePsd } from "./psd";
+import { decodeTga } from "./tga";
 
 const STYLE_ID = "openloom-fileviewer-image-style";
 const ZOOM_PRESETS = [0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4] as const;
@@ -209,6 +211,20 @@ export function createImageRenderer(doc: ImageDoc, host: RenderHost): Renderer {
       const canvas = renderPictToCanvas(doc.data, doc.width, doc.height, { scale: 1, onWarn });
       if (!canvas) {
         fail("PICT 图片解析失败：数据可能已损坏");
+        return;
+      }
+      setMedia(canvas, doc.width, doc.height);
+      return;
+    }
+    if (doc.format === "psd" || doc.format === "tga") {
+      const raster = doc.format === "psd" ? decodePsd(doc.data) : decodeTga(doc.data);
+      const canvas = raster ? rasterToCanvas(raster) : null;
+      if (!canvas) {
+        fail(
+          doc.format === "psd"
+            ? "PSD 图片解码失败：仅支持 8/16 位 RGB、灰度、CMYK 合成图（不支持 ZIP 压缩的合成图）"
+            : "TGA 图片解码失败：数据可能已损坏或使用了不支持的像素类型"
+        );
         return;
       }
       setMedia(canvas, doc.width, doc.height);
@@ -441,7 +457,7 @@ export function createImageRenderer(doc: ImageDoc, host: RenderHost): Renderer {
   window.addEventListener("resize", onWindowResize);
 
   layout();
-  if (doc.format === "tiff" || doc.format === "emf" || doc.format === "wmf" || doc.format === "pict") {
+  if (doc.format === "tiff" || doc.format === "emf" || doc.format === "wmf" || doc.format === "pict" || doc.format === "psd" || doc.format === "tga") {
     loadByCore();
   } else {
     loadNativeImage();

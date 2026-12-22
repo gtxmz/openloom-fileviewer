@@ -327,6 +327,50 @@ describe("parseImage", () => {
     expect(doc.height).toBe(64);
   });
 
+  it("PSD 读取文件头尺寸（RGB 8 位）", () => {
+    const out = new Uint8Array(26);
+    out.set([0x38, 0x42, 0x50, 0x53], 0);
+    const dv = new DataView(out.buffer);
+    dv.setUint16(4, 1);
+    dv.setUint16(12, 3);
+    dv.setUint32(14, 48);
+    dv.setUint32(18, 64);
+    dv.setUint16(22, 8);
+    dv.setUint16(24, 3);
+    const doc = parseImage(toBuf(out), makeCtx("psd"));
+    expect(doc.format).toBe("psd");
+    expect(doc.mime).toBe("image/vnd.adobe.photoshop");
+    expect(doc.width).toBe(64);
+    expect(doc.height).toBe(48);
+    expect(detectImage(toBuf(out))).toBe(100);
+  });
+
+  it("PSD 头部不合法抛 CORRUPT", () => {
+    const bad = new Uint8Array(26);
+    bad.set([0x38, 0x42, 0x50, 0x53], 0);
+    expectError(() => parseImage(toBuf(bad), makeCtx("psd")), "CORRUPT");
+  });
+
+  it("TGA 读取 18 字节文件头尺寸（按扩展名识别）", () => {
+    const out = new Uint8Array(18);
+    out[2] = 2;
+    const dv = new DataView(out.buffer);
+    dv.setUint16(12, 40, true);
+    dv.setUint16(14, 30, true);
+    out[16] = 24;
+    out[17] = 0x20;
+    const doc = parseImage(toBuf(out), makeCtx("tga"));
+    expect(doc.format).toBe("tga");
+    expect(doc.mime).toBe("image/x-tga");
+    expect(doc.width).toBe(40);
+    expect(doc.height).toBe(30);
+    expect(detectImage(toBuf(out), { ext: "tga" })).toBe(1);
+  });
+
+  it("TGA 文件头不合法抛 CORRUPT", () => {
+    expectError(() => parseImage(toBuf(new Uint8Array(20)), makeCtx("tga")), "CORRUPT");
+  });
+
   it("EMF / WMF 经由 parseMetafile 获取尺寸", () => {
     const emf = parseImage(toBuf([1, 0, 0, 0, 0, 0, 0, 0]), makeCtx("emf"));
     expect(emf.format).toBe("emf");
@@ -361,7 +405,7 @@ describe("parseImage", () => {
   });
 
   it("PLUGIN_FORMATS 覆盖全部图片格式", () => {
-    for (const f of ["png", "jpeg", "gif", "bmp", "webp", "svg", "ico", "cur", "tiff", "emf", "wmf", "pict", "avif"]) {
+    for (const f of ["png", "jpeg", "gif", "bmp", "webp", "svg", "ico", "cur", "tiff", "emf", "wmf", "pict", "avif", "psd", "tga"]) {
       expect(PLUGIN_FORMATS).toContain(f);
     }
   });

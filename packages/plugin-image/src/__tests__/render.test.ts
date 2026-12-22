@@ -361,6 +361,70 @@ describe("image 渲染器", () => {
     wmf.destroy?.();
   });
 
+  it("PSD / TGA 经本包解码器 + rasterToCanvas 同步显示，失败降级为错误文案", () => {
+    const tga = new Uint8Array(18 + 12);
+    const tdv = new DataView(tga.buffer);
+    tga[2] = 2;
+    tdv.setUint16(12, 2, true);
+    tdv.setUint16(14, 2, true);
+    tga[16] = 24;
+    tga[17] = 0x20;
+    const warnings: string[] = [];
+    const okTga = createImageRenderer(
+      { format: "tga", mime: "image/x-tga", width: 2, height: 2, data: tga },
+      makeHost(container, warnings)
+    );
+    okTga.render();
+    expect(info().textContent).toBe("TGA · 2 × 2");
+    const tm = media() as unknown as HTMLCanvasElement;
+    expect(tm.tagName).toBe("CANVAS");
+    expect(tm.width).toBe(2);
+    expect(tm.height).toBe(2);
+    expect(frame().style.width).toBe("2px");
+    expect(warnings).toEqual([]);
+    okTga.destroy?.();
+
+    const psd = new Uint8Array(43);
+    psd.set([0x38, 0x42, 0x50, 0x53], 0);
+    const pdv = new DataView(psd.buffer);
+    pdv.setUint16(4, 1);
+    pdv.setUint16(12, 3);
+    pdv.setUint32(14, 1);
+    pdv.setUint32(18, 1);
+    pdv.setUint16(22, 8);
+    pdv.setUint16(24, 3);
+    const okPsd = createImageRenderer(
+      { format: "psd", mime: "image/vnd.adobe.photoshop", width: 1, height: 1, data: psd },
+      makeHost(container, warnings)
+    );
+    okPsd.render();
+    expect(info().textContent).toBe("PSD · 1 × 1");
+    expect(media()!.tagName).toBe("CANVAS");
+    okPsd.destroy?.();
+
+    const badWarnings: string[] = [];
+    const badPsd = createImageRenderer(
+      { format: "psd", mime: "image/vnd.adobe.photoshop", width: 1, height: 1, data: new Uint8Array([9, 9, 9, 9]) },
+      makeHost(container, badWarnings)
+    );
+    badPsd.render();
+    const status = container.querySelector(".openloom-fileviewer-image-status.is-error") as HTMLElement;
+    expect(status.textContent).toBe("PSD 图片解码失败：仅支持 8/16 位 RGB、灰度、CMYK 合成图（不支持 ZIP 压缩的合成图）");
+    expect(badWarnings).toEqual(["image.decode"]);
+    badPsd.destroy?.();
+
+    const badTgaWarnings: string[] = [];
+    const badTga = createImageRenderer(
+      { format: "tga", mime: "image/x-tga", width: 2, height: 2, data: new Uint8Array([9, 9, 9, 9]) },
+      makeHost(container, badTgaWarnings)
+    );
+    badTga.render();
+    const statusTga = container.querySelector(".openloom-fileviewer-image-status.is-error") as HTMLElement;
+    expect(statusTga.textContent).toBe("TGA 图片解码失败：数据可能已损坏或使用了不支持的像素类型");
+    expect(badTgaWarnings).toEqual(["image.decode"]);
+    badTga.destroy?.();
+  });
+
   it("原生图片加载失败与无法创建地址时降级为错误文案并告警 image.decode", async () => {
     const warnings: string[] = [];
     const broken = createImageRenderer(

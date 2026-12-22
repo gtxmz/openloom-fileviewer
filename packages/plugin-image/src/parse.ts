@@ -7,6 +7,8 @@ import {
   type ParseContext
 } from "@open-loom.com/fileviewer-core";
 import type { ImageDoc, ImageFormat } from "./model";
+import { parsePsdSize } from "./psd";
+import { parseTgaSize } from "./tga";
 
 interface Sniffed {
   format: ImageFormat;
@@ -31,7 +33,9 @@ const EXT_MAP: Record<string, Sniffed> = {
   wmf: { format: "wmf", mime: "image/x-wmf" },
   pict: { format: "pict", mime: "image/x-pict" },
   pct: { format: "pict", mime: "image/x-pict" },
-  avif: { format: "avif", mime: "image/avif" }
+  avif: { format: "avif", mime: "image/avif" },
+  psd: { format: "psd", mime: "image/vnd.adobe.photoshop" },
+  tga: { format: "tga", mime: "image/x-tga" }
 };
 
 export const IMAGE_EXTENSIONS = Object.keys(EXT_MAP);
@@ -67,6 +71,11 @@ function sniffMagic(data: Uint8Array): Sniffed | null {
     if (count > 0 && data.length >= 6 + count * 16) {
       return data[2] === 1 ? { format: "ico", mime: "image/x-icon" } : { format: "cur", mime: "image/x-icon" };
     }
+  }
+  // PSD / PSB：8BPS 魔数 + 版本 1/2
+  if (data.length >= 26 && ascii(data, 0, 4) === "8BPS") {
+    const version = readU16BE(data, 4);
+    if (version === 1 || version === 2) return { format: "psd", mime: "image/vnd.adobe.photoshop" };
   }
   // AVIF：ISO BMFF ftyp box，主品牌为 avif / avis
   if (data.length >= 12 && ascii(data, 4, 4) === "ftyp") {
@@ -348,6 +357,16 @@ function measureImage(data: Uint8Array, format: ImageFormat): [number, number] {
       if (!info || !(info.width > 0) || !(info.height > 0)) throw corrupt("pict", "图片解码失败：无法解析 PICT 文件头");
       return [Math.ceil(info.width), Math.ceil(info.height)];
     }
+    case "psd": {
+      const size = parsePsdSize(data);
+      if (!size) throw corrupt("psd", "图片解码失败：无法解析 PSD 文件头");
+      return size;
+    }
+    case "tga": {
+      const size = parseTgaSize(data);
+      if (!size) throw corrupt("tga", "图片解码失败：无法解析 TGA 文件头");
+      return size;
+    }
   }
 }
 
@@ -356,7 +375,7 @@ export function parseImage(buf: ArrayBuffer, ctx?: ParseContext): ImageDoc {
   const data = new Uint8Array(buf);
   const sniffed = sniffImage(data, ctx?.format);
   if (!sniffed) {
-    throw new OpenLoomFileViewerError("UNSUPPORTED_FORMAT", "不支持的图片格式（支持 PNG / JPEG / GIF / BMP / WebP / SVG / ICO / TIFF / EMF / WMF / PICT / AVIF）");
+    throw new OpenLoomFileViewerError("UNSUPPORTED_FORMAT", "不支持的图片格式（支持 PNG / JPEG / GIF / BMP / WebP / SVG / ICO / TIFF / EMF / WMF / PICT / AVIF / PSD / TGA）");
   }
   if (data.length < 4) throw corrupt(sniffed.format, "图片数据为空或不完整");
   ctx?.progress(0.2, "识别图片格式");
