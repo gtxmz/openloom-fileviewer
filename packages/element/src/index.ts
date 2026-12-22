@@ -158,13 +158,18 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
   },
   {
     name: "diagram",
-    formats: ["drawio", "dio", "xmind", "excalidraw"],
+    formats: ["drawio", "dio", "xmind", "excalidraw", "bpmn"],
     load: () => import("@open-loom.com/fileviewer-plugin-diagram").then(m => m.diagramPlugin)
   },
   {
     name: "mesh",
     formats: ["obj", "stl", "gltf", "glb"],
     load: () => import("@open-loom.com/fileviewer-plugin-mesh").then(m => m.meshPlugin)
+  },
+  {
+    name: "dicom",
+    formats: ["dcm", "dicom"],
+    load: () => import("@open-loom.com/fileviewer-plugin-dicom").then(m => m.dicomPlugin)
   },
   {
     name: "text",
@@ -300,7 +305,7 @@ export function probeContainerFormats(buf: ArrayBuffer): string[] {
 
 export class OpenLoomFileViewerElement extends HTMLElement {
   static get observedAttributes(): string[] {
-    return ["src", "name", "format", "no-worker"];
+    return ["src", "name", "format", "no-worker", "mobile-toolbar"];
   }
 
   private _pluginEntries: PluginEntry[] = [];
@@ -354,6 +359,15 @@ export class OpenLoomFileViewerElement extends HTMLElement {
     else this.removeAttribute("no-worker");
   }
 
+  /** 移动端是否显示工具栏（默认 false：隐藏工具栏，多页文件在左下角显示页码） */
+  get mobileToolbar(): boolean {
+    return this.hasAttribute("mobile-toolbar");
+  }
+  set mobileToolbar(value: boolean) {
+    if (value) this.setAttribute("mobile-toolbar", "");
+    else this.removeAttribute("mobile-toolbar");
+  }
+
   /** 注入自定义插件来源；变更后下次 open 会用新的插件集合重建底层查看器 */
   get plugins(): readonly PluginEntry[] {
     return this._pluginEntries;
@@ -396,7 +410,7 @@ export class OpenLoomFileViewerElement extends HTMLElement {
         this.autoOpenedSrc = newValue;
         void this.open(newValue, this.attributeOpenOptions()).catch(() => {});
       }
-    } else if (attr === "no-worker") {
+    } else if (attr === "no-worker" || attr === "mobile-toolbar") {
       this.invalidateViewer(false);
     }
   }
@@ -534,7 +548,8 @@ export class OpenLoomFileViewerElement extends HTMLElement {
   private ensureViewer(): OpenLoomFileViewer {
     const plugins = [...this.installedPlugins.values()];
     const useWorker = !this.hasAttribute("no-worker");
-    const key = `${useWorker ? "worker" : "main"}|${plugins.map(p => p.name).sort().join(",")}`;
+    const mobileToolbar = this.mobileToolbar;
+    const key = `${useWorker ? "worker" : "main"}|${mobileToolbar ? "mobile-toolbar" : "mobile-no-toolbar"}|${plugins.map(p => p.name).sort().join(",")}`;
     if (this.viewer && this.viewerKey === key) return this.viewer;
     this.disposeViewer();
     if (plugins.length === 0) {
@@ -544,6 +559,7 @@ export class OpenLoomFileViewerElement extends HTMLElement {
       container: this.ensureContent(),
       plugins,
       useWorker,
+      mobileToolbar,
       limits: this._limits,
       loading: false,
       resolvePlugin: (buf, hint) => this.loadPluginForEmbedded(buf, hint)

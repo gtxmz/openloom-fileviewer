@@ -43,7 +43,8 @@
     "@open-loom.com/fileviewer-plugin-binary": "workspace:*",
     "@open-loom.com/fileviewer-plugin-font": "workspace:*",
     "@open-loom.com/fileviewer-plugin-diagram": "workspace:*",
-    "@open-loom.com/fileviewer-plugin-mesh": "workspace:*"
+    "@open-loom.com/fileviewer-plugin-mesh": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-dicom": "workspace:*"
   },
   "peerDependenciesMeta": {
     "@open-loom.com/fileviewer-plugin-excel": {
@@ -99,6 +100,9 @@
     },
     "@open-loom.com/fileviewer-plugin-mesh": {
       "optional": true
+    },
+    "@open-loom.com/fileviewer-plugin-dicom": {
+      "optional": true
     }
   },
   "devDependencies": {
@@ -121,6 +125,7 @@
     "@open-loom.com/fileviewer-plugin-font": "workspace:*",
     "@open-loom.com/fileviewer-plugin-diagram": "workspace:*",
     "@open-loom.com/fileviewer-plugin-mesh": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-dicom": "workspace:*",
     "typescript": "^6.0.3",
     "vite": "^8.4.4",
     "vitest": "^5.1.2"

@@ -29,7 +29,8 @@
     "@open-loom.com/fileviewer-plugin-binary": "workspace:*",
     "@open-loom.com/fileviewer-plugin-font": "workspace:*",
     "@open-loom.com/fileviewer-plugin-diagram": "workspace:*",
-    "@open-loom.com/fileviewer-plugin-mesh": "workspace:*"
+    "@open-loom.com/fileviewer-plugin-mesh": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-dicom": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^6.0.3",

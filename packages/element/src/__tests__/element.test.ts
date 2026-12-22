@@ -475,4 +475,25 @@ describe("openloom-fileviewer 元素", () => {
     el.destroy();
     el.remove();
   });
+
+  it("mobile-toolbar 属性反射并透传：默认移动端隐藏工具栏，加属性后标记显示", async () => {
+    const el = mount();
+    expect(el.mobileToolbar).toBe(false);
+    el.plugins = [fakePlugin("fake-doc", "docx")];
+    await el.open(new ArrayBuffer(16), { name: "a.docx" });
+    expect(el.querySelector(".openloom-fileviewer-root")?.getAttribute("data-mobile-toolbar")).toBe("off");
+
+    el.mobileToolbar = true;
+    expect(el.hasAttribute("mobile-toolbar")).toBe(true);
+    await el.open(new ArrayBuffer(16), { name: "a.docx" });
+    expect(el.querySelector(".openloom-fileviewer-root")?.getAttribute("data-mobile-toolbar")).toBe("on");
+
+    el.mobileToolbar = false;
+    expect(el.hasAttribute("mobile-toolbar")).toBe(false);
+    await el.open(new ArrayBuffer(16), { name: "a.docx" });
+    expect(el.querySelector(".openloom-fileviewer-root")?.getAttribute("data-mobile-toolbar")).toBe("off");
+
+    el.destroy();
+    el.remove();
+  });
 });

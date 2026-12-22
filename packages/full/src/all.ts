@@ -1,5 +1,5 @@
 /**
- * 聚合包全量插件入口：导出全部格式插件对象与 `ALL_PLUGINS`（18 个格式插件 + core 内置 textPlugin，共 19 个）。
+ * 聚合包全量插件入口：导出全部格式插件对象与 `ALL_PLUGINS`（19 个格式插件 + core 内置 textPlugin，共 20 个）。
  * 用于编程式全量注册：`new OpenLoomFileViewer({ container, plugins: ALL_PLUGINS })`；
  * 只需 Web Component 时从主入口导入，保持插件按格式懒加载。
  */
@@ -23,6 +23,7 @@ import { binaryPlugin } from "@open-loom.com/fileviewer-plugin-binary";
 import { fontPlugin } from "@open-loom.com/fileviewer-plugin-font";
 import { diagramPlugin } from "@open-loom.com/fileviewer-plugin-diagram";
 import { meshPlugin } from "@open-loom.com/fileviewer-plugin-mesh";
+import { dicomPlugin } from "@open-loom.com/fileviewer-plugin-dicom";
 
 export * from "@open-loom.com/fileviewer-element";
 export * from "@open-loom.com/fileviewer-core";
@@ -44,7 +45,8 @@ export {
   binaryPlugin,
   fontPlugin,
   diagramPlugin,
-  meshPlugin
+  meshPlugin,
+  dicomPlugin
 };
 
 export const ALL_PLUGINS: OpenLoomFileViewerPlugin<any>[] = [
@@ -66,5 +68,6 @@ export const ALL_PLUGINS: OpenLoomFileViewerPlugin<any>[] = [
   fontPlugin,
   diagramPlugin,
   meshPlugin,
+  dicomPlugin,
   textPlugin
 ];

@@ -9,7 +9,7 @@ const resolveFromHere = (p: string): string => fileURLToPath(new URL(p, import.m
 const PLUGIN_WORKERS = [
   "excel", "ppt", "word", "pdf", "image", "archive",
   "email", "notebook", "media", "ofd", "xps", "sqlite",
-  "odf", "epub", "binary", "font", "diagram", "mesh"
+  "odf", "epub", "binary", "font", "diagram", "mesh", "dicom"
 ] as const;
 
 /**
@@ -116,6 +116,7 @@ export default defineConfig({
       { find: /^@open-loom\.com\/fileviewer-plugin-font$/, replacement: resolveFromHere("../packages/plugin-font/src/index.ts") },
       { find: /^@open-loom\.com\/fileviewer-plugin-diagram$/, replacement: resolveFromHere("../packages/plugin-diagram/src/index.ts") },
       { find: /^@open-loom\.com\/fileviewer-plugin-mesh$/, replacement: resolveFromHere("../packages/plugin-mesh/src/index.ts") },
+      { find: /^@open-loom\.com\/fileviewer-plugin-dicom$/, replacement: resolveFromHere("../packages/plugin-dicom/src/index.ts") },
       { find: /^@open-loom\.com\/fileviewer-element$/, replacement: resolveFromHere("../packages/element/src/index.ts") }
     ]
   },

@@ -17,6 +17,7 @@ import { binaryPlugin } from "@open-loom.com/fileviewer-plugin-binary";
 import { fontPlugin } from "@open-loom.com/fileviewer-plugin-font";
 import { diagramPlugin } from "@open-loom.com/fileviewer-plugin-diagram";
 import { meshPlugin } from "@open-loom.com/fileviewer-plugin-mesh";
+import { dicomPlugin } from "@open-loom.com/fileviewer-plugin-dicom";
 import { setChildren } from "./dom";
 import { briefFormats, FORMAT_BRIEF_GROUPS } from "./formats";
 import "./style.css";
@@ -52,7 +53,7 @@ const warningsList = $("warnings-list");
 const plugins = [
   sheetPlugin, slidePlugin, wordPlugin, pdfPlugin, imagePlugin, archivePlugin,
   emailPlugin, notebookPlugin, mediaPlugin, ofdPlugin, xpsPlugin, sqlitePlugin,
-  odfPlugin, epubPlugin, binaryPlugin, fontPlugin, diagramPlugin, meshPlugin, textPlugin
+  odfPlugin, epubPlugin, binaryPlugin, fontPlugin, diagramPlugin, meshPlugin, dicomPlugin, textPlugin
 ];
 const supportedFormats = [...new Set(plugins.flatMap(p => p.formats))];
 fileInput.accept = supportedFormats.map(f => `.${f}`).join(",");

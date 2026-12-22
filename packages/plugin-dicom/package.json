@@ -1,0 +1,40 @@
+{
+  "name": "@open-loom.com/fileviewer-plugin-dicom",
+  "version": "0.0.3",
+  "description": "OpenLoom FileViewer 医疗影像插件：医疗数位影像只读预览",
+  "type": "module",
+  "license": "Apache-2.0",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./worker": "./dist/worker.js",
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "build": "vite build && vite build --config vite.worker.config.ts && tsc -p tsconfig.build.json",
+    "test": "pnpm -C ../.. exec vitest run packages/plugin-dicom"
+  },
+  "dependencies": {
+    "fflate": "^0.8.4"
+  },
+  "peerDependencies": {
+    "@open-loom.com/fileviewer-core": "workspace:*"
+  },
+  "devDependencies": {
+    "@open-loom.com/fileviewer-core": "workspace:*",
+    "typescript": "^6.0.3",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  }
+}
