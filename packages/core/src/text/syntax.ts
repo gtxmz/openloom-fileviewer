@@ -155,6 +155,22 @@ const DOCKER_KEYWORDS =
   "FROM RUN CMD LABEL MAINTAINER EXPOSE ENV ADD COPY ENTRYPOINT VOLUME USER WORKDIR ARG ONBUILD STOPSIGNAL HEALTHCHECK SHELL AS";
 const MAKEFILE_KEYWORDS =
   "ifeq ifneq ifdef ifndef else endif include define endef export override PHONY";
+const CMAKE_KEYWORDS =
+  "cmake_minimum_required project set unset option add_executable add_library add_subdirectory add_custom_command add_custom_target target_link_libraries target_include_directories target_compile_options target_compile_definitions find_package find_library find_program if elseif else endif foreach endforeach while endwhile function endfunction macro endmacro include install message configure_file file string list math get_filename_component mark_as_advanced";
+const TERRAFORM_KEYWORDS =
+  "resource data variable output locals module provider terraform backend required_providers for_each depends_on count dynamic lifecycle provisioner connection moved import";
+const PROTOBUF_KEYWORDS =
+  "syntax package import option message enum service rpc returns stream oneof map repeated optional required reserved extend extensions to max public weak group";
+const GRAPHQL_KEYWORDS =
+  "query mutation subscription fragment on schema scalar type interface union enum input directive extend implements repeatable";
+const NIX_KEYWORDS =
+  "let in with rec inherit if then else assert or import builtins derivation";
+const ZIG_KEYWORDS =
+  "const var fn pub struct enum union error if else while for switch break continue return defer try catch orelse and or comptime inline export extern test usingnamespace anytype asm async await suspend resume nosuspend naked callconv linksection align allowzero volatile packed";
+const SOLIDITY_KEYWORDS =
+  "pragma solidity contract interface library function modifier event error struct enum mapping import memory storage calldata public private internal external pure view payable returns return if else for while do break continue new emit revert require assert constructor fallback receive override virtual abstract is using unchecked immutable indexed";
+const ASM_KEYWORDS =
+  "mov movzx movsx add adc sub sbb mul imul div idiv inc dec neg not and or xor shl shr sar rol ror cmp test lea jmp je jne jz jnz jg jge jl jle ja jae jb jbe call ret push pop pusha popa nop int syscall sysenter leave section global extern public db dw dd dq dt resb resw resd proc endp end start byte word dword qword ptr offset";
 
 const SYNTAX: Partial<Record<TextLanguage, CodeSyntax>> = {
   javascript: codeSyntax({
@@ -320,6 +336,55 @@ const SYNTAX: Partial<Record<TextLanguage, CodeSyntax>> = {
     lineComments: ["#"],
     keywords: MAKEFILE_KEYWORDS,
     literals: "true false"
+  }),
+  cmake: codeSyntax({
+    lineComments: ["#"],
+    strings: ['"'],
+    keywords: CMAKE_KEYWORDS,
+    literals: "ON OFF TRUE FALSE YES NO NOTFOUND",
+    caseInsensitive: true
+  }),
+  terraform: codeSyntax({
+    lineComments: ["#", "//"],
+    blockComment: ["/*", "*/"],
+    strings: ['"'],
+    keywords: TERRAFORM_KEYWORDS,
+    literals: "true false null"
+  }),
+  protobuf: codeSyntax({
+    lineComments: ["//"],
+    blockComment: ["/*", "*/"],
+    keywords: PROTOBUF_KEYWORDS,
+    literals: "true false"
+  }),
+  graphql: codeSyntax({
+    lineComments: ["#"],
+    keywords: GRAPHQL_KEYWORDS,
+    literals: "true false null"
+  }),
+  nix: codeSyntax({
+    lineComments: ["#"],
+    blockComment: ["/*", "*/"],
+    strings: ['"'],
+    keywords: NIX_KEYWORDS,
+    literals: "true false null"
+  }),
+  zig: codeSyntax({
+    lineComments: ["//"],
+    keywords: ZIG_KEYWORDS,
+    literals: "true false null undefined"
+  }),
+  solidity: codeSyntax({
+    lineComments: ["//"],
+    blockComment: ["/*", "*/"],
+    keywords: SOLIDITY_KEYWORDS,
+    literals: "true false"
+  }),
+  asm: codeSyntax({
+    lineComments: [";", "#"],
+    strings: ['"', "'"],
+    keywords: ASM_KEYWORDS,
+    caseInsensitive: true
   })
 };
 

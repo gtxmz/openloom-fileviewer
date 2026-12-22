@@ -54,6 +54,16 @@ const FENCE_ALIASES: Record<string, TextLanguage> = {
   properties: "ini",
   docker: "dockerfile",
   make: "makefile",
+  cmake: "cmake",
+  tf: "terraform",
+  hcl: "terraform",
+  proto: "protobuf",
+  graphql: "graphql",
+  gql: "graphql",
+  nix: "nix",
+  zig: "zig",
+  sol: "solidity",
+  asm: "asm",
   text: "plain",
   plaintext: "plain"
 };

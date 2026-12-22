@@ -33,7 +33,15 @@ export type TextLanguage =
   | "yaml"
   | "markdown"
   | "dockerfile"
-  | "makefile";
+  | "makefile"
+  | "cmake"
+  | "terraform"
+  | "protobuf"
+  | "graphql"
+  | "nix"
+  | "zig"
+  | "solidity"
+  | "asm";
 
 export const TEXT_LANGUAGE_LABELS: Record<TextLanguage, string> = {
   plain: "纯文本",
@@ -69,7 +77,15 @@ export const TEXT_LANGUAGE_LABELS: Record<TextLanguage, string> = {
   yaml: "YAML",
   markdown: "Markdown",
   dockerfile: "Dockerfile",
-  makefile: "Makefile"
+  makefile: "Makefile",
+  cmake: "CMake",
+  terraform: "Terraform / HCL",
+  protobuf: "Protobuf",
+  graphql: "GraphQL",
+  nix: "Nix",
+  zig: "Zig",
+  solidity: "Solidity",
+  asm: "Assembly"
 };
 
 /** 文本后缀 → 语言映射（同时作为 textPlugin.formats 的唯一来源；svg 等由专用插件处理的后缀不在其中） */
@@ -187,7 +203,23 @@ export const EXT_LANGUAGE_MAP: Record<string, TextLanguage> = {
   dockerfile: "dockerfile",
   mk: "makefile",
   mak: "makefile",
-  make: "makefile"
+  make: "makefile",
+
+  cmake: "cmake",
+  tf: "terraform",
+  tfvars: "terraform",
+  hcl: "terraform",
+  proto: "protobuf",
+  graphql: "graphql",
+  gql: "graphql",
+  nix: "nix",
+  zig: "zig",
+  sol: "solidity",
+  asm: "asm",
+  s: "asm",
+  nasm: "asm",
+  reg: "ini",
+  bzl: "python"
 };
 
 export const TEXT_EXTENSIONS: readonly string[] = Object.keys(EXT_LANGUAGE_MAP);
@@ -308,7 +340,8 @@ function languageByBaseName(base: string): TextLanguage | undefined {
   if (base === ".bashrc" || base === ".zshrc" || base === ".profile" || base === ".bash_profile" || base === ".zprofile") return "shell";
   if (base === "rakefile" || base === "gemfile" || base === "vagrantfile") return "ruby";
   if (base === ".env" || base.indexOf(".env.") === 0) return "ini";
-  if (base === ".editorconfig" || base === ".npmrc" || base === ".yarnrc" || base === ".gitconfig" || base === ".pypirc" || base === ".htaccess") return "ini";
+  if (base === ".editorconfig" || base === ".npmrc" || base === ".yarnrc" || base === ".gitconfig" || base === ".pypirc" || base === ".htaccess" || base === ".gitignore" || base === ".dockerignore" || base === ".npmignore" || base === ".eslintignore" || base === ".prettierignore") return "ini";
+  if (base === "cmakelists.txt") return "cmake";
   if (base.indexOf("jenkinsfile") === 0) return "groovy";
   return undefined;
 }
