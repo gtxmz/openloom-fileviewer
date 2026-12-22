@@ -1,0 +1,58 @@
+{
+  "name": "@open-loom.com/fileviewer-full",
+  "version": "0.0.2",
+  "description": "OpenLoom FileViewer 聚合包：一次安装即含 element、core 与全部 18 个格式插件包",
+  "type": "module",
+  "license": "Apache-2.0",
+  "main": "./dist/index.js",
+  "module": "./dist/index.js",
+  "types": "./dist/types/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/types/index.d.ts",
+      "import": "./dist/index.js"
+    },
+    "./all": {
+      "types": "./dist/types/all.d.ts",
+      "import": "./dist/all.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "files": [
+    "dist"
+  ],
+  "publishConfig": {
+    "registry": "https://registry.npmjs.org/"
+  },
+  "scripts": {
+    "build": "vite build && tsc -p tsconfig.build.json",
+    "test": "pnpm -C ../.. exec vitest run packages/full"
+  },
+  "dependencies": {
+    "@open-loom.com/fileviewer-core": "workspace:*",
+    "@open-loom.com/fileviewer-element": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-excel": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-ppt": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-word": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-pdf": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-image": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-archive": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-email": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-notebook": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-media": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-ofd": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-xps": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-sqlite": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-odf": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-epub": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-binary": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-font": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-diagram": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-mesh": "workspace:*"
+  },
+  "devDependencies": {
+    "typescript": "^6.0.3",
+    "vite": "^8.4.4",
+    "vitest": "^5.1.2"
+  }
+}
