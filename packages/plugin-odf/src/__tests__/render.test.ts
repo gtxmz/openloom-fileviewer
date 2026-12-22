@@ -1,0 +1,251 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import type { RenderHost } from "@open-loom.com/fileviewer-core";
+import type { OdfDoc, OdfSheetDoc, OdfSlideDoc, OdfTextDoc } from "../model";
+import { createOdfRenderer } from "../render";
+
+interface TestHost extends RenderHost {
+  container: HTMLDivElement;
+  warnings: string[];
+}
+
+function makeHost(): TestHost {
+  const container = document.createElement("div");
+  const controller = new AbortController();
+  const warnings: string[] = [];
+  return {
+    container,
+    warnings,
+    assets: { resolve: () => null, revokeAll: () => {} },
+    warn: (code: string) => {
+      warnings.push(code);
+    },
+    signal: controller.signal
+  };
+}
+
+function makeTextDoc(overrides: Partial<OdfTextDoc> = {}): OdfTextDoc {
+  return {
+    format: "odt",
+    kind: "text",
+    title: "测试文档",
+    lang: "zh-CN",
+    truncated: false,
+    blocks: [
+      { type: "heading", level: 1, text: "一级标题" },
+      { type: "paragraph", text: "第一段\n第二行" },
+      { type: "list", ordered: true, items: ["条目一", "条目二"] },
+      { type: "list", ordered: false, items: ["无序项"] },
+      { type: "table", rows: [["A1", "B1"], ["A2", "B2"]] }
+    ],
+    ...overrides
+  };
+}
+
+function makeSheetDoc(overrides: Partial<OdfSheetDoc> = {}): OdfSheetDoc {
+  return {
+    format: "ods",
+    kind: "sheet",
+    title: "报表",
+    truncated: false,
+    sheets: [
+      { name: "销售", rows: [["产品", "数量"], ["苹果", "10"]], truncated: false },
+      { name: "第二表", rows: [["X"]], truncated: false }
+    ],
+    ...overrides
+  };
+}
+
+function makeSlideDoc(overrides: Partial<OdfSlideDoc> = {}): OdfSlideDoc {
+  return {
+    format: "odp",
+    kind: "slide",
+    title: "演示",
+    slides: [
+      { name: "封面", paragraphs: ["第一页文本"] },
+      { name: "第二页", paragraphs: [] }
+    ],
+    ...overrides
+  };
+}
+
+let host: TestHost;
+
+beforeEach(() => {
+  host = makeHost();
+  document.body.appendChild(host.container);
+});
+
+afterEach(() => {
+  if (host.container.parentNode) host.container.parentNode.removeChild(host.container);
+  const style = document.getElementById("openloom-fileviewer-odf-style");
+  if (style && style.parentNode) style.parentNode.removeChild(style);
+});
+
+describe("odf 插件渲染", () => {
+  it("ODT：挂载纸张视图、标题、块数与表格单元格", () => {
+    const renderer = createOdfRenderer(makeTextDoc(), host);
+    renderer.render();
+    expect(host.container.querySelector(".openloom-fileviewer-odf")).not.toBeNull();
+    expect(host.container.querySelector(".openloom-fileviewer-odf-badge")?.textContent).toBe("ODT");
+    expect(host.container.querySelector(".openloom-fileviewer-odf-title")?.textContent).toBe("测试文档");
+    expect(host.container.querySelector(".openloom-fileviewer-odf-info")?.textContent).toBe("5 个内容块");
+    const paper = host.container.querySelector(".openloom-fileviewer-odf-paper");
+    expect(paper).not.toBeNull();
+    expect(paper?.querySelector("h1")?.textContent).toBe("一级标题");
+    const paragraphs = Array.from(paper?.querySelectorAll("p") || []).map(n => n.textContent);
+    expect(paragraphs).toContain("第一段\n第二行");
+    expect(paper?.querySelectorAll("ol li")).toHaveLength(2);
+    expect(paper?.querySelectorAll("ul li")).toHaveLength(1);
+    const cells = Array.from(paper?.querySelectorAll("table td") || []).map(n => n.textContent);
+    expect(cells).toEqual(["A1", "B1", "A2", "B2"]);
+    renderer.destroy?.();
+    expect(host.container.querySelector(".openloom-fileviewer-odf")).toBeNull();
+    // destroy 幂等
+    renderer.destroy?.();
+  });
+
+  it("ODT：截断提示与空文档占位", () => {
+    const stopped = createOdfRenderer(makeTextDoc({ truncated: true }), host);
+    stopped.render();
+    expect(host.container.querySelector(".openloom-fileviewer-odf-info")?.textContent).toContain("内容已截断");
+    stopped.destroy?.();
+
+    const empty = createOdfRenderer(makeTextDoc({ blocks: [], truncated: false }), host);
+    empty.render();
+    expect(host.container.querySelector(".openloom-fileviewer-odf-empty")?.textContent).toContain("没有可显示的文本");
+    empty.destroy?.();
+  });
+
+  it("ODS：网格视图、行号列头与切换工作表下拉", () => {
+    const renderer = createOdfRenderer(makeSheetDoc(), host);
+    renderer.render();
+    expect(host.container.querySelector(".openloom-fileviewer-odf-badge")?.textContent).toBe("ODS");
+    expect(host.container.querySelector(".openloom-fileviewer-odf-title")?.textContent).toBe("报表");
+    const select = host.container.querySelector<HTMLSelectElement>(".openloom-fileviewer-odf-sheet-select");
+    expect(select).not.toBeNull();
+    expect(select?.options).toHaveLength(2);
+    expect(select?.options[0].textContent).toBe("销售");
+    expect(select?.options[1].textContent).toBe("第二表");
+    expect(select?.value).toBe("0");
+
+    const body = host.container.querySelector(".openloom-fileviewer-odf-body");
+    expect(body?.querySelectorAll("tbody tr")).toHaveLength(2);
+    const cells = Array.from(body?.querySelectorAll("tbody td") || []).map(n => n.textContent);
+    expect(cells).toEqual(["产品", "数量", "苹果", "10"]);
+    const rowNums = Array.from(body?.querySelectorAll(".openloom-fileviewer-odf-rownum") || []).map(n => n.textContent);
+    expect(rowNums).toEqual(["1", "2"]);
+    const colHeads = Array.from(body?.querySelectorAll(".openloom-fileviewer-odf-colhead") || []).map(n => n.textContent);
+    expect(colHeads).toEqual(["A", "B"]);
+    expect(host.container.querySelector(".openloom-fileviewer-odf-info")?.textContent).toContain("2 行 × 2 列");
+
+    if (select) {
+      select.value = "1";
+      select.dispatchEvent(new Event("change"));
+    }
+    expect(body?.querySelectorAll("tbody tr")).toHaveLength(1);
+    expect(body?.querySelector("tbody td")?.textContent).toBe("X");
+    expect(body?.querySelector(".openloom-fileviewer-odf-rownum")?.textContent).toBe("1");
+    expect(host.container.querySelector(".openloom-fileviewer-odf-info")?.textContent).toContain("1 行 × 1 列");
+
+    renderer.destroy?.();
+    expect(host.container.querySelector(".openloom-fileviewer-odf")).toBeNull();
+  });
+
+  it("ODS：空工作表占位与截断提示", () => {
+    const doc = makeSheetDoc({
+      title: "",
+      truncated: true,
+      sheets: [{ name: "空表", rows: [], truncated: false }]
+    });
+    const renderer = createOdfRenderer(doc, host);
+    renderer.render();
+    expect(host.container.querySelector(".openloom-fileviewer-odf-title")).toBeNull();
+    expect(host.container.querySelector(".openloom-fileviewer-odf-empty")?.textContent).toContain("没有内容");
+    expect(host.container.querySelector(".openloom-fileviewer-odf-info")?.textContent).toContain("内容已截断");
+    renderer.destroy?.();
+  });
+
+  it("ODP：卡片视图、翻页按钮与下拉切换", () => {
+    const renderer = createOdfRenderer(makeSlideDoc(), host);
+    renderer.render();
+    expect(host.container.querySelector(".openloom-fileviewer-odf-badge")?.textContent).toBe("ODP");
+    expect(host.container.querySelector(".openloom-fileviewer-odf-title")?.textContent).toBe("演示");
+    const head = (): string => host.container.querySelector(".openloom-fileviewer-odf-slide-head")?.textContent ?? "";
+    const pageLabel = (): string => host.container.querySelector(".openloom-fileviewer-odf-page")?.textContent ?? "";
+    const prev = host.container.querySelector<HTMLButtonElement>(".openloom-fileviewer-odf-prev");
+    const next = host.container.querySelector<HTMLButtonElement>(".openloom-fileviewer-odf-next");
+    const select = host.container.querySelector<HTMLSelectElement>(".openloom-fileviewer-odf-slide-select");
+    expect(prev).not.toBeNull();
+    expect(next).not.toBeNull();
+    expect(select?.options).toHaveLength(2);
+    expect(head()).toContain("第 1 页 · 封面");
+    expect(host.container.querySelector(".openloom-fileviewer-odf-slide-p")?.textContent).toBe("第一页文本");
+    expect(pageLabel()).toBe("第 1 / 2 页");
+    expect(prev?.disabled).toBe(true);
+    expect(next?.disabled).toBe(false);
+
+    next?.click();
+    expect(head()).toContain("第 2 页 · 第二页");
+    expect(host.container.querySelector(".openloom-fileviewer-odf-empty-inline")?.textContent).toBe("（无文本内容）");
+    expect(pageLabel()).toBe("第 2 / 2 页");
+    expect(prev?.disabled).toBe(false);
+    expect(next?.disabled).toBe(true);
+
+    prev?.click();
+    expect(head()).toContain("第 1 页 · 封面");
+    expect(pageLabel()).toBe("第 1 / 2 页");
+
+    if (select) {
+      select.value = "1";
+      select.dispatchEvent(new Event("change"));
+    }
+    expect(head()).toContain("第 2 页 · 第二页");
+    expect(pageLabel()).toBe("第 2 / 2 页");
+
+    renderer.destroy?.();
+    expect(host.container.querySelector(".openloom-fileviewer-odf")).toBeNull();
+  });
+
+  it("ODP：无幻灯片时展示占位", () => {
+    const renderer = createOdfRenderer(makeSlideDoc({ slides: [] }), host);
+    renderer.render();
+    expect(host.container.querySelector(".openloom-fileviewer-odf-empty")?.textContent).toContain("没有幻灯片");
+    renderer.destroy?.();
+  });
+
+  it("未知视图类型走 host.warn 告警并展示占位", () => {
+    const localHost = makeHost();
+    document.body.appendChild(localHost.container);
+    const badDoc = { format: "odt", kind: "unknown", title: "" } as unknown as OdfDoc;
+    const renderer = createOdfRenderer(badDoc, localHost);
+    renderer.render();
+    expect(localHost.warnings).toContain("odf.render");
+    expect(localHost.container.querySelector(".openloom-fileviewer-odf-empty")?.textContent).toContain("无法渲染");
+    renderer.destroy?.();
+    if (localHost.container.parentNode) localHost.container.parentNode.removeChild(localHost.container);
+  });
+
+  it("样式幂等注入且宿主 abort 后不再构建视图", () => {
+    const r1 = createOdfRenderer(makeTextDoc(), host);
+    r1.render();
+    r1.destroy?.();
+    const r2 = createOdfRenderer(makeTextDoc(), host);
+    r2.render();
+    expect(document.querySelectorAll("#openloom-fileviewer-odf-style")).toHaveLength(1);
+    r2.destroy?.();
+
+    const controller = new AbortController();
+    controller.abort();
+    const abortedHost: RenderHost = {
+      container: document.createElement("div"),
+      assets: { resolve: () => null, revokeAll: () => {} },
+      warn: () => {},
+      signal: controller.signal
+    };
+    const r3 = createOdfRenderer(makeTextDoc(), abortedHost);
+    r3.render();
+    expect(abortedHost.container.querySelector(".openloom-fileviewer-odf-paper")).toBeNull();
+    r3.destroy?.();
+  });
+});
