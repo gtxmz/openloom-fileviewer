@@ -805,3 +805,23 @@ describe("layoutDocument：两端对齐（justify）", () => {
     expect(lastLine[0].x).toBeCloseTo(innerLeft, 2);
   });
 });
+
+describe("layoutDocument：段落间距折叠", () => {
+  it("相邻段间距取段后距与段前距的较大值（不累加）", () => {
+    const res = layoutDocument(makeDoc([P({ spaceAfterPt: 12 }), P({ spaceBeforePt: 6 })]));
+    const items = textItems(res.pages[0]);
+    expect(items[1].y).toBeCloseTo(40 + LINE_H + ptToPx(12), 1);
+
+    const res2 = layoutDocument(makeDoc([P({ spaceAfterPt: 6 }), P({ spaceBeforePt: 12 })]));
+    const items2 = textItems(res2.pages[0]);
+    expect(items2[1].y).toBeCloseTo(40 + LINE_H + ptToPx(12), 1);
+  });
+
+  it("分页/分页符后段前距不带到新页顶部", () => {
+    const doc: DocDocument = makeDoc([P({ spaceAfterPt: 20 }), { kind: "pageBreak" }, P({ spaceBeforePt: 20 })]);
+    const res = layoutDocument(doc);
+    expect(res.pages.length).toBeGreaterThanOrEqual(2);
+    const page2 = textItems(res.pages[1]);
+    expect(page2[0].y).toBeCloseTo(40, 1);
+  });
+});

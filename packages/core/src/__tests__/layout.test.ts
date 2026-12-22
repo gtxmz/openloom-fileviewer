@@ -51,6 +51,20 @@ describe("字体与文本测量", () => {
     expect(cssFontFamily(undefined)).toContain("Calibri");
   });
 
+  it("厂商前缀/字符集后缀中文字体按关键字回退标准字体栈", () => {
+    const fs = cssFontFamily("方正仿宋_GBK");
+    expect(fs).toContain('"方正仿宋_GBK"');
+    expect(fs).toContain("FangSong");
+    const hei = cssFontFamily("方正黑体_GBK");
+    expect(hei).toContain("SimHei");
+    const xbs = cssFontFamily("方正小标宋_GBK");
+    expect(xbs).toContain("STZhongsong");
+    const mh = cssFontFamily("方正美黑_GBK");
+    expect(mh).toContain("方正美黑_GBK");
+    expect(mh).toContain("SimHei");
+    expect(cssFontFamily("FangSong_GB2312")).toContain("FangSong");
+  });
+
   it("无 Canvas 环境下按经验估算宽度（CJK 1em）", () => {
     expect(measureText("中文", style)).toBeCloseTo(20, 5);
     expect(measureText("hello world", style)).toBeGreaterThan(40);

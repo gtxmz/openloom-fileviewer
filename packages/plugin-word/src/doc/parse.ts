@@ -551,12 +551,12 @@ class FkpBoard {
   private readonly afc: number[];
   private readonly apn: number[];
 
-  constructor(stream: Uint8Array, fcPlc: number, lcbPlc: number) {
+  constructor(stream: Uint8Array, table: Uint8Array, fcPlc: number, lcbPlc: number) {
     this.stream = stream;
     this.afc = [];
     this.apn = [];
     if (lcbPlc < 12 || fcPlc <= 0) return;
-    const plc = slice(stream, fcPlc, lcbPlc);
+    const plc = readPlc(stream, table, fcPlc, lcbPlc);
     if (!plc) return;
     const n = Math.floor((lcbPlc - 4) / 8);
     if (n <= 0) return;
@@ -989,7 +989,8 @@ function gifSize(b: Uint8Array, off: number): { w: number; h: number } | null {
 
 /**
  * 读取 PICF：lcb@0（PICF+图片总长）、cbHeader@4（PICF 头长）、mfp.mm@6、
- * 显示尺寸 dxaGoal@22 / dyaGoal@24；图片数据位于 [offset+cbHeader, offset+lcb)。
+ * 显示尺寸 dxaGoal@28 / dyaGoal@30（twips，裁剪前绝对宽高）乘以用户缩放
+ * mx@32 / my@34（单位 0.1%，1000 = 100%）；图片数据位于 [offset+cbHeader, offset+lcb)。
  * 头部不完整时退化为在 [offset+4, offset+lcb) 内嗅探图片签名（兼容旧式精简数据）。
  */
 function loadPictImage(dataStream: Uint8Array | undefined, offset: number): ImageInfo | null {
@@ -1008,15 +1009,17 @@ function loadPictImage(dataStream: Uint8Array | undefined, offset: number): Imag
   if (!hit) return null;
   const data = hit.data;
   const sniffed = sniffImageMime(data) ?? hit.mime;
-  // 显示尺寸：PICF 的 dxaGoal / dyaGoal（twips）
+  // 显示尺寸：PICF 的 dxaGoal@28 / dyaGoal@30（twips）乘以用户缩放 mx@32 / my@34（0.1% 单位）
   let goalW = 0;
   let goalH = 0;
-  if (offset + 26 <= dataStream.length) {
-    const dxaGoal = u16(dataStream, offset + 22);
-    const dyaGoal = u16(dataStream, offset + 24);
-    if (dxaGoal > 60 && dxaGoal < 30000 && dyaGoal > 60 && dyaGoal < 30000) {
-      goalW = twipToPx(dxaGoal);
-      goalH = twipToPx(dyaGoal);
+  if (offset + 36 <= dataStream.length) {
+    const dxaGoal = u16(dataStream, offset + 28);
+    const dyaGoal = u16(dataStream, offset + 30);
+    if (dxaGoal > 60 && dxaGoal < 60000 && dyaGoal > 60 && dyaGoal < 60000) {
+      const mx = u16(dataStream, offset + 32) || 1000;
+      const my = u16(dataStream, offset + 34) || 1000;
+      goalW = (twipToPx(dxaGoal) * mx) / 1000;
+      goalH = (twipToPx(dyaGoal) * my) / 1000;
     }
   }
   let wPx = 0;
@@ -1077,11 +1080,6 @@ function loadPictImage(dataStream: Uint8Array | undefined, offset: number): Imag
         hPx = 150;
       }
     }
-  } else if (wPx > 600) {
-    // 限制在版心宽度内（解析阶段拿不到版心，上限 600px 保守处理）
-    const k = 600 / wPx;
-    wPx = 600;
-    hPx = hPx * k;
   }
   return { data, mime: sniffed, wPx, hPx };
 }
@@ -2045,8 +2043,8 @@ export function parseDoc(buf: ArrayBuffer | Uint8Array, ctx: ParseContext): DocD
   const mainText = docText.range(0, ccpText);
   if (mainText.length === 0) throw new OpenLoomFileViewerError("CORRUPT", "无法解码文档正文文本");
 
-  const chpxBoard = new FkpBoard(stream, u32(stream, 0xfa), u32(stream, 0xfe));
-  const papxBoard = new FkpBoard(stream, u32(stream, 0x102), u32(stream, 0x106));
+  const chpxBoard = new FkpBoard(stream, table, u32(stream, 0xfa), u32(stream, 0xfe));
+  const papxBoard = new FkpBoard(stream, table, u32(stream, 0x102), u32(stream, 0x106));
   const chpx = new ChpxLookup(chpxBoard);
   const papx = new PapxLookup(papxBoard, nFib);
   const dataStream = cfb.has("Data") ? cfb.bytes("Data") : undefined;

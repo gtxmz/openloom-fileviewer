@@ -154,17 +154,31 @@ function assembleDoc(spec: DocSpec): Uint8Array {
   const fcStart = spec.papx[0].fcStart;
   const fcEnd = spec.papx[spec.papx.length - 1].fcEnd;
 
-  // PlcfbteChpx @0x800（apn=2）
-  w32(wordDoc, 0x800, fcStart);
-  w32(wordDoc, 0x804, fcEnd);
-  w32(wordDoc, 0x808, 2);
-  w32(wordDoc, 0xfa, 0x800);
+  // PlcfbteChpx / PlcfbtePapx（规范位置在 Table 流，FKP 页在 WordDocument）
+  const clx = new Uint8Array(21);
+  clx[0] = 0x02;
+  w32(clx, 1, 16); // lcb PlcPcd = (1+1)*4 + 1*8
+  w32(clx, 5, 0); // aCP[0]
+  w32(clx, 9, ccp); // aCP[1]
+  // PCD @13: flags u16, fc u32, prm u16
+  w16(clx, 13, 0);
+  w32(clx, 15, TEXT_OFF);
+  w16(clx, 19, 0);
+  w32(wordDoc, 0x1a2, 0);
+  w32(wordDoc, 0x1a6, clx.length);
+
+  // 0Table：CLX（第 0 字节起）+ PlcfbteChpx @21（apn=2）+ PlcfbtePapx @33（apn=3）
+  const table = new Uint8Array(21 + 12 + 12);
+  table.set(clx, 0);
+  w32(table, 21, fcStart);
+  w32(table, 25, fcEnd);
+  w32(table, 29, 2);
+  w32(table, 33, fcStart);
+  w32(table, 37, fcEnd);
+  w32(table, 41, 3);
+  w32(wordDoc, 0xfa, 21);
   w32(wordDoc, 0xfe, 12);
-  // PlcfbtePapx @0x820（apn=3）
-  w32(wordDoc, 0x820, fcStart);
-  w32(wordDoc, 0x824, fcEnd);
-  w32(wordDoc, 0x828, 3);
-  w32(wordDoc, 0x102, 0x820);
+  w32(wordDoc, 0x102, 33);
   w32(wordDoc, 0x106, 12);
 
   // 正文文本（UTF-16LE）
@@ -185,21 +199,8 @@ function assembleDoc(spec: DocSpec): Uint8Array {
     w32(wordDoc, 0xce, 20);
   }
 
-  // 0Table：CLX（第 0 字节起）
-  const clx = new Uint8Array(21);
-  clx[0] = 0x02;
-  w32(clx, 1, 16); // lcb PlcPcd = (1+1)*4 + 1*8
-  w32(clx, 5, 0); // aCP[0]
-  w32(clx, 9, ccp); // aCP[1]
-  // PCD @13: flags u16, fc u32, prm u16
-  w16(clx, 13, 0);
-  w32(clx, 15, TEXT_OFF);
-  w16(clx, 19, 0);
-  w32(wordDoc, 0x1a2, 0);
-  w32(wordDoc, 0x1a6, clx.length);
-
   streams.push({ name: "WordDocument", data: wordDoc });
-  streams.push({ name: "0Table", data: clx });
+  streams.push({ name: "0Table", data: table });
   if (spec.data) streams.push({ name: "Data", data: spec.data });
   return buildCfb(streams);
 }
@@ -443,11 +444,11 @@ describe("parseDoc：内嵌图片", () => {
       { fcStart: vfc(3), fcEnd: vfc(4), grpprl: null }
     ];
     const papx: PapxEntry[] = [{ fcStart: vfc(0), fcEnd: vfc(4), sprms: null }];
-    // Data 流：0..4 lcb；22 dxaGoal=1440；24 dyaGoal=720；0x40 起为 PNG 数据
+    // Data 流：0..4 lcb；28 dxaGoal=1440；30 dyaGoal=720；0x40 起为 PNG 数据
     const data = new Uint8Array(0x40 + PNG_1X1.length);
     w32(data, 0, data.length);
-    w16(data, 22, 1440); // 96px
-    w16(data, 24, 720); // 48px
+    w16(data, 28, 1440); // 96px
+    w16(data, 30, 720); // 48px
     data.set(PNG_1X1, 0x40);
     return assembleDoc({ text, chpx, papx, data });
   }
@@ -547,8 +548,8 @@ describe("parseDoc：内嵌图片", () => {
     const data = new Uint8Array(0x40 + imageBytes.length);
     w32(data, 0, data.length); // lcb
     w16(data, 4, 0x40); // cbHeader
-    w16(data, 22, 1440); // dxaGoal = 96px
-    w16(data, 24, 720); // dyaGoal = 48px
+    w16(data, 28, 1440); // dxaGoal = 96px
+    w16(data, 30, 720); // dyaGoal = 48px
     data.set(imageBytes, 0x40);
     return assembleDoc({
       text,
@@ -562,6 +563,45 @@ describe("parseDoc：内嵌图片", () => {
     });
   }
 
+  it("PICF（cbHeader=0x44）内嵌 OfficeArt 容器时提取其中的 PNG，并按 dxaGoal/dyaGoal 与 mx/my 缩放输出", () => {
+    // 仅需合法 PNG 块结构（findImageInRange/pngSize 不校验 CRC 与像素数据）
+    const png = new Uint8Array(8 + 25 + 12);
+    png.set([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a], 0);
+    const dv = new DataView(png.buffer);
+    dv.setUint32(8, 13, false);
+    png.set([0x49, 0x48, 0x44, 0x52], 12);
+    dv.setUint32(16, 706, false);
+    dv.setUint32(20, 632, false);
+    png.set([0x49, 0x45, 0x4e, 0x44], 37);
+
+    const picChpx = sprmsBytes([sprm4(0x6a03, [0, 0, 0, 0]), sprm1(0x0855, 1)]); // CPicLocation=0 + CFSpec
+    const data = new Uint8Array(68 + 179 + png.length);
+    w32(data, 0, data.length);
+    w16(data, 4, 0x44); // cbHeader
+    w16(data, 6, 100); // mfp.mm = MM_SHAPEFILE
+    w16(data, 28, 14120); // dxaGoal = 941.33px（裁剪前绝对尺寸）
+    w16(data, 30, 12640); // dyaGoal = 842.67px
+    w16(data, 32, 500); // mx = 50%
+    w16(data, 34, 500); // my = 50%
+    data.set(png, 68 + 179);
+    const bytes = assembleDoc({
+      text: "\u0001\r",
+      chpx: [{ fcStart: vfc(0), fcEnd: vfc(2), grpprl: picChpx }],
+      papx: [{ fcStart: vfc(0), fcEnd: vfc(2), sprms: null }],
+      data
+    });
+    const warnings: string[] = [];
+    const doc = parseDoc(toArrayBuffer(bytes), createCtx(warnings));
+    const p = doc.blocks[0] as DocParagraph;
+    const img = p.runs.find(r => r.image)?.image;
+    expect(img?.asset).toBe("img1");
+    expect(img!.w).toBeCloseTo((14120 / 15) * 0.5, 2);
+    expect(img!.h).toBeCloseTo((12640 / 15) * 0.5, 2);
+    expect(doc.assets["img1"]?.mime).toBe("image/png");
+    expect(doc.assets["img1"]?.data!.length).toBe(png.length);
+    expect(warnings).not.toContain("doc.image");
+  });
+
   it("PICF 中的 EMF 解析为 image/x-emf 资产并按元文件尺寸输出", () => {
     const emf = makeEmf(120, 60);
     const warnings: string[] = [];
@@ -571,7 +611,7 @@ describe("parseDoc：内嵌图片", () => {
     expect(img?.asset).toBe("img1");
     const asset = doc.assets["img1"];
     expect(asset?.mime).toBe("image/x-emf");
-    expect(asset?.data.length).toBe(emf.length);
+    expect(asset?.data!.length).toBe(emf.length);
     expect(img!.w).toBeGreaterThan(0);
     expect(img!.h).toBeGreaterThan(0);
     expect(img!.w / img!.h).toBeCloseTo(2, 1);
@@ -589,7 +629,7 @@ describe("parseDoc：内嵌图片", () => {
     expect(img?.asset).toBe("img1");
     const asset = doc.assets["img1"];
     expect(asset?.mime).toBe("image/x-wmf");
-    expect(asset?.data.length).toBe(wmf.length);
+    expect(asset?.data!.length).toBe(wmf.length);
     expect(img!.w).toBeGreaterThan(0);
     expect(img!.h).toBeGreaterThan(0);
     expect(img!.w / img!.h).toBeCloseTo(2, 1);

@@ -11,6 +11,7 @@ import {
   measureText,
   cssFontFamily,
   ptToPx,
+  twipToPx,
   type TextMetricsStyle
 } from "@open-loom.com/fileviewer-core";
 import type {
@@ -28,7 +29,8 @@ import type {
   DocSection,
   DocTable,
   DocTableCell,
-  DocTextBox
+  DocTextBox,
+  DocVLine
 } from "./model";
 
 const TAB_PX = 48;
@@ -49,6 +51,12 @@ export interface TextStyleSpec {
   color: string;
   highlight?: string;
   baseline?: "super" | "sub";
+  /** 字符横向缩放（1 = 正常；w:w 50 → 0.5） */
+  scaleX?: number;
+  /** 字符间距（px，正加宽负紧缩） */
+  letterSpacingPx?: number;
+  /** 垂直偏移（px，正下移） */
+  offsetYPx?: number;
 }
 
 export interface LayoutTextItem extends TextStyleSpec {
@@ -246,14 +254,19 @@ function makeStyle(run: DocRun, baseSizePt: number, baseColor: string): TextStyl
   const style: TextStyleSpec = {
     sizePx,
     fontFamily,
-    color: run.link ? "#0563c1" : run.color ?? baseColor
+    color: run.color ?? baseColor
   };
   if (run.bold) style.bold = true;
   if (run.italic) style.italic = true;
-  if (run.underline || run.link) style.underline = true;
+  if (run.underline) style.underline = true;
   if (run.strike) style.strike = true;
   if (run.highlight) style.highlight = run.highlight;
   if (run.baseline) style.baseline = run.baseline;
+  if (run.charScalePct !== undefined && run.charScalePct > 0 && run.charScalePct !== 100) {
+    style.scaleX = run.charScalePct / 100;
+  }
+  if (run.letterSpacingTwips) style.letterSpacingPx = twipToPx(run.letterSpacingTwips);
+  if (run.vertOffsetPt) style.offsetYPx = ptToPx(-run.vertOffsetPt);
   return style;
 }
 
@@ -264,6 +277,15 @@ function metricsStyle(style: TextStyleSpec): TextMetricsStyle {
     bold: style.bold,
     italic: style.italic
   };
+}
+
+/** 含字符缩放与字符间距的文本宽度（px） */
+function measureRunText(text: string, style: TextStyleSpec): number {
+  const base = measureText(text, metricsStyle(style));
+  const scale = style.scaleX ?? 1;
+  const ls = style.letterSpacingPx ?? 0;
+  if (scale === 1 && ls === 0) return base;
+  return base * scale + ls * Array.from(text).length;
 }
 
 /* ============================ 段落断行 ============================ */
@@ -379,7 +401,6 @@ function layoutParagraphLines(
     }
     if (!run.text) continue;
     const style = makeStyle(run, baseSizePt, baseColor);
-    const ms = metricsStyle(style);
     const note = run.note ? { kind: run.note.kind, id: run.note.id } : undefined;
     let word = "";
     const flushWord = (): void => {
@@ -387,7 +408,7 @@ function layoutParagraphLines(
         const t: TextTok = {
           kind: "text",
           text: word,
-          width: measureText(word, ms),
+          width: measureRunText(word, style),
           style
         };
         if (run.link) t.link = run.link;
@@ -414,7 +435,7 @@ function layoutParagraphLines(
         tokens.push({
           kind: "space",
           text: " ",
-          width: measureText(" ", ms),
+          width: measureRunText(" ", style),
           style,
           ...(run.link ? { link: run.link } : {})
         });
@@ -423,7 +444,7 @@ function layoutParagraphLines(
         const t: TextTok = {
           kind: "text",
           text: ch,
-          width: measureText(ch, ms),
+          width: measureRunText(ch, style),
           style
         };
         if (run.link) t.link = run.link;
@@ -527,7 +548,6 @@ function layoutParagraphLines(
       continue;
     }
     // 文本 token
-    const ms = metricsStyle(tok.style);
     const makeTextFrag = (text: string, w: number): TextFrag => {
       const f: TextFrag = {
         kind: "text",
@@ -544,7 +564,7 @@ function layoutParagraphLines(
     let guard = 0;
     while (rest.length > 0 && guard++ < 20000) {
       const avail = availNow();
-      const w = measureText(rest, ms);
+      const w = measureRunText(rest, tok.style);
       if (curW > 0 && curW + w > avail + 0.01) {
         pushLine();
         continue;
@@ -555,14 +575,14 @@ function layoutParagraphLines(
         let take = 0;
         let acc = 0;
         for (const ch of chars) {
-          const cw = measureText(ch, ms);
+          const cw = measureRunText(ch, tok.style);
           if (take > 0 && acc + cw > avail + 0.01) break;
           acc += cw;
           take += ch.length;
         }
         if (take <= 0) take = chars[0]?.length ?? 1;
         const piece = rest.slice(0, take);
-        const pw = measureText(piece, ms);
+        const pw = measureRunText(piece, tok.style);
         curFrags.push(makeTextFrag(piece, pw));
         curW += pw;
         curMaxSize = Math.max(curMaxSize, tok.style.sizePx);
@@ -605,7 +625,35 @@ function layoutParagraphLines(
   // 记录“前面被拉开间隙”的片段：合并阶段不得跨过这些间隙合并，否则间隙会被吞掉
   const stretchedBefore = new Set<Frag>();
   const isBlankFrag = (f: Frag): boolean =>
-    f.kind === "text" && f.text.length > 0 && /^[ \t]+$/.test(f.text);
+    f.kind === "text" && f.text.length > 0 && /^[ \t\u3000]+$/.test(f.text);
+
+  // 自定义制表位（w:tabs）：按制表位对齐其后的行内内容
+  if (p.tabs && p.tabs.length > 0) {
+    for (const line of lines) {
+      if (line.pageBreak || line.columnBreak) continue;
+      const frags = line.fragments;
+      for (let ti = 0; ti < frags.length; ti++) {
+        const tf = frags[ti];
+        if (tf.kind !== "text" || tf.text !== "\t") continue;
+        const tabStartAbs = line.left + tf.x;
+        const stop = p.tabs.find(s => s.posPx > tabStartAbs + 0.5);
+        if (!stop) continue;
+        let endIdx = frags.length - 1;
+        while (endIdx > ti && isBlankFrag(frags[endIdx])) endIdx--;
+        let afterEnd = tf.x + tf.w;
+        for (let k = ti + 1; k <= endIdx; k++) afterEnd = Math.max(afterEnd, frags[k].x + frags[k].w);
+        const contentW = Math.max(0, afterEnd - (tf.x + tf.w));
+        const targetAbs =
+          stop.val === "center" ? stop.posPx - contentW / 2 : stop.val === "right" ? stop.posPx - contentW : stop.posPx;
+        const newTabW = Math.max(0, targetAbs - line.left - tf.x);
+        const delta = newTabW - tf.w;
+        tf.w = newTabW;
+        if (Math.abs(delta) > 0.01) {
+          for (let k = ti + 1; k < frags.length; k++) frags[k].x += delta;
+        }
+      }
+    }
+  }
 
   for (let li = 0; li < lines.length; li++) {
     const line = lines[li];
@@ -642,8 +690,14 @@ function layoutParagraphLines(
       }
       // 无剩余宽度或没有可拉伸间隙（行内仅单个不可分 token）：不拉伸，按左对齐落到下方
     }
+    // 居中 / 右对齐时忽略行尾空白（含全角空格 U+3000），避免落款等右对齐文本被行尾空格推离边界
+    let endIdx = line.fragments.length - 1;
+    while (endIdx >= 0 && isBlankFrag(line.fragments[endIdx])) endIdx--;
     let lineW = 0;
-    for (const f of line.fragments) lineW = Math.max(lineW, f.x + f.w);
+    for (let i = 0; i <= endIdx; i++) {
+      const f = line.fragments[i];
+      lineW = Math.max(lineW, f.x + f.w);
+    }
     let off = 0;
     if (paraAlign === "center") off = Math.max(0, (line.avail - lineW) / 2);
     else if (paraAlign === "right") off = Math.max(0, line.avail - lineW);
@@ -663,6 +717,8 @@ function layoutParagraphLines(
         !stretchedBefore.has(f) &&
         prev.kind === "text" &&
         f.kind === "text" &&
+        !prev.text.includes("\t") &&
+        f.text !== "\t" &&
         Math.abs(prev.x + prev.w - f.x) < 0.5 &&
         sameTextFragStyle(prev, f) &&
         (prev.link ?? "") === (f.link ?? "") &&
@@ -693,7 +749,10 @@ function sameTextFragStyle(a: TextStyleSpec, b: TextStyleSpec): boolean {
     !!a.strike === !!b.strike &&
     a.color === b.color &&
     (a.highlight ?? "") === (b.highlight ?? "") &&
-    (a.baseline ?? "") === (b.baseline ?? "")
+    (a.baseline ?? "") === (b.baseline ?? "") &&
+    (a.scaleX ?? 1) === (b.scaleX ?? 1) &&
+    (a.letterSpacingPx ?? 0) === (b.letterSpacingPx ?? 0) &&
+    (a.offsetYPx ?? 0) === (b.offsetYPx ?? 0)
   );
 }
 
@@ -725,6 +784,9 @@ function makeTextItem(
   if (style.strike) item.strike = true;
   if (style.highlight) item.highlight = style.highlight;
   if (style.baseline) item.baseline = style.baseline;
+  if (style.scaleX !== undefined) item.scaleX = style.scaleX;
+  if (style.letterSpacingPx) item.letterSpacingPx = style.letterSpacingPx;
+  if (style.offsetYPx) item.y += style.offsetYPx;
   if (link) item.link = link;
   return item;
 }
@@ -801,6 +863,7 @@ interface FloatSpec {
   chart?: DocChart;
   diagram?: DocDiagram;
   textbox?: DocTextBox;
+  vline?: DocVLine;
 }
 
 function collectParagraphFloats(p: DocParagraph): FloatSpec[] {
@@ -842,6 +905,14 @@ function collectParagraphFloats(p: DocParagraph): FloatSpec[] {
         w: Math.max(1, run.textbox.w),
         h: Math.max(1, run.textbox.h),
         textbox: run.textbox
+      });
+    }
+    if (run.vline) {
+      out.push({
+        float: run.vline.float,
+        w: 0,
+        h: 0,
+        vline: run.vline
       });
     }
   }
@@ -895,6 +966,25 @@ function placeFloat(flow: Flow, spec: FloatSpec, anchorTop: number): void {
   else if (fl.alignV === "center") y = vT + (vB - vT - h) / 2;
   else if (fl.alignV === "bottom") y = vB - h;
   else y = vT + (fl.yPx ?? 0);
+
+  if (spec.vline) {
+    const vl = spec.vline;
+    const lineItem: LayoutLineItem = {
+      kind: "line",
+      x1: x + vl.x1Px,
+      y1: y + vl.y1Px,
+      x2: x + vl.x2Px,
+      y2: y + vl.y2Px,
+      width: vl.widthPx,
+      color: vl.color
+    };
+    if (!fl.behindDoc && fl.z !== undefined) lineItem.z = fl.z;
+    if (fl.behindDoc) page.items.unshift(lineItem);
+    else page.items.push(lineItem);
+    flow.pageDirty = true;
+    flow.pageHasContent = true;
+    return;
+  }
 
   // 绕排登记
   const wrap = fl.wrap ?? (fl.behindDoc ? "none" : "square");
@@ -1013,6 +1103,8 @@ interface Flow {
   pageDirty: boolean;
   pageHasContent: boolean;
   floats: FlowFloat[];
+  /** 上一段待折叠的段后距（px）：与下一段段前距取 max，遇分页/表格/新节时结算或清零 */
+  pendingAfter: number;
 }
 
 function normalizeSections(doc: DocDocument): DocSection[] {
@@ -1093,6 +1185,7 @@ function applySection(flow: Flow, idx: number, keepY = false): void {
   if (!keepY) {
     flow.y = flow.contentTop;
     flow.pageDirty = false;
+    flow.pendingAfter = 0;
   }
   refreshBottom(flow);
 }
@@ -1121,6 +1214,7 @@ function pushPage(flow: Flow, firstOfSection: boolean): void {
   flow.y = flow.contentTop;
   flow.pageDirty = false;
   flow.pageHasContent = false;
+  flow.pendingAfter = 0;
   refreshBottom(flow);
 }
 
@@ -1142,6 +1236,7 @@ function updateCurrentEmptyPage(flow: Flow, firstOfSection: boolean): void {
   flow.y = flow.contentTop;
   flow.colIndex = 0;
   applyColumn(flow, 0);
+  flow.pendingAfter = 0;
   refreshBottom(flow);
 }
 
@@ -1171,7 +1266,8 @@ function createFlow(doc: DocDocument, sections: DocSection[], reserves: Map<numb
     colIndex: 0,
     pageDirty: false,
     pageHasContent: false,
-    floats: []
+    floats: [],
+    pendingAfter: 0
   };
   applySection(flow, 0);
   pushPage(flow, true);
@@ -1189,6 +1285,7 @@ function flowNewPage(flow: Flow): void {
     applyColumn(flow, 0);
     flow.y = flow.contentTop;
     flow.pageDirty = false;
+    flow.pendingAfter = 0;
     return;
   }
   pushPage(flow, false);
@@ -1200,6 +1297,7 @@ function flowBreak(flow: Flow): void {
     applyColumn(flow, flow.colIndex + 1);
     flow.y = flow.contentTop;
     flow.pageDirty = false;
+    flow.pendingAfter = 0;
     return;
   }
   flowNewPage(flow);
@@ -1269,14 +1367,17 @@ function emitParagraph(flow: Flow, p: DocParagraph): void {
   if (p.pageBreakBefore) flowNewPage(flow);
   const spaceBefore = ptToPx(p.spaceBeforePt ?? 0);
   const spaceAfter = ptToPx(p.spaceAfterPt ?? 0);
+  // 相邻段间距折叠：上一段段后距与本段段前距取 max（Word 行为）
+  const gapBefore = Math.max(spaceBefore, flow.pendingAfter);
+  flow.pendingAfter = 0;
   const multVal = p.lineSpacing !== undefined && p.lineSpacing > 0 ? p.lineSpacing : 1;
   const estLineH =
     p.lineSpacingPt !== undefined
       ? Math.max(2, ptToPx(p.lineSpacingPt))
       : Math.max(2, ptToPx(p.defaultSizePt ?? 10.5) * LINE_HEIGHT_RATIO * multVal);
-  if (spaceBefore > 0 && flow.pageDirty) {
-    if (flow.y + spaceBefore + estLineH > flow.contentBottom + 0.5) flowNewPage(flow);
-    else flow.y += spaceBefore;
+  if (gapBefore > 0 && flow.pageDirty) {
+    if (flow.y + gapBefore + estLineH > flow.contentBottom + 0.5) flowNewPage(flow);
+    else flow.y += gapBefore;
   }
 
   // 浮动元素（锚定在段首）
@@ -1357,7 +1458,7 @@ function emitParagraph(flow: Flow, p: DocParagraph): void {
     Math.max(0, boxWidth - Math.max(0, p.marginLeftPx ?? 0) - Math.max(0, p.marginRightPx ?? 0)),
     p
   );
-  flow.y += spaceAfter;
+  flow.pendingAfter = spaceAfter;
 }
 
 /** 段落边框：在页面元素上绘制上/下/左/右四条边框，宽度为 0 的跳过；跨页段落只画上下 */
@@ -1408,6 +1509,11 @@ function shiftItem<T extends LayoutItem>(it: T, dx: number, dy: number): T {
 function emitTable(flow: Flow, table: DocTable): void {
   const rows = table.rows;
   if (rows.length === 0) return;
+  // 表格无段前距，结算上一段的段后距
+  if (flow.pendingAfter > 0) {
+    flow.y += flow.pendingAfter;
+    flow.pendingAfter = 0;
+  }
   const maxW = flow.contentWidth;
 
   let cols = table.colWidthsPx.length ? table.colWidthsPx.slice() : [maxW];
@@ -1740,7 +1846,7 @@ function layoutParagraphStatic(
     const pw = Math.max(0, width - px - Math.max(0, p.marginRightPx ?? 0));
     drawParagraphBorders([{ items }], [0], px, startY, y, pw, p);
   }
-  return y + ptToPx(p.spaceAfterPt ?? 0);
+  return y;
 }
 
 /** 不分页的静态块排版：坐标相对区域左上角，高度为总占用高 */
@@ -1753,19 +1859,22 @@ function layoutBlocksStatic(
   const bg: LayoutRectItem[] = [];
   let y = 0;
   let first = true;
+  let pendingAfter = 0;
   for (const block of blocks) {
     if (block.kind === "paragraph") {
       const p = block;
-      if (!first) y += ptToPx(p.spaceBeforePt ?? 0);
+      if (!first) y += Math.max(ptToPx(p.spaceBeforePt ?? 0), pendingAfter);
+      pendingAfter = 0;
       // 静态区域不支持分页：忽略 pageBreakBefore
       y = layoutParagraphStatic(p, width, y, items, bg, depth);
+      pendingAfter = ptToPx(p.spaceAfterPt ?? 0);
       first = false;
     } else if (block.kind === "pageBreak") {
       // 静态区域内忽略分页符
     }
     // 嵌套表格不递归（解析阶段已降级为占位段落）
   }
-  return { items, bg, height: y };
+  return { items, bg, height: y + pendingAfter };
 }
 
 /* ============================ 脚注 / 尾注 ============================ */
@@ -1826,16 +1935,34 @@ function buildNotesLayout(
 
 /* ============================ 页眉页脚 ============================ */
 
+/** 克隆页眉页脚块并将 PAGE 域占位文本替换为当前页码 */
+function substitutePageFields(blocks: DocBlock[], pageNo: number): DocBlock[] {
+  let changed = false;
+  const out = blocks.map(block => {
+    if (block.kind !== "paragraph") return block;
+    let runsChanged = false;
+    const runs = block.runs.map(r => {
+      if (!r.pageField) return r;
+      runsChanged = true;
+      changed = true;
+      return { ...r, text: String(pageNo) };
+    });
+    return runsChanged ? { ...block, runs } : block;
+  });
+  return changed ? out : blocks;
+}
+
 function layoutHeaderFooter(
   hf: DocHeaderFooter,
   pageW: number,
   pageH: number,
   contentLeft: number,
   contentWidth: number,
-  isHeader: boolean
+  isHeader: boolean,
+  pageNo: number
 ): { bg: LayoutRectItem[]; items: LayoutItem[] } {
   const width = Math.max(60, contentWidth);
-  const res = layoutBlocksStatic(hf.blocks, width);
+  const res = layoutBlocksStatic(substitutePageFields(hf.blocks, pageNo), width);
   const dx = contentLeft;
   let dy: number;
   if (isHeader) {
@@ -1918,13 +2045,13 @@ function decoratePages(flow: Flow, doc: DocDocument, sections: DocSection[]): vo
     const preItems: LayoutItem[] = [];
     const header = pick("h");
     if (header) {
-      const hf = layoutHeaderFooter(header, pageW, pageH, meta.contentLeft, meta.contentWidth, true);
+      const hf = layoutHeaderFooter(header, pageW, pageH, meta.contentLeft, meta.contentWidth, true, pageNo);
       preBg.push(...hf.bg);
       preItems.push(...hf.items);
     }
     const footer = pick("f");
     if (footer) {
-      const hf = layoutHeaderFooter(footer, pageW, pageH, meta.contentLeft, meta.contentWidth, false);
+      const hf = layoutHeaderFooter(footer, pageW, pageH, meta.contentLeft, meta.contentWidth, false, pageNo);
       preBg.push(...hf.bg);
       preItems.push(...hf.items);
     }

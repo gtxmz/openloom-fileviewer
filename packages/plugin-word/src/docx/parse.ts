@@ -65,7 +65,9 @@ import {
   type DocTableCell,
   type DocTableRow,
   type DocTableBorders,
-  type DocTextBox
+  type DocTabStop,
+  type DocTextBox,
+  type DocVLine
 } from "../model";
 
 /** 分栏符标记（run.text 内嵌字符，layout 识别后换栏/换页） */
@@ -84,6 +86,9 @@ interface RunProps {
   font?: string;
   fontCjk?: string;
   baseline?: "super" | "sub";
+  charScalePct?: number;
+  letterSpacingTwips?: number;
+  vertOffsetPt?: number;
   charStyle?: string;
 }
 
@@ -94,6 +99,9 @@ interface ParaProps {
   firstLinePx?: number;
   spaceBeforePt?: number;
   spaceAfterPt?: number;
+  /** beforeLines/afterLines（单位 1/100 行，基于文档网格行距；存在时优先于 before/after） */
+  beforeLines?: number;
+  afterLines?: number;
   lineSpacing?: number;
   lineSpacingPt?: number;
   borderBottom?: DocBorder;
@@ -101,6 +109,7 @@ interface ParaProps {
   pageBreakBefore?: boolean;
   numId?: string;
   ilvl?: number;
+  tabs?: DocTabStop[];
 }
 
 interface StyleDef {
@@ -121,6 +130,8 @@ interface Styles {
   para: Map<string, StyleDef>;
   defaultParaStyle?: StyleDef;
   table: Map<string, TableStyleProps>;
+  /** 文档定义的 Hyperlink 字符样式（未定义时为 undefined） */
+  hyperlink?: RunProps;
 }
 
 interface Rel {
@@ -171,6 +182,8 @@ interface StyleCtx {
   footnoteStart: number;
   endnoteFmt: string;
   endnoteStart: number;
+  /** 文档网格单行高度（pt，来自 sectPr/docGrid/@linePitch），未定义时按默认字号回退 */
+  gridLinePt?: number;
 }
 
 const DEFAULT_SIZE_PT = 10.5;
@@ -381,6 +394,12 @@ function parseRPr(rPr: XmlElement | undefined, theme: Record<string, string>): R
   const vert = rPr.find("vertAlign")?.attrLocal("val");
   if (vert === "superscript") out.baseline = "super";
   else if (vert === "subscript") out.baseline = "sub";
+  const charScale = numOpt(rPr.find("w")?.attrLocal("val"));
+  if (charScale !== undefined && charScale > 0) out.charScalePct = charScale;
+  const charSpacing = numOpt(rPr.find("spacing")?.attrLocal("val"));
+  if (charSpacing !== undefined) out.letterSpacingTwips = charSpacing;
+  const position = numOpt(rPr.find("position")?.attrLocal("val"));
+  if (position !== undefined) out.vertOffsetPt = position / 2;
   return out;
 }
 
@@ -407,9 +426,23 @@ function parsePPr(pPr: XmlElement | undefined, theme: Record<string, string>): P
   const spacing = pPr.find("spacing");
   if (spacing) {
     const before = spacing.attrLocal("before");
-    if (before !== undefined) out.spaceBeforePt = parseNum(before) / 20;
+    const beforeLines = numOpt(spacing.attrLocal("beforeLines"));
+    if (beforeLines !== undefined) {
+      out.beforeLines = beforeLines;
+      out.spaceBeforePt = undefined;
+    } else if (before !== undefined) {
+      out.spaceBeforePt = parseNum(before) / 20;
+      out.beforeLines = undefined;
+    }
     const after = spacing.attrLocal("after");
-    if (after !== undefined) out.spaceAfterPt = parseNum(after) / 20;
+    const afterLines = numOpt(spacing.attrLocal("afterLines"));
+    if (afterLines !== undefined) {
+      out.afterLines = afterLines;
+      out.spaceAfterPt = undefined;
+    } else if (after !== undefined) {
+      out.spaceAfterPt = parseNum(after) / 20;
+      out.afterLines = undefined;
+    }
     const line = spacing.attrLocal("line");
     if (line !== undefined) {
       const n = parseNum(line);
@@ -460,6 +493,19 @@ function parsePPr(pPr: XmlElement | undefined, theme: Record<string, string>): P
     const ilvl = numPr.find("ilvl")?.attrLocal("val");
     if (ilvl !== undefined) out.ilvl = parseNum(ilvl);
   }
+  const tabsEl = pPr.find("tabs");
+  if (tabsEl) {
+    const tabs: DocTabStop[] = [];
+    for (const t of tabsEl.findAll("tab")) {
+      const pos = numOpt(t.attrLocal("pos"));
+      if (pos === undefined) continue;
+      const val = t.attrLocal("val") ?? "left";
+      if (val === "clear" || val === "bar") continue;
+      const norm = val === "right" || val === "end" ? "right" : val === "center" ? "center" : "left";
+      tabs.push({ posPx: twipToPx(pos), val: norm });
+    }
+    if (tabs.length > 0) out.tabs = tabs;
+  }
   return out;
 }
 
@@ -502,8 +548,12 @@ function parseCellMar(el: XmlElement | undefined): number | undefined {
   return twipToPx(parseNum(w));
 }
 
+/** Word 2013+ 内置 Normal 默认值：styles.xml 或 docDefaults 缺失时的兜底（11pt、段后 8pt、1.08 倍行距） */
+const WORD_DEFAULT_RUN: RunProps = { sizePt: 11 };
+const WORD_DEFAULT_PARA: ParaProps = { spaceAfterPt: 8, lineSpacing: 259 / 240 };
+
 function parseStyles(xml: XmlElement | undefined, theme: Record<string, string>): Styles {
-  const styles: Styles = { defaultRun: {}, defaultPara: {}, para: new Map(), table: new Map() };
+  const styles: Styles = { defaultRun: { ...WORD_DEFAULT_RUN }, defaultPara: { ...WORD_DEFAULT_PARA }, para: new Map(), table: new Map() };
   if (!xml) return styles;
   const dd = xml.find("docDefaults");
   if (dd) {
@@ -578,6 +628,12 @@ function parseStyles(xml: XmlElement | undefined, theme: Record<string, string>)
     return merged;
   };
   for (const id of rawTbl.keys()) styles.table.set(id, resolveTbl(id, new Set()));
+  for (const [id, def] of styles.para) {
+    if (id.toLowerCase() === "hyperlink") {
+      styles.hyperlink = def.run;
+      break;
+    }
+  }
   return styles;
 }
 
@@ -738,6 +794,40 @@ function parseVmlStyleMap(style: string | undefined): Record<string, string> {
   return out;
 }
 
+/** VML 偏移/inset 长度（允许 0 与负值，无单位按 px） */
+function parseVmlOffsetPx(value: string | undefined): number {
+  if (!value) return 0;
+  const s = value.trim();
+  if (!/^-?[\d.]+\s*(pt|in|cm|mm|px|emu)?$/i.test(s)) return 0;
+  const neg = s.startsWith("-");
+  const abs = parseVmlLengthPx(s.replace(/^-/, ""));
+  if (abs === undefined) return 0;
+  return neg ? -abs : abs;
+}
+
+/** VML 坐标点（"x,y"，无单位按 pt） */
+function parseVmlPointPx(value: string | undefined): { x: number; y: number } | undefined {
+  if (!value) return undefined;
+  const parts = value.split(",").map(s => s.trim());
+  if (parts.length < 2) return undefined;
+  const coord = (s: string): number | undefined => {
+    const m = /^(-?[\d.]+)\s*(pt|in|cm|mm|px|emu)?$/i.exec(s);
+    if (!m) return undefined;
+    const unit = m[2] ?? "pt";
+    const neg = m[1].startsWith("-");
+    const n = parseFloat(m[1].replace(/^-/, ""));
+    if (!Number.isFinite(n)) return undefined;
+    if (n === 0) return 0;
+    const px = parseVmlLengthPx(`${n}${unit}`);
+    if (px === undefined) return undefined;
+    return neg ? -px : px;
+  };
+  const x = coord(parts[0]);
+  const y = coord(parts[1]);
+  if (x === undefined || y === undefined) return undefined;
+  return { x, y };
+}
+
 /** 宽松颜色归一（#rgb / #rrggbb / 颜色名） */
 function looseColor(v: string | undefined): string | undefined {
   if (!v) return undefined;
@@ -862,6 +952,8 @@ function parseAnchorFloat(anchor: XmlElement): DocFloat | undefined {
 class DocxParser {
   private readonly sc: StyleCtx;
   private readonly ctx: ParseContext;
+  /** 当前段落的复杂域（fldChar）嵌套栈，用于识别 PAGE 域结果文本 */
+  private fields: Array<{ instr: string; inResult: boolean; pageEmitted: boolean }> = [];
 
   constructor(sc: StyleCtx, ctx: ParseContext) {
     this.sc = sc;
@@ -872,6 +964,8 @@ class DocxParser {
 
   parseParagraph(pEl: XmlElement): DocParagraph {
     const sc = this.sc;
+    const savedFields = this.fields;
+    this.fields = [];
     const pPrEl = pEl.find("pPr");
     const styleId = pPrEl?.find("pStyle")?.attrLocal("val");
     const style = (styleId ? sc.styles.para.get(styleId) : undefined) ?? sc.styles.defaultParaStyle;
@@ -879,10 +973,8 @@ class DocxParser {
       mergeProps(sc.styles.defaultPara, style?.para),
       parsePPr(pPrEl, sc.theme)
     );
-    const runBase = mergeProps(
-      mergeProps(sc.styles.defaultRun, style?.run),
-      parseRPr(pPrEl?.find("rPr"), sc.theme)
-    );
+    // pPr/rPr 是段落标记的格式，仅影响结尾段落标记本身，不作为正文 run 的默认格式
+    const runBase = mergeProps(sc.styles.defaultRun, style?.run);
 
     const out: DocParagraph = { kind: "paragraph", runs: [] };
     if (styleId) out.styleId = styleId;
@@ -890,13 +982,20 @@ class DocxParser {
     if (paraBase.marginLeftPx !== undefined) out.marginLeftPx = paraBase.marginLeftPx;
     if (paraBase.marginRightPx !== undefined) out.marginRightPx = paraBase.marginRightPx;
     if (paraBase.firstLinePx !== undefined) out.firstLinePx = paraBase.firstLinePx;
-    if (paraBase.spaceBeforePt !== undefined) out.spaceBeforePt = paraBase.spaceBeforePt;
-    if (paraBase.spaceAfterPt !== undefined) out.spaceAfterPt = paraBase.spaceAfterPt;
+    let spaceBeforePt = paraBase.spaceBeforePt;
+    let spaceAfterPt = paraBase.spaceAfterPt;
+    const lineUnitPt =
+      sc.gridLinePt ?? (sc.styles.defaultRun.sizePt ?? DEFAULT_SIZE_PT) * 1.3;
+    if (paraBase.beforeLines !== undefined) spaceBeforePt = (paraBase.beforeLines / 100) * lineUnitPt;
+    if (paraBase.afterLines !== undefined) spaceAfterPt = (paraBase.afterLines / 100) * lineUnitPt;
+    if (spaceBeforePt !== undefined) out.spaceBeforePt = spaceBeforePt;
+    if (spaceAfterPt !== undefined) out.spaceAfterPt = spaceAfterPt;
     if (paraBase.lineSpacing !== undefined) out.lineSpacing = paraBase.lineSpacing;
     if (paraBase.lineSpacingPt !== undefined) out.lineSpacingPt = paraBase.lineSpacingPt;
     if (paraBase.borderBottom && paraBase.borderBottom.widthPx > 0) out.borderBottom = paraBase.borderBottom;
     if (paraBase.shading) out.shading = paraBase.shading;
     if (paraBase.pageBreakBefore) out.pageBreakBefore = true;
+    if (paraBase.tabs?.length) out.tabs = paraBase.tabs;
 
     // 列表
     const numId = paraBase.numId;
@@ -917,31 +1016,37 @@ class DocxParser {
       }
     }
 
-    const collectInline = (parent: XmlElement, link: string | undefined): void => {
+    const collectInline = (parent: XmlElement, link: string | undefined, linkStyle?: RunProps): void => {
       for (const child of parent.children) {
         switch (child.local) {
           case "r":
-            this.appendRun(child, link, runBase, out.runs);
+            this.appendRun(child, link, runBase, out.runs, linkStyle);
             break;
           case "hyperlink": {
             const rid = child.attrLocal("id");
             const rel = rid ? sc.rels.get(rid) : undefined;
             const anchor = child.attrLocal("anchor");
             const href = rel && !rel.external ? undefined : rel?.target ?? (anchor ? "#" + anchor : undefined);
-            collectInline(child, href ?? link);
+            collectInline(child, href ?? link, linkStyle ?? sc.styles.hyperlink);
             break;
           }
-          case "fldSimple":
-            collectInline(child, link);
+          case "fldSimple": {
+            const instr = child.attrLocal("instr") ?? "";
+            if (/\bPAGE\b/i.test(instr)) {
+              this.appendPageFieldSimple(child, runBase, out.runs, link);
+            } else {
+              collectInline(child, link, linkStyle);
+            }
             break;
+          }
           case "ins":
           case "smartTag":
           case "moveTo":
-            collectInline(child, link);
+            collectInline(child, link, linkStyle);
             break;
           case "sdt": {
             const content = child.find("sdtContent");
-            if (content) collectInline(content, link);
+            if (content) collectInline(content, link, linkStyle);
             break;
           }
           case "del":
@@ -957,16 +1062,41 @@ class DocxParser {
 
     const sizePt = runBase.sizePt ?? DEFAULT_SIZE_PT;
     const color = runBase.color ?? DEFAULT_COLOR;
-    out.defaultSizePt = sizePt;
+    const textRuns = out.runs.filter(r => r.text.length > 0);
+    // defaultSizePt 表示段落内正文字号（影响空行/行高估算），无正文 run 时回退样式默认
+    out.defaultSizePt = textRuns.length > 0 ? Math.max(...textRuns.map(r => r.sizePt ?? sizePt)) : sizePt;
     out.defaultColor = color;
+    this.fields = savedFields;
     return out;
+  }
+
+  /** fldSimple 形式的 PAGE 域：取其显示 run 文本并标记 pageField */
+  private appendPageFieldSimple(
+    fldEl: XmlElement,
+    runBase: RunProps,
+    out: DocRun[],
+    link: string | undefined
+  ): void {
+    const sc = this.sc;
+    for (const r of fldEl.findAll("r")) {
+      const direct = parseRPr(r.find("rPr"), sc.theme);
+      delete direct.charStyle;
+      const rp = mergeProps(runBase, direct);
+      const text = r.findAll("t").map(t => t.text ?? "").join("");
+      if (!text) continue;
+      const run = this.makeRun(text, rp, rp.sizePt ?? DEFAULT_SIZE_PT, rp.color ?? DEFAULT_COLOR, link);
+      run.pageField = "PAGE";
+      out.push(run);
+      return;
+    }
   }
 
   private appendRun(
     rEl: XmlElement,
     link: string | undefined,
     runBase: RunProps,
-    out: DocRun[]
+    out: DocRun[],
+    linkStyle?: RunProps
   ): void {
     const sc = this.sc;
     const direct = parseRPr(rEl.find("rPr"), sc.theme);
@@ -976,6 +1106,8 @@ class DocxParser {
     if (charStyleId) {
       const cs = sc.styles.para.get(charStyleId);
       if (cs && cs.type !== "table") rp = mergeProps(rp, cs.run);
+    } else if (linkStyle) {
+      rp = mergeProps(rp, linkStyle);
     }
     rp = mergeProps(rp, direct);
     const sizePt = rp.sizePt ?? DEFAULT_SIZE_PT;
@@ -997,15 +1129,27 @@ class DocxParser {
     };
     const handlePict = (pictEl: XmlElement): void => {
       const res = this.parsePict(pictEl, sizePt);
-      if (res) out.push(res);
+      for (const run of res) out.push(run);
     };
 
     const walk = (parent: XmlElement): void => {
       for (const c of parent.children) {
         switch (c.local) {
-          case "t":
+          case "t": {
+            const top = this.fields[this.fields.length - 1];
+            if (top && top.inResult && /\bPAGE\b/i.test(top.instr)) {
+              if (!top.pageEmitted) {
+                flushText();
+                const run = baseRun(c.text);
+                run.pageField = "PAGE";
+                out.push(run);
+                top.pageEmitted = true;
+              }
+              break;
+            }
             text += c.text;
             break;
+          }
           case "tab":
             text += "\t";
             break;
@@ -1079,9 +1223,24 @@ class DocxParser {
             }
             break;
           }
-          case "instrText":
+          case "fldChar": {
+            const t = c.attrLocal("fldCharType");
+            if (t === "begin") {
+              this.fields.push({ instr: "", inResult: false, pageEmitted: false });
+            } else if (t === "separate") {
+              const top = this.fields[this.fields.length - 1];
+              if (top) top.inResult = true;
+            } else if (t === "end") {
+              this.fields.pop();
+            }
+            break;
+          }
+          case "instrText": {
+            const top = this.fields[this.fields.length - 1];
+            if (top && !top.inResult) top.instr += c.text ?? "";
+            break;
+          }
           case "delText":
-          case "fldChar":
           case "commentReference":
           case "sym":
             break;
@@ -1111,6 +1270,9 @@ class DocxParser {
     if (rp.font) run.font = rp.font;
     if (rp.fontCjk) run.fontCjk = rp.fontCjk;
     if (rp.baseline) run.baseline = rp.baseline;
+    if (rp.charScalePct !== undefined && rp.charScalePct !== 100) run.charScalePct = rp.charScalePct;
+    if (rp.letterSpacingTwips) run.letterSpacingTwips = rp.letterSpacingTwips;
+    if (rp.vertOffsetPt) run.vertOffsetPt = rp.vertOffsetPt;
     if (link) run.link = link;
     return run;
   }
@@ -1519,47 +1681,119 @@ class DocxParser {
     return run;
   }
 
-  private parsePict(pictEl: XmlElement, _sizePt: number): DocRun | undefined {
-    const sc = this.sc;
-    const shape = findDeep(pictEl, new Set(["shape", "rect", "roundrect", "oval", "image"]));
-    const dims = parseVmlStyle(shape?.attrLocal("style"));
-    const txbx = findDeep(pictEl, new Set(["txbxContent"]));
-    if (txbx) {
-      const blocks = this.parseBlocks(txbx).filter(b => b.kind !== "pageBreak");
-      const styleMap = parseVmlStyleMap(shape?.attrLocal("style"));
-      const tb: DocTextBox = {
-        w: dims.widthPx ?? 160,
-        h: dims.heightPx ?? 40,
-        blocks
-      };
-      const fill = looseColor(shape?.attrLocal("fillcolor") ?? styleMap["background-color"] ?? styleMap["background"]);
-      if (fill) tb.fill = fill;
-      const stroked = shape?.attrLocal("stroked");
-      const strokeColorRaw = shape?.attrLocal("strokecolor") ?? styleMap["border-color"] ?? styleMap["border"];
-      const strokeColor = stroked === "f" ? undefined : looseColor(strokeColorRaw);
-      if (strokeColor) {
-        const sw = parseVmlLengthPx(styleMap["border-width"] ?? styleMap["stroke-width"] ?? "1pt") ?? 1;
-        tb.line = { color: strokeColor, widthPx: Math.max(0.5, sw) };
-      }
-      // VML textbox 的 inset（"left,top,right,bottom"，单位 pt/in 等）
-      const insetRaw = shape?.find("textbox")?.attrLocal("inset");
-      if (insetRaw) {
-        const parts = insetRaw.split(/[\s,]+/).map(s => parseVmlLengthPx(s));
-        if (parts.length === 4 && parts.every(p => p !== undefined)) {
-          const [l, t, r, b] = parts as [number, number, number, number];
-          tb.paddingPx = [Math.max(0, t), Math.max(0, r), Math.max(0, b), Math.max(0, l)];
+  private parsePict(pictEl: XmlElement, _sizePt: number): DocRun[] {
+    const runs: DocRun[] = [];
+    const shapes: XmlElement[] = [];
+    const lines: XmlElement[] = [];
+    const scan = (el: XmlElement): void => {
+      for (const c of el.children) {
+        if (
+          c.local === "shape" ||
+          c.local === "rect" ||
+          c.local === "roundrect" ||
+          c.local === "oval" ||
+          c.local === "image"
+        ) {
+          shapes.push(c);
+        } else if (c.local === "line") {
+          lines.push(c);
+        } else if (c.local === "group" || c.local === "pict") {
+          scan(c);
         }
       }
-      void sc;
-      return { text: "", textbox: tb };
+    };
+    scan(pictEl);
+
+    for (const line of lines) {
+      const sm = parseVmlStyleMap(line.attrLocal("style"));
+      const from = parseVmlPointPx(line.attrLocal("from"));
+      const to = parseVmlPointPx(line.attrLocal("to"));
+      if (!from || !to) continue;
+      const baseX = parseVmlOffsetPx(sm["left"]) + parseVmlOffsetPx(sm["margin-left"]);
+      const baseY = parseVmlOffsetPx(sm["top"]) + parseVmlOffsetPx(sm["margin-top"]);
+      const color = looseColor(line.attrLocal("strokecolor") ?? sm["stroke-color"] ?? sm["stroke"]) ?? "#000000";
+      const widthPx = Math.max(
+        0.5,
+        parseVmlLengthPx(line.attrLocal("strokeweight") ?? sm["stroke-width"] ?? "1pt") ?? 1
+      );
+      const float: DocFloat = { xPx: baseX, yPx: baseY, relativeH: "column", relativeV: "paragraph", wrap: "none" };
+      const zRaw = numOpt(sm["z-index"]);
+      if (zRaw !== undefined) float.z = zRaw;
+      const vline: DocVLine = {
+        x1Px: from.x,
+        y1Px: from.y,
+        x2Px: to.x,
+        y2Px: to.y,
+        color,
+        widthPx,
+        float
+      };
+      runs.push({ text: "", vline });
     }
-    const imagedata = findDeep(pictEl, new Set(["imagedata"]));
-    if (!imagedata) return undefined;
-    const rid = imagedata.attr("r:id") ?? imagedata.attrLocal("relid") ?? imagedata.attrLocal("id");
-    const w = dims.widthPx ?? 120;
-    const h = dims.heightPx ?? 90;
-    const alt = imagedata.attrLocal("title") || undefined;
-    return this.loadImage(rid, w, h, alt);
+
+    for (const shape of shapes) {
+      const style = shape.attrLocal("style");
+      const styleMap = parseVmlStyleMap(style);
+      const dims = parseVmlStyle(style);
+      let float: DocFloat | undefined;
+      if ((styleMap["position"] ?? "").toLowerCase() === "absolute") {
+        float = {
+          xPx: parseVmlOffsetPx(styleMap["left"]) + parseVmlOffsetPx(styleMap["margin-left"]),
+          yPx: parseVmlOffsetPx(styleMap["top"]) + parseVmlOffsetPx(styleMap["margin-top"]),
+          relativeH: "column",
+          relativeV: "paragraph",
+          wrap: "none"
+        };
+        const zRaw = numOpt(styleMap["z-index"]);
+        if (zRaw !== undefined) float.z = zRaw;
+      }
+      const txbx = findDeep(shape, new Set(["txbxContent"]));
+      if (txbx) {
+        const blocks = this.parseBlocks(txbx).filter(b => b.kind !== "pageBreak");
+        const tb: DocTextBox = {
+          w: dims.widthPx ?? 160,
+          h: dims.heightPx ?? 40,
+          blocks
+        };
+        const fill = looseColor(shape.attrLocal("fillcolor") ?? styleMap["background-color"] ?? styleMap["background"]);
+        if (fill) tb.fill = fill;
+        const stroked = shape.attrLocal("stroked");
+        const strokeColorRaw = shape.attrLocal("strokecolor") ?? styleMap["border-color"] ?? styleMap["border"];
+        const strokeColor = stroked === "f" ? undefined : looseColor(strokeColorRaw);
+        if (strokeColor) {
+          const sw = parseVmlLengthPx(styleMap["border-width"] ?? styleMap["stroke-width"] ?? "1pt") ?? 1;
+          tb.line = { color: strokeColor, widthPx: Math.max(0.5, sw) };
+        }
+        // VML textbox 的 inset（"left,top,right,bottom"，单位 pt/in 等；允许 0）
+        const insetRaw = shape.find("textbox")?.attrLocal("inset");
+        if (insetRaw) {
+          const parts = insetRaw.split(/[\s,]+/).map(s => {
+            const t = s.trim();
+            if (!/^-?[\d.]+/.test(t)) return undefined;
+            const n = parseFloat(t);
+            if (!Number.isFinite(n)) return undefined;
+            return n === 0 ? 0 : parseVmlLengthPx(t);
+          });
+          if (parts.length === 4 && parts.every(p => p !== undefined)) {
+            const [l, t, r, b] = parts as [number, number, number, number];
+            tb.paddingPx = [Math.max(0, t), Math.max(0, r), Math.max(0, b), Math.max(0, l)];
+          }
+        }
+        if (float) tb.float = float;
+        runs.push({ text: "", textbox: tb });
+        continue;
+      }
+      const imagedata = findDeep(shape, new Set(["imagedata"]));
+      if (!imagedata) continue;
+      const rid = imagedata.attr("r:id") ?? imagedata.attrLocal("relid") ?? imagedata.attrLocal("id");
+      const w = dims.widthPx ?? 120;
+      const h = dims.heightPx ?? 90;
+      const alt = imagedata.attrLocal("title") || undefined;
+      const run = this.loadImage(rid, w, h, alt);
+      if (float && run.image) run.image.float = float;
+      runs.push(run);
+    }
+    return runs;
   }
 
   /* ---------- 表格 ---------- */
@@ -1580,6 +1814,27 @@ class DocxParser {
       .filter(w => w > 0);
 
     const trEls = tblEl.findAll("tr");
+    // 固定布局且表宽 auto 时：列宽以首行单元格 tcW 为准（Word 行为），避免窄框表格被 tblGrid 拉成整行宽
+    const tblWType = tblPr?.find("tblW")?.attrLocal("type") ?? "dxa";
+    const tblLayoutType = tblPr?.find("tblLayout")?.attrLocal("type") ?? "autofit";
+    if (tblWType === "auto" && tblLayoutType === "fixed" && trEls.length > 0) {
+      const widths: number[] = [];
+      let allKnown = true;
+      for (const tc of trEls[0].findAll("tc")) {
+        const span = Math.max(1, parseNum(tc.path("tcPr", "gridSpan")?.attrLocal("val"), 1));
+        const tcW = tc.path("tcPr", "tcW");
+        const w =
+          tcW && (tcW.attrLocal("type") ?? "dxa") === "dxa" ? twipToPx(parseNum(tcW.attrLocal("w"), 0)) : 0;
+        if (w <= 0) {
+          allKnown = false;
+          break;
+        }
+        for (let k = 0; k < span; k++) widths.push(w / span);
+      }
+      if (allKnown && widths.length > 0 && (grid.length === 0 || widths.length === grid.length)) {
+        grid = widths;
+      }
+    }
     if (grid.length === 0) {
       // 退路：按首行 tcW 累加 + 列数推断
       const firstRow = trEls[0];
@@ -1912,6 +2167,8 @@ export function parseDocx(zip: ZipArchive, ctx: ParseContext): DocDocument {
 
   // 脚注 / 尾注编号格式（取正文末节 sectPr 的 footnotePr/endnotePr）
   const bodySectPr = body.find("sectPr");
+  const gridLinePitch = numOpt(bodySectPr?.find("docGrid")?.attrLocal("linePitch"));
+  if (gridLinePitch !== undefined && gridLinePitch > 0) sc.gridLinePt = gridLinePitch / 20;
   const fNum = parseNoteNumbering(bodySectPr, "footnotePr");
   sc.footnoteFmt = fNum.fmt;
   sc.footnoteStart = fNum.start;

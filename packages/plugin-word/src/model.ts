@@ -81,6 +81,17 @@ export interface DocDiagram {
   label?: string;
 }
 
+/** VML 绝对定位线条（v:line）：坐标相对 float 锚点 */
+export interface DocVLine {
+  x1Px: number;
+  y1Px: number;
+  x2Px: number;
+  y2Px: number;
+  color: string;
+  widthPx: number;
+  float: DocFloat;
+}
+
 export interface DocRun {
   text: string;
   bold?: boolean;
@@ -96,6 +107,14 @@ export interface DocRun {
   /** 东亚字体名 */
   fontCjk?: string;
   baseline?: "super" | "sub";
+  /** 字符宽度缩放百分比（w:w，100 为正常） */
+  charScalePct?: number;
+  /** 字符间距（twips，负值紧缩） */
+  letterSpacingTwips?: number;
+  /** 基线垂直偏移（pt，正抬高、负下移，w:position / 2） */
+  vertOffsetPt?: number;
+  /** 页码域（PAGE）占位文本：排版页眉页脚时替换为当前页码 */
+  pageField?: "PAGE";
   link?: string;
   /** run 级内联图片：asset 缺省时按 label 占位显示（或按 externalSrc 外链加载） */
   image?: { asset?: string; w: number; h: number; label?: string; externalSrc?: string; float?: DocFloat };
@@ -107,6 +126,8 @@ export interface DocRun {
   note?: { kind: "footnote" | "endnote"; id: string };
   /** 内联/浮动文本框：存在时 text 为空 */
   textbox?: DocTextBox;
+  /** VML 绝对定位线条：存在时 text 为空 */
+  vline?: DocVLine;
 }
 
 export interface DocBorder {
@@ -134,11 +155,19 @@ export interface DocListInfo {
   level: number;
 }
 
+export interface DocTabStop {
+  /** 制表位位置（相对段落内容框的 px） */
+  posPx: number;
+  val: "left" | "center" | "right";
+}
+
 export interface DocParagraph {
   kind: "paragraph";
   runs: DocRun[];
   align?: DocAlign;
   styleId?: string;
+  /** 制表位（w:tabs） */
+  tabs?: DocTabStop[];
   /** 左缩进（px） */
   marginLeftPx?: number;
   /** 右缩进（px） */

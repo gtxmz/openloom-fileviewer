@@ -384,6 +384,13 @@ function renderItemsInto(surface: HTMLElement, items: LayoutItem[], doc: DocDocu
         `font-size:${cssPx(it.sizePx)};font-family:${it.fontFamily};color:${it.color};white-space:pre;`;
       if (it.bold) css += "font-weight:700;";
       if (it.italic) css += "font-style:italic;";
+      if (it.scaleX !== undefined && it.scaleX !== 1) {
+        css += `transform:scaleX(${it.scaleX});transform-origin:left top;`;
+        // 字符间距在 scaleX 变换前生效，需按缩放比例反算，保证视觉间距与排版宽度一致
+        if (it.letterSpacingPx) css += `letter-spacing:${cssPx(it.letterSpacingPx / it.scaleX)};`;
+      } else if (it.letterSpacingPx) {
+        css += `letter-spacing:${cssPx(it.letterSpacingPx)};`;
+      }
       const deco: string[] = [];
       if (it.underline) deco.push("underline");
       if (it.strike) deco.push("line-through");

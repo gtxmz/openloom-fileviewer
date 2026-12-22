@@ -66,12 +66,58 @@ function genericFor(name: string): string {
 
 const DEFAULT_FAMILY = '"Calibri", "Arial", "Microsoft YaHei", "PingFang SC", "Noto Sans CJK SC", sans-serif';
 
+/** 带厂商前缀或字符集后缀的常见中文字体（如「方正仿宋_GBK」「华文中宋」）按关键字回退到标准字体栈 */
+const CJK_KEYWORD_ALIASES: Array<[RegExp, string]> = [
+  [/仿宋/, "仿宋"],
+  [/小标宋/, "华文中宋"],
+  [/新宋/, "新宋体"],
+  [/宋/, "宋体"],
+  [/美黑/, "黑体"],
+  [/黑/, "黑体"],
+  [/楷/, "楷体"],
+  [/隶/, "隶书"],
+  [/幼圆/, "幼圆"],
+  [/雅黑/, "微软雅黑"],
+  [/等线/, "等线"],
+  [/行楷/, "华文行楷"],
+  [/细黑/, "华文细黑"],
+  [/琥珀/, "华文琥珀"],
+  [/zhongsong/i, "华文中宋"],
+  [/fangsong/i, "仿宋"],
+  [/kaiti/i, "楷体"],
+  [/simhei|heiti/i, "黑体"],
+  [/simsun/i, "宋体"],
+  [/yahei/i, "微软雅黑"],
+  [/dengxian/i, "等线"],
+  [/lisu/i, "隶书"],
+  [/youyuan/i, "幼圆"]
+];
+
+function heuristicAlias(name: string): string[] | undefined {
+  const bare = name.toLowerCase().replace(/[_\s-]*(gbk|gb2312|gb18030|gb|big5)$/i, "").trim();
+  const direct = FAMILY_ALIASES[bare];
+  if (direct) return direct;
+  for (const [re, key] of CJK_KEYWORD_ALIASES) {
+    if (re.test(name)) return FAMILY_ALIASES[key];
+  }
+  return undefined;
+}
+
 /** 把 Office 字体名转成带回退的 CSS font-family 字符串 */
 export function cssFontFamily(name?: string): string {
   const trimmed = (name ?? "").trim().replace(/^["']|["']$/g, "");
   if (!trimmed) return DEFAULT_FAMILY;
   const alias = FAMILY_ALIASES[trimmed.toLowerCase()];
   if (alias) return alias.map(quoteFamily).join(", ");
+  const heur = heuristicAlias(trimmed);
+  if (heur) {
+    const parts = [quoteFamily(trimmed)];
+    for (const f of heur) {
+      const q = quoteFamily(f);
+      if (!parts.includes(q)) parts.push(q);
+    }
+    return parts.join(", ");
+  }
   const generic = genericFor(trimmed);
   const parts = [quoteFamily(trimmed)];
   if (generic === "serif") {

@@ -1368,3 +1368,116 @@ ${bodyXml}
     expect(warnings).not.toContain("word.image.format");
   });
 });
+
+describe("parseDocx：Word 缺省 Normal 样式与超链接样式", () => {
+  function parseMinimal(bodyXml: string, stylesXml?: string): DocDocument {
+    const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document ${NS}><w:body>
+${bodyXml}
+  <w:sectPr><w:pgSz w:w="11906" w:h="16838"/></w:sectPr>
+</w:body></w:document>`;
+    const files: Record<string, string | Uint8Array> = {
+      "[Content_Types].xml": `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
+<Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/>
+<Default Extension="xml" ContentType="application/xml"/>
+<Override PartName="/word/document.xml" ContentType="application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml"/>
+</Types>`,
+      "_rels/.rels": `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships ${REL_NS}>
+  <Relationship Id="rId1" Type="${RT}/officeDocument" Target="word/document.xml"/>
+</Relationships>`,
+      "word/document.xml": document,
+      "word/_rels/document.xml.rels": `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<Relationships ${REL_NS}>
+  <Relationship Id="rIdLink" Type="${RT}/hyperlink" Target="https://example.com/control" TargetMode="External"/>
+</Relationships>`
+    };
+    if (stylesXml !== undefined) files["word/styles.xml"] = stylesXml;
+    const zip = new ZipArchive(toArrayBuffer(buildZip(files)), DEFAULT_LIMITS);
+    return parseDocx(zip, createCtx());
+  }
+
+  it("缺少 styles.xml：使用 Word 默认 Normal（11pt / 段后 8pt / 1.08 行距），链接保持正文样式", () => {
+    const doc = parseMinimal(`
+  <w:p><w:r><w:t>正文</w:t></w:r></w:p>
+  <w:p><w:hyperlink r:id="rIdLink"><w:r><w:t>LINK</w:t></w:r></w:hyperlink></w:p>`);
+    const p0 = doc.blocks[0] as DocParagraph;
+    expect(p0.spaceAfterPt).toBe(8);
+    expect(p0.lineSpacing).toBeCloseTo(259 / 240, 5);
+    expect(p0.runs[0].sizePt).toBe(11);
+    expect(p0.runs[0].color).toBe("#000000");
+    const linkRun = (doc.blocks[1] as DocParagraph).runs[0];
+    expect(linkRun.link).toBe("https://example.com/control");
+    expect(linkRun.color).toBe("#000000");
+    expect(linkRun.underline).toBeUndefined();
+    const layout = layoutDocument(doc);
+    const textItems = layout.pages[0].items.filter(it => it.kind === "text") as Array<{
+      text: string;
+      color: string;
+      underline?: boolean;
+    }>;
+    const linkItem = textItems.find(it => it.text === "LINK");
+    expect(linkItem?.color).toBe("#000000");
+    expect(linkItem?.underline).toBeUndefined();
+  });
+
+  it("styles.xml 定义 Hyperlink 字符样式：hyperlinks 自动应用蓝字下划线，直接格式可覆盖", () => {
+    const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles ${W}>
+  <w:docDefaults>
+    <w:rPrDefault><w:rPr><w:rFonts w:ascii="Calibri" w:hAnsi="Calibri"/><w:sz w:val="22"/></w:rPr></w:rPrDefault>
+    <w:pPrDefault><w:pPr><w:spacing w:after="160" w:line="259" w:lineRule="auto"/></w:pPr></w:pPrDefault>
+  </w:docDefaults>
+  <w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>
+</w:styles>`;
+    const doc = parseMinimal(
+      `
+  <w:p><w:hyperlink r:id="rIdLink"><w:r><w:t>LINK</w:t></w:r></w:hyperlink></w:p>
+  <w:p><w:hyperlink r:id="rIdLink"><w:r><w:rPr><w:color w:val="FF0000"/><w:u w:val="none"/></w:rPr><w:t>CUSTOM</w:t></w:r></w:hyperlink></w:p>`,
+      styles
+    );
+    const p0 = doc.blocks[0] as DocParagraph;
+    expect(p0.runs[0].color).toBe("#0563c1");
+    expect(p0.runs[0].underline).toBe(true);
+    const p1 = doc.blocks[1] as DocParagraph;
+    expect(p1.runs[0].color).toBe("#ff0000");
+    expect(p1.runs[0].underline).toBeUndefined();
+  });
+});
+
+describe("parseDocx：段落间距（beforeLines/afterLines）与段落标记字号", () => {
+  function parseWithBody(bodyXml: string, sectPrExtra = ""): DocDocument {
+    const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document ${NS}><w:body>
+${bodyXml}
+  <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1800" w:bottom="1440" w:left="1800"/>${sectPrExtra}</w:sectPr>
+</w:body></w:document>`;
+    const files = { ...makeDocxFiles(), "word/document.xml": document };
+    const zip = new ZipArchive(toArrayBuffer(buildZip(files)), DEFAULT_LIMITS);
+    return parseDocx(zip, createCtx());
+  }
+
+  it("beforeLines/afterLines 按 docGrid linePitch 换算为 pt，并优先于 before/after", () => {
+    const doc = parseWithBody(
+      `<w:p><w:pPr><w:spacing w:before="313" w:beforeLines="100" w:after="120" w:afterLines="200"/></w:pPr><w:r><w:t>段落</w:t></w:r></w:p>`,
+      `<w:docGrid w:type="lines" w:linePitch="312"/>`
+    );
+    const p = doc.blocks[0] as DocParagraph;
+    expect(p.spaceBeforePt).toBeCloseTo(15.6, 2);
+    expect(p.spaceAfterPt).toBeCloseTo(31.2, 2);
+  });
+
+  it("无 beforeLines 时保持 before/after；pPr/rPr（段落标记）的字号与加粗不影响正文 run", () => {
+    const doc = parseWithBody(`
+  <w:p><w:pPr><w:spacing w:before="240" w:after="120" w:line="360" w:lineRule="auto"/><w:rPr><w:sz w:val="44"/><w:b/></w:rPr></w:pPr>
+    <w:r><w:rPr><w:sz w:val="24"/><w:b w:val="0"/></w:rPr><w:t>2026年 8 月 14 日</w:t></w:r></w:p>`);
+    const p = doc.blocks[0] as DocParagraph;
+    expect(p.spaceBeforePt).toBe(12);
+    expect(p.spaceAfterPt).toBe(6);
+    expect(p.lineSpacing).toBe(1.5);
+    expect(p.defaultSizePt).toBe(12);
+    expect(p.runs[0].sizePt).toBe(12);
+    expect(p.runs[0].bold).toBe(false);
+  });
+});

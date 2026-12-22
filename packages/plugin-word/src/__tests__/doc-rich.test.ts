@@ -319,13 +319,6 @@ class Rich {
       writePapxPage(page, papxGroups[pi], this.papx, vfc);
       word.set(page, 0x400 + (C + pi) * 512);
     }
-    writePbte(word, pbtcOff, chpxGroups, this.chpx, vfc, 2);
-    w32(word, 0xfa, pbtcOff);
-    w32(word, 0xfe, pbtcLcb);
-    writePbte(word, pbpcOff, papxGroups, this.papx, vfc, 2 + C);
-    w32(word, 0x102, pbpcOff);
-    w32(word, 0x106, pbpcLcb);
-
     const all = utf16le(this.main + this.fn + this.hdd + this.edn);
     word.set(all.subarray(0, Math.min(all.length, word.length - textOff)), textOff);
 
@@ -339,7 +332,8 @@ class Rich {
       w32(word, r.off + 4, r.lcb);
     }
 
-    const tbl = new Uint8Array(21 + this.chunkTotal);
+    const plcBase = 21 + this.chunkTotal;
+    const tbl = new Uint8Array(plcBase + pbtcLcb + pbpcLcb);
     tbl[0] = 0x02;
     w32(tbl, 1, 16);
     w32(tbl, 5, 0);
@@ -352,6 +346,12 @@ class Rich {
       tbl.set(c, off);
       off += c.length;
     }
+    writePbte(tbl, plcBase, chpxGroups, this.chpx, vfc, 2);
+    writePbte(tbl, plcBase + pbtcLcb, papxGroups, this.papx, vfc, 2 + C);
+    w32(word, 0xfa, plcBase);
+    w32(word, 0xfe, pbtcLcb);
+    w32(word, 0x102, plcBase + pbtcLcb);
+    w32(word, 0x106, pbpcLcb);
     w32(word, 0x1a2, 0);
     w32(word, 0x1a6, 21);
 
@@ -1072,8 +1072,8 @@ describe("parseDoc：PICF 精确截取与 OLE 预览", () => {
     // 图 A @0x0：PNG @0x40，lcb 只覆盖自身
     w32(data, 0, 0x40 + PNG_1X1.length);
     w16(data, 4, 0x40);
-    w16(data, 22, 1440);
-    w16(data, 24, 720);
+    w16(data, 28, 1440);
+    w16(data, 30, 720);
     data.set(PNG_1X1, 0x40);
     // @0x100：另一张 PNG（PICF A 的 lcb 之外，不得被截入）
     data.set(PNG_1X1, 0x100);
@@ -1083,8 +1083,8 @@ describe("parseDoc：PICF 精确截取与 OLE 预览", () => {
     // OLE 预览图 @0x300
     w32(data, 0x300, 0x40 + PNG_1X1.length);
     w16(data, 0x304, 0x40);
-    w16(data, 0x316, 1200);
-    w16(data, 0x318, 600);
+    w16(data, 0x31c, 1200);
+    w16(data, 0x31e, 600);
     data.set(PNG_1X1, 0x340);
     r.dataStream = data;
 
