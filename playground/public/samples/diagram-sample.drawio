@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<mxfile host="app.diagrams.net" agent="OpenLoom FileViewer" version="24.0.0">
+  <diagram id="page-overview" name="架构总览">
+<mxGraphModel dx="800" dy="600" grid="1" gridSize="10" guides="1" tooltips="1" connect="1" arrows="1" fold="1" page="1" pageScale="1" pageWidth="827" pageHeight="1169" math="0" shadow="0">
+  <root>
+    <mxCell id="0"/>
+    <mxCell id="1" parent="0"/>
+    <mxCell id="client" value="浏览器客户端" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#dae8fc;strokeColor=#6c8ebf;" vertex="1" parent="1">
+      <mxGeometry x="40" y="80" width="160" height="60" as="geometry"/>
+    </mxCell>
+    <mxCell id="gateway" value="API 网关" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#d5e8d4;strokeColor=#82b366;" vertex="1" parent="1">
+      <mxGeometry x="280" y="80" width="160" height="60" as="geometry"/>
+    </mxCell>
+    <mxCell id="parser" value="文档解析服务" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#ffe6cc;strokeColor=#d79b00;" vertex="1" parent="1">
+      <mxGeometry x="520" y="80" width="160" height="60" as="geometry"/>
+    </mxCell>
+    <mxCell id="cache" value="缓存 &amp; 队列" style="rounded=1;whiteSpace=wrap;html=1;fillColor=#e1d5e7;strokeColor=#9673a6;" vertex="1" parent="1">
+      <mxGeometry x="280" y="220" width="160" height="60" as="geometry"/>
+    </mxCell>
+    <mxCell id="storage" value="对象存储" style="rounded=0;whiteSpace=wrap;html=1;fillColor=#f8cecc;strokeColor=#b85450;" vertex="1" parent="1">
+      <mxGeometry x="520" y="220" width="160" height="80" as="geometry"/>
+    </mxCell>
+    <mxCell id="edge-client-gateway" value="HTTPS" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=classic;strokeColor=#6c8ebf;" edge="1" parent="1" source="client" target="gateway">
+      <mxGeometry relative="1" as="geometry"/>
+    </mxCell>
+    <mxCell id="edge-gateway-parser" value="路由" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=classic;strokeColor=#82b366;" edge="1" parent="1" source="gateway" target="parser">
+      <mxGeometry relative="1" as="geometry"/>
+    </mxCell>
+    <mxCell id="edge-gateway-cache" value="读写" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=classic;strokeColor=#9673a6;" edge="1" parent="1" source="gateway" target="cache">
+      <mxGeometry relative="1" as="geometry"/>
+    </mxCell>
+    <mxCell id="edge-parser-storage" value="持久化" style="edgeStyle=orthogonalEdgeStyle;rounded=0;html=1;endArrow=classic;strokeColor=#b85450;" edge="1" parent="1" source="parser" target="storage">
+      <mxGeometry relative="1" as="geometry"/>
+    </mxCell>
+  </root>
+</mxGraphModel>
+  </diagram>
+  <diagram id="page-deploy" name="部署拓扑">3ZdRr5owFMc/zXk0qa1gfaSKdw/bssWHPRd6BLJKTalX3adfKnAF9d44MzdjQgj8e3pK/79yCsCmq92Llev8i1GogRK1AzYDSjkhQKkX9rUQtkJmC1VLw6OwKH5hI7Zhm0Jh1Qt0xmhXrPtiasoSU9fTpLVm2w9bGt0fdS0zPBMWqdTn6o9CubyZFh0f9U9YZHk78jCc1C0r2QY3M6lyqcy2I7EYSAT+mgCbWmNcT2obVrspau9p61edb35d8NvzWyzdDf11Uid4lXrTWAIxBzGCyfxwMfNHHMBkBnzslWjoD0q+ZkW5a6bu9q2f1mxKhT75EJjY5oXDxVqmvnVr5RqYyN1KN83LQuup0cYe+jIlkS9TYKJy1vzETkuYckyWwETzsGgd7t41YHjq/qkHL2hW6OweKNm1y7ZOs29XZ3O/Pa6JYRuTd9ZDq8lmGWZvmd9FAHTeULgKUGkURhcYBSAimIwgHvtzxD0aHgGnXuEUxAQoiT7gQ/6cT4BcjS7x4TRhYXhHPoz0AY0eio+4lY94Vj5vMP4/IHVe4b6ZymUWF98/+z7xCAQHIVpm7K9CWS4xTC8WNTWeJITcEUrwuFUNVYYDnQzk+Ztzar4PXTS3xrrcZKaUOj6qoo+ngwJLFflvBGCzVMuqKq7ZXPx4H1OgpDIbm2J/B3XSZuhOivaVwCxq6YrX/rj3d//C3v8s7osHd18OLtSlQ0H61wASHowCcjOAzvdJl0E9uwcGkDwTAPGQAA5657+niev8SLL4Nw==</diagram>
+</mxfile>

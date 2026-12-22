@@ -1,8 +1,8 @@
 import { BUILTIN_FORMATS } from "@open-loom.com/fileviewer-element";
 import type { OpenLoomFileViewerElement } from "@open-loom.com/fileviewer-element";
-import { TEXT_PLUGIN_FORMATS, type OpenResult, type OpenLoomFileViewerError, type ProgressEvent, type Warning } from "@open-loom.com/fileviewer-core";
+import { type OpenResult, type OpenLoomFileViewerError, type ProgressEvent, type Warning } from "@open-loom.com/fileviewer-core";
 import { setChildren } from "./dom";
-import { briefFormats, IMAGE_FORMATS, IMAGE_FORMATS_BRIEF, TEXT_FORMATS_BRIEF } from "./formats";
+import { briefFormats, FORMAT_BRIEF_GROUPS } from "./formats";
 import "./style.css";
 
 interface SampleItem {
@@ -18,7 +18,7 @@ const $ = <T extends HTMLElement>(id: string): T => {
 };
 
 const viewer = $<OpenLoomFileViewerElement>("wc-viewer");
-const samplesList = $("wc-samples");
+const sampleSelect = $<HTMLSelectElement>("wc-sample-select");
 const statusEl = $("wc-status");
 const grid = $("wc-grid");
 const errorPanel = $("wc-error");
@@ -26,11 +26,9 @@ const errorCode = $("wc-error-code");
 const errorMessage = $("wc-error-message");
 const warningsEl = $("wc-warnings");
 const warningsList = $("wc-warnings-list");
+const fileInput = $<HTMLInputElement>("wc-file-input");
 
-$("wc-formats").textContent = briefFormats(BUILTIN_FORMATS, [
-  { formats: IMAGE_FORMATS, brief: IMAGE_FORMATS_BRIEF },
-  { formats: TEXT_PLUGIN_FORMATS, brief: TEXT_FORMATS_BRIEF }
-]).join(" / ");
+$("wc-formats").textContent = briefFormats(BUILTIN_FORMATS, FORMAT_BRIEF_GROUPS).join(" / ");
 
 let warnings: Warning[] = [];
 
@@ -92,42 +90,113 @@ viewer.addEventListener("openloom-fileviewer-error", ev => {
   grid.hidden = true;
 });
 
-function openSample(file: string): void {
+function resetForOpen(): void {
   errorPanel.hidden = true;
   warnings = [];
   renderWarnings();
   statusEl.hidden = false;
   statusEl.textContent = "加载中…";
   grid.hidden = true;
+}
+
+function openSample(file: string): void {
+  resetForOpen();
   // 通过 src 属性驱动：与直接在 HTML 里写 <openloom-fileviewer src="..."> 等价
   viewer.src = new URL(`./samples/${file}`, window.location.href).href;
 }
 
-async function loadSamples(): Promise<void> {
-  let items: SampleItem[] = [];
+async function openFile(file: File): Promise<void> {
+  resetForOpen();
+  sampleSelect.value = "";
+  // 清空 src 属性，避免残留的样本 URL 与拖入文件的打开状态互相干扰
+  viewer.src = null;
   try {
-    const res = await fetch("./samples/index.json");
-    if (!res.ok) return;
-    const data = (await res.json()) as { samples?: SampleItem[] };
-    items = Array.isArray(data.samples) ? data.samples : [];
+    await viewer.open(file, { name: file.name });
   } catch {
-    return;
+    // 失败时元素已转发 openloom-fileviewer-error 事件，错误面板由事件监听更新
   }
-  setChildren(
-    samplesList,
-    ...items.map(item => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "sample-btn";
-      btn.textContent = item.name;
-      if (item.desc) btn.title = item.desc;
-      btn.addEventListener("click", () => openSample(item.file));
-      return btn;
-    })
-  );
 }
 
-void loadSamples().then(() => {
+const viewerShell = viewer.parentElement;
+if (!viewerShell) throw new Error("缺少 .viewer-shell 容器");
+let dragDepth = 0;
+viewerShell.addEventListener("dragenter", ev => {
+  if (!ev.dataTransfer?.types.includes("Files")) return;
+  ev.preventDefault();
+  dragDepth++;
+  viewerShell.classList.add("dragging");
+});
+viewerShell.addEventListener("dragover", ev => {
+  if (!ev.dataTransfer?.types.includes("Files")) return;
+  ev.preventDefault();
+  ev.dataTransfer.dropEffect = "copy";
+});
+viewerShell.addEventListener("dragleave", () => {
+  dragDepth = Math.max(0, dragDepth - 1);
+  if (dragDepth === 0) viewerShell.classList.remove("dragging");
+});
+viewerShell.addEventListener("drop", ev => {
+  ev.preventDefault();
+  dragDepth = 0;
+  viewerShell.classList.remove("dragging");
+  const file = ev.dataTransfer?.files?.[0];
+  if (file) void openFile(file);
+});
+
+fileInput.addEventListener("change", () => {
+  const file = fileInput.files?.[0];
+  if (file) void openFile(file);
+  fileInput.value = "";
+});
+
+async function loadSamples(): Promise<SampleItem[]> {
+  try {
+    const res = await fetch("./samples/index.json");
+    if (!res.ok) return [];
+    const data = (await res.json()) as { samples?: SampleItem[] };
+    return Array.isArray(data.samples) ? data.samples : [];
+  } catch {
+    return [];
+  }
+}
+
+sampleSelect.addEventListener("change", () => {
+  if (sampleSelect.value) openSample(sampleSelect.value);
+});
+
+const formatHelp = document.querySelector<HTMLDetailsElement>(".format-help");
+if (formatHelp) {
+  document.addEventListener("click", ev => {
+    if (formatHelp.open && !formatHelp.contains(ev.target as Node)) formatHelp.open = false;
+  });
+  document.addEventListener("keydown", ev => {
+    if (ev.key === "Escape" && formatHelp.open) {
+      formatHelp.open = false;
+      formatHelp.querySelector("summary")?.focus();
+    }
+  });
+}
+
+void loadSamples().then(items => {
+  const placeholder = sampleSelect.querySelector("option");
+  setChildren(
+    sampleSelect,
+    ...(placeholder ? [placeholder] : []),
+    ...items.map(item => {
+      const option = document.createElement("option");
+      option.value = item.file;
+      option.textContent = item.name;
+      if (item.desc) option.title = item.desc;
+      return option;
+    })
+  );
   const wanted = new URLSearchParams(window.location.search).get("sample") ?? "doc-sample.docx";
+  if (items.length > 0) {
+    sampleSelect.disabled = false;
+    if (placeholder) placeholder.textContent = "选择内置样本…";
+    if (items.some(item => item.file === wanted)) sampleSelect.value = wanted;
+  } else if (placeholder) {
+    placeholder.textContent = "无内置样本";
+  }
   openSample(wanted);
 });

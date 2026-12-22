@@ -1,0 +1,64 @@
+From: =?UTF-8?B?56S65L6L5Y+R5Lu25Lq6?= <sender@example.com>
+To: =?UTF-8?B?5pS25Lu25Lq655Sy?= <recipient-a@example.com>, recipient-b@example.com
+Cc: copy@example.com
+Subject: =?UTF-8?B?6YKu5Lu25qC35L6L77ya57qv5paH5pys5LiOIEhUTUwg5Y+M54mI5pys?=
+Date: Tue, 22 Dec 2026 10:30:00 +0800
+Message-ID: <email-sample-001@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/alternative; boundary="alt-boundary-openloom-sample"
+
+--alt-boundary-openloom-sample
+Content-Type: text/plain; charset=utf-8
+Content-Transfer-Encoding: quoted-printable
+
+=E6=82=A8=E5=A5=BD=EF=BC=8C
+
+=E8=BF=99=E6=98=AF=E4=B8=80=E5=B0=81=E7=94=B1 OpenLoom FileViewer =E5=90=
+=88=E6=88=90=E7=94=9F=E6=88=90=E7=9A=84=E9=82=AE=E4=BB=B6=E6=A0=B7=E4=BE=
+=8B=EF=BC=88multipart/alternative=EF=BC=89=EF=BC=8C
+=E5=90=8C=E4=B8=80=E5=B0=81=E9=82=AE=E4=BB=B6=E5=90=8C=E6=97=B6=E6=8F=90=
+=E4=BE=9B=E7=BA=AF=E6=96=87=E6=9C=AC=E4=B8=8E HTML =E4=B8=A4=E7=A7=8D=E6=
+=AD=A3=E6=96=87=E7=89=88=E6=9C=AC=E3=80=82
+
+=E8=A6=81=E7=82=B9=EF=BC=9A
+1. =E4=B8=AD=E6=96=87=E4=B8=BB=E9=A2=98=E4=BD=BF=E7=94=A8 RFC 2047 =E7=BC=
+=96=E7=A0=81=EF=BC=88Base64 UTF-8=EF=BC=89=E3=80=82
+2. =E7=BA=AF=E6=96=87=E6=9C=AC=E9=83=A8=E5=88=86=E4=BD=BF=E7=94=A8 quoted-=
+printable =E7=BC=96=E7=A0=81=E3=80=82
+3. HTML =E9=83=A8=E5=88=86=E4=BD=BF=E7=94=A8 utf-8 8bit =E7=BC=96=E7=A0=81=
+=EF=BC=8C=E9=A2=84=E8=A7=88=E6=97=B6=E4=BC=98=E5=85=88=E5=B1=95=E7=A4=BA=
+=E5=AF=8C=E6=96=87=E6=9C=AC=E3=80=82
+
+=E6=9C=AC=E9=82=AE=E4=BB=B6=E5=86=85=E5=AE=B9=E4=B8=BA=E7=A8=8B=E5=BA=8F=
+=E5=90=88=E6=88=90=EF=BC=8C=E4=B8=8D=E5=90=AB=E4=BB=BB=E4=BD=95=E7=9C=9F=
+=E5=AE=9E=E4=B8=AA=E4=BA=BA=E4=BF=A1=E6=81=AF=E3=80=82
+
+=E6=AD=A4=E8=87=B4
+=E7=A4=BA=E4=BE=8B=E5=8F=91=E4=BB=B6=E4=BA=BA
+--alt-boundary-openloom-sample
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<!DOCTYPE html>
+<html>
+<body style="margin:0;padding:16px;background:#ffffff;font-family:'Microsoft YaHei','PingFang SC',sans-serif;color:#1c2430;font-size:14px;line-height:1.7;">
+  <h2 style="margin:0 0 12px;color:#1a6dff;">邮件样例：纯文本 + HTML 双版本</h2>
+  <p style="margin:0 0 12px;">您好，这是一封由 <b>OpenLoom FileViewer</b> 合成生成的邮件样例，用于演示 <code>multipart/alternative</code> 正文。</p>
+  <ul style="margin:0 0 12px;padding-left:20px;">
+    <li>中文主题使用 RFC 2047 编码（Base64 UTF-8）。</li>
+    <li>纯文本部分使用 quoted-printable 编码，可在纯文本视图查看。</li>
+    <li>HTML 部分使用 UTF-8 8bit 编码，预览时默认优先展示。</li>
+  </ul>
+  <table style="border-collapse:collapse;font-size:13px;" border="1" cellpadding="6">
+    <tr>
+      <th align="left" style="background:#f6f8fa;">部分</th>
+      <th align="left" style="background:#f6f8fa;">MIME 类型</th>
+      <th align="left" style="background:#f6f8fa;">传输编码</th>
+    </tr>
+    <tr><td>纯文本</td><td>text/plain</td><td>quoted-printable</td></tr>
+    <tr><td>富文本</td><td>text/html</td><td>8bit</td></tr>
+  </table>
+  <p style="margin:14px 0 0;color:#667085;font-size:12px;">本邮件内容为程序合成，不含任何真实个人信息。</p>
+</body>
+</html>
+--alt-boundary-openloom-sample--

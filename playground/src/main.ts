@@ -5,8 +5,20 @@ import { wordPlugin } from "@open-loom.com/fileviewer-plugin-word";
 import { pdfPlugin } from "@open-loom.com/fileviewer-plugin-pdf";
 import { imagePlugin } from "@open-loom.com/fileviewer-plugin-image";
 import { archivePlugin } from "@open-loom.com/fileviewer-plugin-archive";
+import { emailPlugin } from "@open-loom.com/fileviewer-plugin-email";
+import { notebookPlugin } from "@open-loom.com/fileviewer-plugin-notebook";
+import { mediaPlugin } from "@open-loom.com/fileviewer-plugin-media";
+import { ofdPlugin } from "@open-loom.com/fileviewer-plugin-ofd";
+import { xpsPlugin } from "@open-loom.com/fileviewer-plugin-xps";
+import { sqlitePlugin } from "@open-loom.com/fileviewer-plugin-sqlite";
+import { odfPlugin } from "@open-loom.com/fileviewer-plugin-odf";
+import { epubPlugin } from "@open-loom.com/fileviewer-plugin-epub";
+import { binaryPlugin } from "@open-loom.com/fileviewer-plugin-binary";
+import { fontPlugin } from "@open-loom.com/fileviewer-plugin-font";
+import { diagramPlugin } from "@open-loom.com/fileviewer-plugin-diagram";
+import { meshPlugin } from "@open-loom.com/fileviewer-plugin-mesh";
 import { setChildren } from "./dom";
-import { briefFormats, IMAGE_FORMATS_BRIEF, TEXT_FORMATS_BRIEF } from "./formats";
+import { briefFormats, FORMAT_BRIEF_GROUPS } from "./formats";
 import "./style.css";
 
 interface SampleItem {
@@ -27,7 +39,7 @@ const errorPanel = $("error-panel");
 const errorCode = $("error-code");
 const errorMessage = $("error-message");
 const fileInput = $<HTMLInputElement>("file-input");
-const samplesList = $("samples-list");
+const sampleSelect = $<HTMLSelectElement>("sample-select");
 const infoEmpty = $("info-empty");
 const infoGrid = $("info-grid");
 const progressEl = $("progress");
@@ -37,13 +49,14 @@ const warningsEl = $("warnings");
 const warningsCount = $("warnings-count");
 const warningsList = $("warnings-list");
 
-const plugins = [sheetPlugin, slidePlugin, wordPlugin, pdfPlugin, imagePlugin, archivePlugin, textPlugin];
+const plugins = [
+  sheetPlugin, slidePlugin, wordPlugin, pdfPlugin, imagePlugin, archivePlugin,
+  emailPlugin, notebookPlugin, mediaPlugin, ofdPlugin, xpsPlugin, sqlitePlugin,
+  odfPlugin, epubPlugin, binaryPlugin, fontPlugin, diagramPlugin, meshPlugin, textPlugin
+];
 const supportedFormats = [...new Set(plugins.flatMap(p => p.formats))];
 fileInput.accept = supportedFormats.map(f => `.${f}`).join(",");
-const formatsText = briefFormats(supportedFormats, [
-  { formats: imagePlugin.formats, brief: IMAGE_FORMATS_BRIEF },
-  { formats: textPlugin.formats, brief: TEXT_FORMATS_BRIEF }
-]).join(" / ");
+const formatsText = briefFormats(supportedFormats, FORMAT_BRIEF_GROUPS).join(" / ");
 $("supported-formats").textContent = formatsText;
 $("drop-formats").textContent = formatsText;
 
@@ -152,6 +165,7 @@ async function openSource(source: File | Blob | string, name: string): Promise<v
 }
 
 async function openFile(file: File): Promise<void> {
+  sampleSelect.value = "";
   await openSource(file, file.name);
 }
 
@@ -186,46 +200,60 @@ viewerShell.addEventListener("drop", e => {
   if (file) void openFile(file);
 });
 
-async function loadSamples(): Promise<void> {
-  let items: SampleItem[] = [];
+async function loadSamples(): Promise<SampleItem[]> {
   try {
     const res = await fetch("./samples/index.json");
-    if (!res.ok) return;
+    if (!res.ok) return [];
     const data = (await res.json()) as { samples?: SampleItem[] };
-    items = Array.isArray(data.samples) ? data.samples : [];
+    return Array.isArray(data.samples) ? data.samples : [];
   } catch {
-    return;
+    return [];
   }
-  setChildren(
-    samplesList,
-    ...items.map(item => {
-      const btn = document.createElement("button");
-      btn.type = "button";
-      btn.className = "sample-btn";
-      btn.textContent = item.name;
-      if (item.desc) btn.title = item.desc;
-      btn.addEventListener("click", () => {
-        void openSource(new URL(`./samples/${item.file}`, window.location.href).href, item.file);
-      });
-      return btn;
-    })
-  );
 }
 
-if (samplesList.childElementCount === 0) {
-  const placeholder = document.createElement("span");
-  placeholder.className = "samples-empty";
-  placeholder.textContent = "暂无内置样本，请直接选择本地文件";
-  samplesList.appendChild(placeholder);
+sampleSelect.addEventListener("change", () => {
+  const file = sampleSelect.value;
+  if (!file) return;
+  void openSource(new URL(`./samples/${file}`, window.location.href).href, file);
+});
+
+const formatHelp = document.querySelector<HTMLDetailsElement>(".format-help");
+if (formatHelp) {
+  document.addEventListener("click", ev => {
+    if (formatHelp.open && !formatHelp.contains(ev.target as Node)) formatHelp.open = false;
+  });
+  document.addEventListener("keydown", ev => {
+    if (ev.key === "Escape" && formatHelp.open) {
+      formatHelp.open = false;
+      formatHelp.querySelector("summary")?.focus();
+    }
+  });
 }
-void loadSamples().then(() => {
-  if (samplesList.querySelector(".sample-btn")) {
-    const ph = samplesList.querySelector(".samples-empty");
-    ph?.remove();
+
+void loadSamples().then(items => {
+  const placeholder = sampleSelect.querySelector("option");
+  setChildren(
+    sampleSelect,
+    ...(placeholder ? [placeholder] : []),
+    ...items.map(item => {
+      const option = document.createElement("option");
+      option.value = item.file;
+      option.textContent = item.name;
+      if (item.desc) option.title = item.desc;
+      return option;
+    })
+  );
+  if (items.length === 0) {
+    sampleSelect.disabled = true;
+    if (placeholder) placeholder.textContent = "无内置样本";
+    return;
   }
+  sampleSelect.disabled = false;
+  if (placeholder) placeholder.textContent = "选择内置样本…";
   // 支持 ?sample=<文件名> 直接打开内置样本（便于分享链接与自动化验收）
   const wanted = new URLSearchParams(window.location.search).get("sample");
   if (wanted) {
+    if (items.some(item => item.file === wanted)) sampleSelect.value = wanted;
     void openSource(new URL(`./samples/${wanted}`, window.location.href).href, wanted);
   }
 });

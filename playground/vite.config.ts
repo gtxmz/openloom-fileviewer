@@ -6,7 +6,11 @@ import { defineConfig } from "vite";
 
 const resolveFromHere = (p: string): string => fileURLToPath(new URL(p, import.meta.url));
 
-const PLUGIN_WORKERS = ["excel", "ppt", "word", "pdf", "image", "archive"] as const;
+const PLUGIN_WORKERS = [
+  "excel", "ppt", "word", "pdf", "image", "archive",
+  "email", "notebook", "media", "ofd", "xps", "sqlite",
+  "odf", "epub", "binary", "font", "diagram", "mesh"
+] as const;
 
 /**
  * 生产构建：别名直连的是插件源码，打包后各插件的 createWorker() 里 `./worker.js`
@@ -100,6 +104,18 @@ export default defineConfig({
       { find: /^@open-loom\.com\/fileviewer-plugin-pdf$/, replacement: resolveFromHere("../packages/plugin-pdf/src/index.ts") },
       { find: /^@open-loom\.com\/fileviewer-plugin-image$/, replacement: resolveFromHere("../packages/plugin-image/src/index.ts") },
       { find: /^@open-loom\.com\/fileviewer-plugin-archive$/, replacement: resolveFromHere("../packages/plugin-archive/src/index.ts") },
+      { find: /^@open-loom\.com\/fileviewer-plugin-email$/, replacement: resolveFromHere("../packages/plugin-email/src/index.ts") },
+      { find: /^@open-loom\.com\/fileviewer-plugin-notebook$/, replacement: resolveFromHere("../packages/plugin-notebook/src/index.ts") },
+      { find: /^@open-loom\.com\/fileviewer-plugin-media$/, replacement: resolveFromHere("../packages/plugin-media/src/index.ts") },
+      { find: /^@open-loom\.com\/fileviewer-plugin-ofd$/, replacement: resolveFromHere("../packages/plugin-ofd/src/index.ts") },
+      { find: /^@open-loom\.com\/fileviewer-plugin-xps$/, replacement: resolveFromHere("../packages/plugin-xps/src/index.ts") },
+      { find: /^@open-loom\.com\/fileviewer-plugin-sqlite$/, replacement: resolveFromHere("../packages/plugin-sqlite/src/index.ts") },
+      { find: /^@open-loom\.com\/fileviewer-plugin-odf$/, replacement: resolveFromHere("../packages/plugin-odf/src/index.ts") },
+      { find: /^@open-loom\.com\/fileviewer-plugin-epub$/, replacement: resolveFromHere("../packages/plugin-epub/src/index.ts") },
+      { find: /^@open-loom\.com\/fileviewer-plugin-binary$/, replacement: resolveFromHere("../packages/plugin-binary/src/index.ts") },
+      { find: /^@open-loom\.com\/fileviewer-plugin-font$/, replacement: resolveFromHere("../packages/plugin-font/src/index.ts") },
+      { find: /^@open-loom\.com\/fileviewer-plugin-diagram$/, replacement: resolveFromHere("../packages/plugin-diagram/src/index.ts") },
+      { find: /^@open-loom\.com\/fileviewer-plugin-mesh$/, replacement: resolveFromHere("../packages/plugin-mesh/src/index.ts") },
       { find: /^@open-loom\.com\/fileviewer-element$/, replacement: resolveFromHere("../packages/element/src/index.ts") }
     ]
   },

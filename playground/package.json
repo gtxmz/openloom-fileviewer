@@ -17,7 +17,19 @@
     "@open-loom.com/fileviewer-plugin-pdf": "workspace:*",
     "@open-loom.com/fileviewer-plugin-ppt": "workspace:*",
     "@open-loom.com/fileviewer-plugin-word": "workspace:*",
-    "@open-loom.com/fileviewer-plugin-archive": "workspace:*"
+    "@open-loom.com/fileviewer-plugin-archive": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-email": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-notebook": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-media": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-ofd": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-xps": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-sqlite": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-odf": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-epub": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-binary": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-font": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-diagram": "workspace:*",
+    "@open-loom.com/fileviewer-plugin-mesh": "workspace:*"
   },
   "devDependencies": {
     "typescript": "^6.0.3",

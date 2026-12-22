@@ -114,6 +114,121 @@
       "name": "压缩包样例（tar.gz）",
       "file": "archive-sample.tar.gz",
       "desc": "tar.gz 目录树与包内按需预览：文本与 PDF 文档"
+    },
+    {
+      "name": "邮件样例（eml）",
+      "file": "email-sample.eml",
+      "desc": "multipart/alternative：RFC 2047 中文主题、quoted-printable 纯文本与 HTML 双版本正文"
+    },
+    {
+      "name": "图文邮件（eml）",
+      "file": "email-rich.eml",
+      "desc": "multipart/mixed 嵌套 multipart/related：cid 内联 PNG 图片与 RFC 2231 中文附件，附件可下载"
+    },
+    {
+      "name": "数据分析笔记本（ipynb）",
+      "file": "notebook-sample.ipynb",
+      "desc": "nbformat 4.5：Markdown、代码、原始单元格，含标准输出、计算结果、内联 PNG 图表与异常堆栈"
+    },
+    {
+      "name": "WAV 音频（wav）",
+      "file": "media-sample.wav",
+      "desc": "RIFF/WAVE PCM 单声道 8000Hz 16bit，约 1 秒 440Hz 正弦波"
+    },
+    {
+      "name": "MP3 音频（mp3）",
+      "file": "media-sample.mp3",
+      "desc": "MDN 公开音频示例（CC0）：约 1 秒音效，原生 audio 播放与时长展示"
+    },
+    {
+      "name": "MP4 视频（mp4）",
+      "file": "media-sample.mp4",
+      "desc": "MDN 公开视频示例（CC0）：H.264 视频，原生 video 预览"
+    },
+    {
+      "name": "OFD 样例（ofd）",
+      "file": "ofd-sample.ofd",
+      "desc": "2 页：矢量填充/描边路径（含 CTM 变换与二次/三次曲线）、中文与英文文本、内嵌 PNG 图片（MultiMedia 资源映射）"
+    },
+    {
+      "name": "XPS 样例（xps）",
+      "file": "xps-sample.xps",
+      "desc": "2 页：Path 矢量图形（贝塞尔/圆弧/虚线路径）、Glyphs 中文与英文文本、Canvas 平移缩放变换"
+    },
+    {
+      "name": "文本文档（odt）",
+      "file": "odt-sample.odt",
+      "desc": "标题、段落（含空格/换行/样式片段）、有序与无序列表、带表头表格与中文内容"
+    },
+    {
+      "name": "电子表格（ods）",
+      "file": "ods-sample.ods",
+      "desc": "3 个工作表：重复行/重复列展开、整数/小数/负数、空模板行与尾随空行"
+    },
+    {
+      "name": "演示文稿（odp）",
+      "file": "odp-sample.odp",
+      "desc": "2 页幻灯片：标题页与内容页（要点列表、文本框，忽略演讲者备注）"
+    },
+    {
+      "name": "示例数据库（sqlite）",
+      "file": "sqlite-sample.sqlite",
+      "desc": "users、products 与 events 三张表：整数主键、中文文本、浮点与 NULL 值；events 含 1200 行、跨多页 B-tree，用于演示每页 500 行的分页浏览"
+    },
+    {
+      "name": "EPUB 样例（epub）",
+      "file": "epub-sample.epub",
+      "desc": "2 章 XHTML：标题/段落/强调/链接/列表/代码块/表格与内嵌 PNG 图片，含 EPUB3 nav 与 EPUB2 NCX 目录"
+    },
+    {
+      "name": "PE 可执行文件（exe）",
+      "file": "binary-sample.exe",
+      "desc": "PE32+ x64 可执行文件：MZ/PE 头、可选头、.text/.rdata 节表与 KERNEL32.dll、USER32.dll 导入表"
+    },
+    {
+      "name": "WebAssembly 模块（wasm）",
+      "file": "binary-sample.wasm",
+      "desc": "合法 WASM 模块：Type/Function/Memory/Export/Code/Data 与 Custom 段，导出 answer 函数与内存"
+    },
+    {
+      "name": "TTF 字体（ttf）",
+      "file": "font-sample.ttf",
+      "desc": "Press Start 2P 开源字体（SIL OFL 1.1）：元数据、cmap 码点表与 FontFace 字形预览"
+    },
+    {
+      "name": "WOFF 字体（woff）",
+      "file": "font-sample.woff",
+      "desc": "Press Start 2P 的 WOFF 封装（SIL OFL 1.1）：WOFF 表解压与字形预览"
+    },
+    {
+      "name": "Draw.io 图表（drawio）",
+      "file": "diagram-sample.drawio",
+      "desc": "2 页：明文 mxGraphModel 与 base64+deflate 压缩页，含带文本颜色的矩形与箭头连线"
+    },
+    {
+      "name": "XMind 思维导图（xmind）",
+      "file": "xmind-sample.xmind",
+      "desc": "ZIP 容器：content.json 含 2 个工作表与多层 attached 主题树"
+    },
+    {
+      "name": "Excalidraw 画板（excalidraw）",
+      "file": "diagram-sample.excalidraw",
+      "desc": "矩形、椭圆、文本、直线与箭头；椭圆按外接矩形近似（预期 diagram.ellipse 告警）"
+    },
+    {
+      "name": "OBJ 三维模型（obj）",
+      "file": "mesh-sample.obj",
+      "desc": "立方体：v/vt/vn 与 6 个四边形面索引（扇形三角化为 12 个三角面）"
+    },
+    {
+      "name": "STL 三维模型（stl）",
+      "file": "mesh-sample.stl",
+      "desc": "ASCII STL 立方体：12 个带法线的三角面"
+    },
+    {
+      "name": "GLB 三维模型（glb）",
+      "file": "mesh-sample.glb",
+      "desc": "GLB 2.0：JSON 块 4 字节空格对齐 + BIN 块，POSITION 与 uint16 indices 三角形网格"
     }
   ]
 }

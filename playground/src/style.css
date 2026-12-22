@@ -36,57 +36,83 @@ body {
   flex: 0 0 auto;
   align-items: center;
   justify-content: space-between;
-  padding: 10px 20px;
+  gap: 12px;
+  padding: 6px 16px;
   background: var(--panel);
   border-bottom: 1px solid var(--border);
+  position: relative;
+  z-index: 2;
 }
 
 .brand {
   display: flex;
+  flex: 1 1 auto;
   align-items: center;
-  gap: 10px;
+  gap: 8px;
   min-width: 0;
 }
 
 .brand-mark {
   display: inline-flex;
+  flex: 0 0 auto;
   align-items: center;
   justify-content: center;
-  width: 32px;
-  height: 32px;
-  border-radius: 8px;
+  width: 26px;
+  height: 26px;
+  border-radius: 7px;
   background: linear-gradient(135deg, #1a6dff, #4d9bff);
   color: #fff;
   font-weight: 700;
-  font-size: 17px;
+  font-size: 14px;
 }
 
 .brand-text {
   display: flex;
-  flex-direction: column;
+  flex: 1 1 auto;
+  flex-direction: row;
+  align-items: baseline;
+  gap: 10px;
   line-height: 1.25;
   min-width: 0;
 }
 
 .brand-text strong {
-  font-size: 15px;
+  flex: 0 0 auto;
+  font-size: 14px;
+  white-space: nowrap;
 }
 
 .brand-text span {
+  flex: 0 1 auto;
+  min-width: 0;
   font-size: 12px;
   color: var(--text-sub);
   line-height: 1.4;
-  overflow-wrap: anywhere;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.actions {
+  display: flex;
+  flex: 0 0 auto;
+  align-items: center;
+  gap: 8px;
+}
+
+.actions a.btn {
+  text-decoration: none;
 }
 
 .btn {
   display: inline-flex;
   align-items: center;
   justify-content: center;
-  height: 32px;
-  padding: 0 14px;
+  height: 30px;
+  padding: 0 12px;
   border-radius: 6px;
   font-size: 13px;
+  white-space: nowrap;
   cursor: pointer;
   user-select: none;
   border: 1px solid var(--border);
@@ -104,58 +130,116 @@ body {
   filter: brightness(1.05);
 }
 
-.samples {
-  display: flex;
-  flex: 0 0 auto;
-  align-items: center;
-  gap: 10px;
-  padding: 8px 20px;
-  background: var(--panel);
-  border-bottom: 1px solid var(--border);
-  overflow-x: auto;
+.btn-quiet {
+  border-color: transparent;
+  background: transparent;
+  color: var(--text-sub);
 }
 
-.samples-label {
+.btn-quiet:hover,
+.format-help[open] .btn-quiet {
+  border-color: var(--border);
+  background: #f4f6f9;
+  color: var(--text);
+}
+
+.sample-picker {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
+
+.sample-picker-label {
   font-size: 12px;
   color: var(--text-sub);
   white-space: nowrap;
 }
 
-.samples-list {
-  display: flex;
-  gap: 8px;
-  flex-wrap: nowrap;
-}
-
-.samples-empty {
-  font-size: 12px;
-  color: var(--text-sub);
-}
-
-.sample-btn {
-  height: 26px;
-  padding: 0 10px;
-  border-radius: 13px;
+.sample-picker select {
+  height: 30px;
+  width: 180px;
+  max-width: 100%;
+  padding: 0 24px 0 9px;
   border: 1px solid var(--border);
-  background: #f8f9fb;
+  border-radius: 6px;
+  background-color: #f8f9fb;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6' viewBox='0 0 10 6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%23667085' stroke-width='1.5' stroke-linecap='round' stroke-linejoin='round'/%3E%3C/svg%3E");
+  background-repeat: no-repeat;
+  background-position: right 8px center;
+  background-size: 10px 6px;
   color: var(--text);
+  font-family: inherit;
   font-size: 12px;
   cursor: pointer;
-  white-space: nowrap;
+  appearance: none;
+  -webkit-appearance: none;
+  text-overflow: ellipsis;
 }
 
-.sample-btn:hover {
+.sample-picker select:hover:not(:disabled),
+.sample-picker select:focus-visible {
   border-color: var(--accent);
-  color: var(--accent);
-  background: var(--accent-weak);
+  outline: none;
+}
+
+.sample-picker select:disabled {
+  color: var(--text-sub);
+  cursor: default;
+  opacity: 0.75;
+}
+
+.format-help {
+  position: relative;
+  flex: 0 0 auto;
+}
+
+.format-help summary {
+  list-style: none;
+}
+
+.format-help summary::-webkit-details-marker {
+  display: none;
+}
+
+.format-popover {
+  display: none;
+  position: absolute;
+  top: calc(100% + 8px);
+  right: 0;
+  width: 440px;
+  max-width: calc(100vw - 32px);
+  padding: 12px 14px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--panel);
+  box-shadow: 0 8px 24px rgba(16, 24, 40, 0.14);
+  z-index: 20;
+}
+
+.format-help[open] .format-popover {
+  display: block;
+}
+
+.format-popover-title {
+  font-size: 12px;
+  font-weight: 600;
+  margin-bottom: 6px;
+}
+
+.format-popover-body {
+  font-size: 12px;
+  line-height: 1.75;
+  color: var(--text-sub);
+  overflow-wrap: anywhere;
 }
 
 .workspace {
   display: flex;
   flex: 1 1 auto;
   min-height: 0;
-  padding: 16px 20px;
-  gap: 16px;
+  padding: 12px 16px;
+  gap: 12px;
 }
 
 .viewer-shell {
@@ -252,7 +336,7 @@ body {
 }
 
 .info-panel {
-  flex: 0 0 240px;
+  flex: 0 0 228px;
   align-self: flex-start;
   max-height: 100%;
   overflow: auto;
@@ -260,7 +344,7 @@ body {
   border: 1px solid var(--border);
   border-radius: 8px;
   box-shadow: var(--shadow);
-  padding: 14px 16px;
+  padding: 12px 14px;
 }
 
 .info-title {
@@ -371,16 +455,6 @@ body {
 
 /* ── Web Component 演示（component.html）── */
 
-.actions {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-}
-
-.actions a.btn {
-  text-decoration: none;
-}
-
 openloom-fileviewer {
   flex: 1 1 auto;
   min-width: 0;
@@ -419,16 +493,32 @@ openloom-fileviewer {
   }
 
   .topbar {
+    flex-wrap: wrap;
     padding: 8px 12px;
+    gap: 8px;
   }
 
-  .samples {
-    padding: 8px 12px;
+  .actions {
+    flex-wrap: wrap;
+    min-width: 0;
+  }
+
+  .sample-picker select {
+    flex: 0 1 160px;
+    width: 160px;
+    height: 36px;
+  }
+
+  .format-popover {
+    left: 0;
+    right: auto;
+    width: min(360px, calc(100vw - 24px));
   }
 
   .workspace {
     flex-direction: column;
-    padding: 10px;
+    padding: 8px 10px;
+    gap: 10px;
   }
 
   .viewer-shell {
@@ -455,18 +545,35 @@ openloom-fileviewer {
   }
 
   .brand-mark {
-    width: 28px;
-    height: 28px;
-    font-size: 15px;
+    width: 24px;
+    height: 24px;
+    border-radius: 6px;
+    font-size: 13px;
+  }
+
+  .actions {
+    width: 100%;
+  }
+
+  .sample-picker {
+    flex: 1 1 120px;
+    min-width: 0;
+  }
+
+  .sample-picker-label {
+    display: none;
+  }
+
+  .sample-picker select {
+    flex: 1 1 120px;
+    width: auto;
+    height: 34px;
   }
 
   .btn {
     height: 34px;
-  }
-
-  .sample-btn {
-    height: 32px;
-    padding: 0 12px;
+    padding: 0 10px;
+    font-size: 12px;
   }
 
   .workspace {

@@ -1,0 +1,82 @@
+From: =?UTF-8?B?56S65L6L5Y+R5Lu25Lq6?= <designer@example.com>
+To: =?UTF-8?B?5pS25Lu25Lq655Sy?= <recipient-a@example.com>
+Subject: =?UTF-8?B?5Zu+5paH6YKu5Lu25qC35L6L77ya5YaF6IGU5Zu+54mH5LiO5Lit5paH6ZmE5Lu2?=
+Date: Tue, 22 Dec 2026 14:05:00 +0800
+Message-ID: <email-rich-001@example.com>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="mix-boundary-openloom-sample"
+
+--mix-boundary-openloom-sample
+Content-Type: multipart/related; boundary="rel-boundary-openloom-sample"; type="text/html"
+
+--rel-boundary-openloom-sample
+Content-Type: text/html; charset=utf-8
+Content-Transfer-Encoding: 8bit
+
+<!DOCTYPE html>
+<html>
+<body style="margin:0;padding:0;background:#f4f6fa;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" style="background:#f4f6fa;padding:20px 0;">
+    <tr><td align="center">
+      <div style="width:560px;max-width:100%;background:#ffffff;border:1px solid #dfe3ea;border-radius:10px;overflow:hidden;font-family:'Microsoft YaHei','PingFang SC',sans-serif;color:#1c2430;">
+        <div style="padding:20px 24px;background:linear-gradient(135deg,#1a6dff,#7c3aed);color:#ffffff;">
+          <img src="cid:logo@openloom.sample" width="96" height="56" alt="OpenLoom 标志" style="display:block;border-radius:6px;margin-bottom:12px;">
+          <div style="font-size:18px;font-weight:600;">图文邮件样例</div>
+          <div style="font-size:12px;opacity:0.85;margin-top:4px;">内联 cid 图片 + RFC 2231 中文附件</div>
+        </div>
+        <div style="padding:20px 24px;font-size:14px;line-height:1.7;">
+          <p style="margin:0 0 12px;">您好，这是一封 <code>multipart/mixed</code> 邮件：</p>
+          <ul style="margin:0 0 12px;padding-left:20px;">
+            <li>正文位于 <code>multipart/related</code> 容器中，上方标志图片通过 <code>cid:logo@openloom.sample</code> 内嵌引用；</li>
+            <li>图片为真实可解码的 PNG，渲染时自动转换为 data URL 直接显示；</li>
+            <li>附件是一个 UTF-8 文本文件，文件名以 RFC 2231 百分号编码传递。</li>
+          </ul>
+          <table style="width:100%;border-collapse:collapse;font-size:13px;">
+            <tr>
+              <th align="left" style="padding:6px 8px;border:1px solid #dfe3ea;background:#f6f8fa;">组成部分</th>
+              <th align="left" style="padding:6px 8px;border:1px solid #dfe3ea;background:#f6f8fa;">MIME 类型</th>
+            </tr>
+            <tr><td style="padding:6px 8px;border:1px solid #dfe3ea;">正文</td><td style="padding:6px 8px;border:1px solid #dfe3ea;">text/html（UTF-8）</td></tr>
+            <tr><td style="padding:6px 8px;border:1px solid #dfe3ea;">内联图片</td><td style="padding:6px 8px;border:1px solid #dfe3ea;">image/png（cid）</td></tr>
+            <tr><td style="padding:6px 8px;border:1px solid #dfe3ea;">附件</td><td style="padding:6px 8px;border:1px solid #dfe3ea;">text/plain（base64）</td></tr>
+          </table>
+          <p style="margin:14px 0 0;color:#667085;font-size:12px;">本邮件内容为程序合成，不含任何真实个人信息。</p>
+        </div>
+      </div>
+    </td></tr>
+  </table>
+</body>
+</html>
+--rel-boundary-openloom-sample
+Content-Type: image/png; name="logo.png"
+Content-ID: <logo@openloom.sample>
+Content-Disposition: inline; filename="logo.png"
+Content-Transfer-Encoding: base64
+
+iVBORw0KGgoAAAANSUhEUgAAAGAAAAA4CAYAAAACRf2iAAAB1klEQVR42u3aRVYbAAAGYc5Rd3l1
+b4kSJ0SIEiVODOreXjnuOl13lUW7gffPFb7tbJ07gfPHcOEYLjbXXGquudxYc6Wx5mp9zbX6iuu1
+FTdqK25WV9yqrrh9tOJOZcndypJ75SX3y0selJY8LC14VFzwuLjgSWHB08KCZ/k5z/NzXuTmvMzN
+eXU453V2zpvsjO3MDENmhjE9w5SeYU5NsaSmWJNTdpJTbIkp9sQEx8EEZ3yCKz7BHZvgiY3ZjY7x
+Rsf4ImP8kTGB8JhgeMR+aEQoNCK8PyISHBENDokFhsQDQw78QxL+IUnfgJRvQHpvQGZvQNY74NDb
+J7fbJ+/pU/D0Kbr7lNx9yq4eFVePI2ePqrNHzdGj7ujSsHdp2ruc2Lq8tXV5t9PhvbXDB2uHj5YO
+nywdPps7fDG3+Wpq883U5ruxzQ9jm5+GFr8MLX5vt9gSgAAEIAABCEAAAhCAAAQgAAEIQAACEIAA
+BCAAAQhAAAIQgAD+AtiUAAQgAAEIQAACEMDpANiUAAQggH8B2JQABCAAAQhAAGcGYFMCEIAABCAA
+AQhAAAIQgAAEIAABCEAAAhCAAARwOgHOctpSNOcKQAACEIAABCAAAQhAAAIQgAD+N8Af9ZT+Yu5g
+yDYAAAAASUVORK5CYII=
+--rel-boundary-openloom-sample--
+
+--mix-boundary-openloom-sample
+Content-Type: text/plain; charset=utf-8
+Content-Disposition: attachment; filename*=UTF-8''%E4%BC%9A%E8%AE%AE%E7%BA%AA%E8%A6%81%2E%74%78%74
+Content-Transfer-Encoding: base64
+
+5Lya6K6u57qq6KaB77yI56S65L6L6ZmE5Lu277yJDQo9PT09PT09PT09PT09PT09PT09PQ0K5pel
+5pyf77yaMjAyNi0xMi0yMiAxNDowMA0K5Zyw54K577ya57q/5LiK5Lya6K6uDQrlj4LkvJrvvJrn
+pLrkvovlj5Hku7bkurrjgIHmlLbku7bkurrnlLLjgIHmlLbku7bkurrkuZkNCg0K6K6u6aKY5LiO
+57uT6K6677yaDQoxLiDpgq7ku7bpooTop4jmlK/mjIEgbXVsdGlwYXJ0L3JlbGF0ZWQg5YaF6IGU
+5Zu+54mH77yMY2lkIOW8leeUqOiHquWKqOi9rOaNouS4uiBkYXRhIFVSTO+8mw0KMi4g6ZmE5Lu2
+5ZCN56ew5pSv5oyBIFJGQyAyMjMxIOeZvuWIhuWPt+ino+egge+8jOS4reaWh+aWh+S7tuWQjeaY
+vuekuuato+W4uO+8mw0KMy4g5LiL5qyh6K+E5a6h5pe26Ze077yaMjAyNy0wMS0wNeOAgg0KDQrv
+vIjmnKzpmYTku7bkuLogT3Blbkxvb20gRmlsZVZpZXdlciDlkIjmiJDmoLfkvovvvIzkuI3lkKvn
+nJ/lrp7kvJrorq7kv6Hmga/jgILvvIkNCg==
+--mix-boundary-openloom-sample--

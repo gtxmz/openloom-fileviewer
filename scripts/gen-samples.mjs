@@ -11,6 +11,9 @@ import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deflateSync } from "node:zlib";
 import { gzipSync, strToU8, zipSync } from "fflate";
+import { generate as generateMailNoteDb } from "./samples/gen-mail-note-db.mjs";
+import { generate as generateDocs } from "./samples/gen-docs.mjs";
+import { generate as generateCodeGraph } from "./samples/gen-code-graph.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const outDir = join(root, "playground", "public", "samples");
@@ -5539,6 +5542,35 @@ const samples = [
   { name: "压缩包样例（zip）", file: "archive-sample.zip", desc: "目录树与包内按需预览：文本、PNG 图片、嵌套 xlsx（懒加载表格插件）与不支持预览的未知类型" },
   { name: "压缩包样例（tar.gz）", file: "archive-sample.tar.gz", desc: "tar.gz 目录树与包内按需预览：文本与 PDF 文档" }
 ];
+
+/* ───────────────────────── 新插件样本（模块化生成） ───────────────────────── */
+
+const extraResults = [generateMailNoteDb(outDir), generateDocs(outDir), generateCodeGraph(outDir)];
+const extraEntries = extraResults.flatMap(r => r.entries);
+const extraLogs = extraResults.flatMap(r => r.logs);
+
+/* 以下样本为公开许可素材（非脚本合成），二进制文件已随仓库保存在 samples 目录 */
+const downloadedEntries = [
+  { name: "MP3 音频（mp3）", file: "media-sample.mp3", desc: "MDN 公开音频示例（CC0）：约 1 秒音效，原生 audio 播放与时长展示" },
+  { name: "MP4 视频（mp4）", file: "media-sample.mp4", desc: "MDN 公开视频示例（CC0）：H.264 视频，原生 video 预览" },
+  { name: "TTF 字体（ttf）", file: "font-sample.ttf", desc: "Press Start 2P 开源字体（SIL OFL 1.1）：元数据、cmap 码点表与 FontFace 字形预览" },
+  { name: "WOFF 字体（woff）", file: "font-sample.woff", desc: "Press Start 2P 的 WOFF 封装（SIL OFL 1.1）：WOFF 表解压与字形预览" }
+];
+
+const extraOrder = [
+  "email-sample.eml", "email-rich.eml", "notebook-sample.ipynb",
+  "media-sample.wav", "media-sample.mp3", "media-sample.mp4",
+  "ofd-sample.ofd", "xps-sample.xps",
+  "odt-sample.odt", "ods-sample.ods", "odp-sample.odp",
+  "sqlite-sample.sqlite", "epub-sample.epub",
+  "binary-sample.exe", "binary-sample.wasm",
+  "font-sample.ttf", "font-sample.woff",
+  "diagram-sample.drawio", "xmind-sample.xmind", "diagram-sample.excalidraw",
+  "mesh-sample.obj", "mesh-sample.stl", "mesh-sample.glb"
+];
+const extraByFile = new Map([...extraEntries, ...downloadedEntries].map(e => [e.file, e]));
+samples.push(...extraOrder.map(f => extraByFile.get(f)).filter(Boolean));
+
 writeFileSync(join(outDir, "index.json"), JSON.stringify({ samples }, null, 2));
 
 console.log(`已生成样本到 playground/public/samples/：`);
@@ -5565,4 +5597,6 @@ console.log(`- image-sample.pict  ${imgPict.length} 字节`);
 console.log(`- image-sample.ico  ${imgIco.length} 字节`);
 console.log(`- archive-sample.zip  ${archiveZip.length} 字节`);
 console.log(`- archive-sample.tar.gz  ${archiveTgz.length} 字节`);
+for (const [file, size] of extraLogs) console.log(`- ${file}  ${size} 字节`);
+for (const entry of downloadedEntries) console.log(`- ${entry.file}  （公开素材，随仓库保存）`);
 console.log(`- index.json  ${samples.length} 条`);

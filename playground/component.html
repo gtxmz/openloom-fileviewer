@@ -9,21 +9,33 @@
     <div id="app">
       <header class="topbar">
         <div class="brand">
-          <span class="brand-mark">O</span>
+          <span class="brand-mark" aria-hidden="true">O</span>
           <div class="brand-text">
             <strong>OpenLoom FileViewer</strong>
-            <span>&lt;openloom-fileviewer&gt; 组件模式 · 按格式懒加载插件（<span id="wc-formats"></span>）</span>
+            <span>Web Component 组件模式 · 按格式懒加载插件</span>
           </div>
         </div>
         <div class="actions">
+          <label class="sample-picker">
+            <span class="sample-picker-label">样本</span>
+            <select id="wc-sample-select" aria-label="选择内置样本" disabled>
+              <option value="">加载中…</option>
+            </select>
+          </label>
+          <details class="format-help">
+            <summary class="btn btn-quiet">支持格式</summary>
+            <div class="format-popover">
+              <div class="format-popover-title">支持的文件格式</div>
+              <div class="format-popover-body" id="wc-formats"></div>
+            </div>
+          </details>
           <a class="btn" href="./index.html">JS API 演示</a>
+          <label class="btn btn-primary">
+            选择文件
+            <input id="wc-file-input" type="file" hidden />
+          </label>
         </div>
       </header>
-
-      <section class="samples">
-        <span class="samples-label">内置样本</span>
-        <div class="samples-list" id="wc-samples"></div>
-      </section>
 
       <main class="workspace">
         <div class="viewer-shell">
