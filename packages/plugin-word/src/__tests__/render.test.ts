@@ -115,10 +115,12 @@ describe("createWordRenderer", () => {
     const renderer = createWordRenderer(makeDoc(), makeHost(container));
     renderer.render();
     const label = (): string | null => container.querySelector(".openloom-fileviewer-word-page-indicator")?.textContent ?? null;
+    const badge = (): string | null => container.querySelector(".openloom-fileviewer-page-badge")?.textContent ?? null;
     const input = container.querySelector<HTMLInputElement>(".openloom-fileviewer-word-goto-input")!;
     const jumpBtn = container.querySelector<HTMLButtonElement>(".openloom-fileviewer-word-goto-btn")!;
     const count = container.querySelector(".openloom-fileviewer-word-count");
     expect(label()).toBe("第 1 / 2 页");
+    expect(badge()).toBe("1 / 2");
     expect(count?.textContent).toBe("共 2 页");
     expect(input.disabled).toBe(false);
     expect(jumpBtn.disabled).toBe(false);
@@ -126,6 +128,7 @@ describe("createWordRenderer", () => {
     input.value = "2";
     input.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
     expect(label()).toBe("第 2 / 2 页");
+    expect(badge()).toBe("2 / 2");
     expect(input.value).toBe("");
 
     input.value = "99";
@@ -203,6 +206,11 @@ describe("createWordRenderer", () => {
     expect(wraps[0].querySelectorAll(".openloom-fileviewer-word-text").length).toBeGreaterThan(0);
     expect(wraps[1].querySelectorAll(".openloom-fileviewer-word-text")).toHaveLength(0);
     expect(wraps[1].querySelector(".openloom-fileviewer-loading-page")).toBeNull();
+    // 灰度抗锯齿类仅挂在已填充页面上
+    const styleText = document.getElementById("openloom-fileviewer-word-style")?.textContent ?? "";
+    expect(styleText).toContain(".openloom-fileviewer-word-page-filled { filter:opacity(0.999); }");
+    expect(wraps[0].querySelector(".openloom-fileviewer-word-page-filled")).not.toBeNull();
+    expect(wraps[1].querySelector(".openloom-fileviewer-word-page-filled")).toBeNull();
 
     // 不可视页面：不显示 loading、不填充
     callback!(
@@ -229,11 +237,57 @@ describe("createWordRenderer", () => {
     expect(Array.from(wraps[1].querySelectorAll(".openloom-fileviewer-word-text")).map(el => el.textContent)).toContain(
       "第二页文字"
     );
+    expect(wraps[1].querySelector(".openloom-fileviewer-word-page-filled")).not.toBeNull();
     renderer.destroy?.();
   });
 
-  it("文字样式：粗体 / 下划线 / 字号 / 斜体 / 高亮", () => {
+  it("双击页间间隙隐藏/显示页面空白，并随缩放同步裁剪范围", () => {
     const renderer = createWordRenderer(makeDoc(), makeHost(container));
+    renderer.render();
+    const scroll = container.querySelector<HTMLElement>(".openloom-fileviewer-word-scroll")!;
+    const gaps = container.querySelectorAll<HTMLElement>(".openloom-fileviewer-word-gap");
+    expect(gaps).toHaveLength(1);
+    const wraps = Array.from(container.querySelectorAll<HTMLElement>(".openloom-fileviewer-word-page-wrap"));
+    const surfaces = Array.from(container.querySelectorAll<HTMLElement>(".openloom-fileviewer-word-page"));
+    const hint = gaps[0].querySelector<HTMLElement>(".openloom-fileviewer-word-gap-hint")!;
+    // 间隙条使用自定义相向双箭头光标，带 ns-resize 回退
+    const styleText = document.getElementById("openloom-fileviewer-word-style")?.textContent ?? "";
+    expect(styleText).toContain('cursor:url("data:image/svg+xml,');
+    expect(styleText).toContain(") 12 12, ns-resize;");
+    expect(wraps).toHaveLength(2);
+    expect(hint.textContent).toBe("双击隐藏空白");
+    expect(gaps[0].getAttribute("aria-label")).toBe("双击隐藏页间空白");
+    expect(wraps[0].style.height).toBe("600px");
+    expect(surfaces[0].style.transform).toBe("scale(1)");
+
+    // 双击隐藏：每页裁到正文区 [40, 560] → 高 520px，页面上移 40px 抵消上边距
+    gaps[0].dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(scroll.classList.contains("openloom-fileviewer-word-hide-gap")).toBe(true);
+    expect(wraps[0].style.height).toBe("520px");
+    expect(wraps[1].style.height).toBe("520px");
+    expect(surfaces[0].style.transform).toBe("translateY(-40px) scale(1)");
+    expect(hint.textContent).toBe("双击显示空白");
+    expect(gaps[0].getAttribute("aria-label")).toBe("双击显示页间空白");
+
+    // 再次双击恢复整页
+    gaps[0].dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
+    expect(scroll.classList.contains("openloom-fileviewer-word-hide-gap")).toBe(false);
+    expect(wraps[0].style.height).toBe("600px");
+    expect(surfaces[0].style.transform).toBe("scale(1)");
+    expect(hint.textContent).toBe("双击隐藏空白");
+
+    // 键盘 Enter 切换；隐藏状态下缩放 125% 时裁剪高度与位移按缩放换算
+    gaps[0].dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true }));
+    expect(scroll.classList.contains("openloom-fileviewer-word-hide-gap")).toBe(true);
+    const zoomSelect = container.querySelector<HTMLSelectElement>(".openloom-fileviewer-word-toolbar select")!;
+    zoomSelect.value = "1.25";
+    zoomSelect.dispatchEvent(new Event("change"));
+    expect(wraps[0].style.height).toBe("650px");
+    expect(surfaces[0].style.transform).toBe("translateY(-50px) scale(1.25)");
+    renderer.destroy?.();
+  });
+
+  it("文字样式：粗体 / 下划线 / 字号 / 斜体 / 高亮", () => {    const renderer = createWordRenderer(makeDoc(), makeHost(container));
     renderer.render();
     const textEls = Array.from(container.querySelectorAll<HTMLElement>(".openloom-fileviewer-word-text"));
     const bold = textEls.find(el => el.textContent === "粗体红色")!;
@@ -730,6 +784,53 @@ describe("createWordRenderer：EMF/WMF/TIFF 栅格化分支", () => {
     wrap.dispatchEvent(new MouseEvent("dblclick", { bubbles: true }));
     expect(coreMocks.openImageLightbox).toHaveBeenCalledTimes(1);
     renderer.destroy?.();
+    container.replaceChildren();
+  });
+
+  it("移动端双指缩放：按两指距离比例缩放页面，自定义比例同步到缩放下拉框", () => {
+    const renderer = createWordRenderer(makeDoc(), makeHost(container));
+    renderer.render();
+    const scroll = container.querySelector<HTMLElement>(".openloom-fileviewer-word-scroll")!;
+    const wrap = container.querySelector<HTMLElement>(".openloom-fileviewer-word-page-wrap")!;
+    const select = container.querySelector<HTMLSelectElement>("select")!;
+    expect(wrap.style.width).toBe("400px");
+    expect(select.value).toBe("1");
+
+    const touchEv = (type: string, touches: Array<{ clientX: number; clientY: number }>): Event => {
+      const ev = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(ev, "touches", { value: touches });
+      return ev;
+    };
+
+    // 两指距离 100 → 200：缩放 2 倍
+    scroll.dispatchEvent(touchEv("touchstart", [{ clientX: 100, clientY: 100 }, { clientX: 100, clientY: 200 }]));
+    const move = touchEv("touchmove", [{ clientX: 100, clientY: 50 }, { clientX: 100, clientY: 250 }]);
+    scroll.dispatchEvent(move);
+    expect(move.defaultPrevented).toBe(true);
+    expect(wrap.style.width).toBe("800px");
+    expect(select.value).toBe("__custom__");
+    expect(select.options[select.options.length - 1].textContent).toBe("200%");
+
+    // 继续张开到 8 倍，超过上限夹取到 4 倍
+    scroll.dispatchEvent(touchEv("touchmove", [{ clientX: 100, clientY: 0 }, { clientX: 100, clientY: 800 }]));
+    expect(wrap.style.width).toBe("1600px");
+    expect(select.options[select.options.length - 1].textContent).toBe("400%");
+
+    // 动态自定义项触发 change 不应把缩放重置为默认值
+    select.dispatchEvent(new Event("change", { bubbles: true }));
+    expect(wrap.style.width).toBe("1600px");
+
+    // 单指触摸不阻止默认滚动
+    const single = touchEv("touchstart", [{ clientX: 100, clientY: 100 }]);
+    scroll.dispatchEvent(single);
+    expect(single.defaultPrevented).toBe(false);
+
+    renderer.destroy?.();
+    // 销毁后双指触摸不再抛错或改变状态
+    expect(() => {
+      scroll.dispatchEvent(touchEv("touchstart", [{ clientX: 100, clientY: 100 }, { clientX: 100, clientY: 200 }]));
+      scroll.dispatchEvent(touchEv("touchmove", [{ clientX: 100, clientY: 50 }, { clientX: 100, clientY: 250 }]));
+    }).not.toThrow();
     container.replaceChildren();
   });
 });

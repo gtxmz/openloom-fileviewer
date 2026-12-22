@@ -34,6 +34,8 @@ import type {
 const TAB_PX = 48;
 /** 脚注区与正文之间的最小间距（含分隔线空间） */
 const NOTE_SEP_GAP = 10;
+/** 单倍行距的行框高与字号之比（贴近 Word 中文常用字体的单倍行高） */
+const LINE_HEIGHT_RATIO = 1.3;
 
 /* ============================ 输出模型 ============================ */
 
@@ -122,6 +124,10 @@ export interface PageLayout {
   widthPx?: number;
   /** 本页高度（px） */
   heightPx?: number;
+  /** 正文区上边界（px，隐藏页间空白时保留区域的起点，通常为页面上边距） */
+  contentTopPx?: number;
+  /** 正文区下边界（px，隐藏页间空白时保留区域的终点，通常为页面高度减下边距） */
+  contentBottomPx?: number;
 }
 
 export interface WordLayoutResult {
@@ -435,7 +441,7 @@ function layoutParagraphLines(
   const lineSpacingPt = p.lineSpacingPt;
   const mult = p.lineSpacing !== undefined && p.lineSpacing > 0 ? p.lineSpacing : 1;
   const lineHeightFor = (sizePx: number): number =>
-    lineSpacingPt !== undefined ? Math.max(2, ptToPx(lineSpacingPt)) : Math.max(2, sizePx * 1.2 * mult);
+    lineSpacingPt !== undefined ? Math.max(2, ptToPx(lineSpacingPt)) : Math.max(2, sizePx * LINE_HEIGHT_RATIO * mult);
 
   let curFrags: Frag[] = [];
   let curW = 0;
@@ -448,7 +454,7 @@ function layoutParagraphLines(
     let left = leftNow();
     let right = boxWidth - marginRight;
     if (wrap) {
-      const estH = Math.max(2, lineSpacingPt !== undefined ? ptToPx(lineSpacingPt) : defaultSizePx * 1.2 * mult);
+      const estH = Math.max(2, lineSpacingPt !== undefined ? ptToPx(lineSpacingPt) : defaultSizePx * LINE_HEIGHT_RATIO * mult);
       const band = wrap.query(wrap.yStart + accH, estH);
       const l = band.left - wrap.boxX;
       const r = band.right - wrap.boxX;
@@ -1267,7 +1273,7 @@ function emitParagraph(flow: Flow, p: DocParagraph): void {
   const estLineH =
     p.lineSpacingPt !== undefined
       ? Math.max(2, ptToPx(p.lineSpacingPt))
-      : Math.max(2, ptToPx(p.defaultSizePt ?? 10.5) * 1.2 * multVal);
+      : Math.max(2, ptToPx(p.defaultSizePt ?? 10.5) * LINE_HEIGHT_RATIO * multVal);
   if (spaceBefore > 0 && flow.pageDirty) {
     if (flow.y + spaceBefore + estLineH > flow.contentBottom + 0.5) flowNewPage(flow);
     else flow.y += spaceBefore;
@@ -1853,6 +1859,8 @@ function decoratePages(flow: Flow, doc: DocDocument, sections: DocSection[]): vo
     if (!meta) continue;
     const pageW = page.widthPx ?? flow.pageW;
     const pageH = page.heightPx ?? flow.pageH;
+    page.contentTopPx = Math.max(0, Math.min(pageH, meta.contentTop));
+    page.contentBottomPx = Math.max(page.contentTopPx, Math.min(pageH, meta.contentBottom));
 
     // 分栏分隔线
     if (meta.columns.num > 1 && meta.columns.sep) {

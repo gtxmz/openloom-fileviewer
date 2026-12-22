@@ -12,7 +12,7 @@ import {
 import type { DocBlock, DocDocument, DocParagraph, DocSection, DocTable, DocTableCell, DocTextBox } from "../model";
 
 const SIZE = 10.5;
-const LINE_H = ptToPx(SIZE) * 1.2; // 14 * 1.2 = 16.8
+const LINE_H = ptToPx(SIZE) * 1.3; // 14 * 1.3 = 18.2
 
 function run(text: string) {
   return { text, sizePt: SIZE, color: "#000000" };
@@ -66,7 +66,7 @@ describe("layoutDocument：基础流式排版", () => {
     expect(res.pageHeightPx).toBe(300);
   });
 
-  it("单段落：从版心左上角开始，行高 = 字号px * 1.2", () => {
+  it("单段落：从版心左上角开始，行高 = 字号px * 1.3", () => {
     const res = layoutDocument(makeDoc([P()]));
     const items = textItems(res.pages[0]);
     expect(items).toHaveLength(1);
@@ -75,6 +75,12 @@ describe("layoutDocument：基础流式排版", () => {
     expect(items[0].h).toBeCloseTo(LINE_H, 1);
     expect(items[0].sizePx).toBeCloseTo(14, 1);
     expect(items[0].text).toBe("文字");
+  });
+
+  it("每页记录正文区上下边界（隐藏页间空白的裁剪范围）", () => {
+    const res = layoutDocument(makeDoc([P()], { marginTopPx: 30, marginBottomPx: 50 }));
+    expect(res.pages[0].contentTopPx).toBe(30);
+    expect(res.pages[0].contentBottomPx).toBe(250);
   });
 
   it("超宽文本折行，行数正确", () => {
@@ -116,11 +122,11 @@ describe("layoutDocument：基础流式排版", () => {
     for (let i = 0; i < 20; i++) blocks.push(P({ runs: [run(`第${i}段`)] }));
     const res = layoutDocument(makeDoc(blocks));
     expect(res.pages).toHaveLength(2);
-    // 每页 13 行（13 * 16.8 = 218.4 ≤ 220）
+    // 每页 12 行（12 * 18.2 = 218.4 ≤ 220）
     const p0 = textItems(res.pages[0]);
     const p1 = textItems(res.pages[1]);
-    expect(p0.length).toBe(13);
-    expect(p1.length).toBe(7);
+    expect(p0.length).toBe(12);
+    expect(p1.length).toBe(8);
     expect(p1[0].y).toBeCloseTo(40, 1);
   });
 
@@ -368,16 +374,16 @@ describe("layoutDocument：分栏", () => {
     );
     expect(res.pages).toHaveLength(2);
     const p0 = textItems(res.pages[0]);
-    // 栏宽 150 → 每行 10 字；栏高 220 → 每栏 13 行
-    expect(p0).toHaveLength(26);
+    // 栏宽 150 → 每行 10 字；栏高 220 → 每栏 12 行
+    expect(p0).toHaveLength(24);
     expect(p0[0].x).toBeCloseTo(40, 1);
     expect(p0[0].y).toBeCloseTo(40, 1);
-    expect(p0[12].x).toBeCloseTo(40, 1);
-    expect(p0[13].x).toBeCloseTo(210, 1);
-    expect(p0[13].y).toBeCloseTo(40, 1);
-    expect(p0[12].text.length).toBe(10);
+    expect(p0[11].x).toBeCloseTo(40, 1);
+    expect(p0[12].x).toBeCloseTo(210, 1);
+    expect(p0[12].y).toBeCloseTo(40, 1);
+    expect(p0[11].text.length).toBe(10);
     const p1 = textItems(res.pages[1]);
-    expect(p1).toHaveLength(4);
+    expect(p1).toHaveLength(6);
     expect(p1[0].x).toBeCloseTo(40, 1);
     expect(p1[0].y).toBeCloseTo(40, 1);
   });
@@ -500,7 +506,7 @@ describe("layoutDocument：文本框", () => {
     expect(inner).toHaveLength(1);
     expect(inner[0].text).toBe("框内文字");
     expect(inner[0].x).toBeCloseTo(8, 1);
-    // innerH = 80 - 4 - 4 = 72；内容高 16.8 → top = 4 + (72 - 16.8) / 2 = 31.6
+    // innerH = 80 - 4 - 4 = 72；内容高 18.2 → top = 4 + (72 - 18.2) / 2 ≈ 30.9
     expect(inner[0].y).toBeCloseTo(4 + (72 - LINE_H) / 2, 1);
     // 框内文字不重复出现在页面顶层；后续文字紧随文本框之后
     const topTexts = textItems(page);
