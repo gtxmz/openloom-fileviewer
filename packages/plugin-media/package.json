@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-media",
-  "version": "0.0.1",
+  "version": "0.0.3",
   "description": "OpenLoom FileViewer 媒体插件：音频与视频文件只读播放",
   "type": "module",
   "license": "Apache-2.0",
@@ -15,7 +15,9 @@
     "./worker": "./dist/worker.js",
     "./package.json": "./package.json"
   },
-  "files": ["dist"],
+  "files": [
+    "dist"
+  ],
   "publishConfig": {
     "registry": "https://registry.npmjs.org/"
   },

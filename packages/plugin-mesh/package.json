@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-mesh",
-  "version": "0.0.1",
+  "version": "0.0.3",
   "description": "OpenLoom FileViewer 三维模型插件：只读几何解析与 WebGL 交互查看",
   "type": "module",
   "license": "Apache-2.0",

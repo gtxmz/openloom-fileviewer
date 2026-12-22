@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-xps",
-  "version": "0.0.1",
+  "version": "0.0.3",
   "description": "OpenLoom FileViewer XPS 插件：固定文档只读预览（自研解析与 Canvas 渲染）",
   "type": "module",
   "license": "Apache-2.0",

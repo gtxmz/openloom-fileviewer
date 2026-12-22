@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-sqlite",
-  "version": "0.0.1",
+  "version": "0.0.3",
   "description": "OpenLoom FileViewer SQLite 插件：SQLite 数据库文件只读浏览",
   "type": "module",
   "license": "Apache-2.0",

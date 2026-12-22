@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-word",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "OpenLoom FileViewer 文档插件：文字文档只读预览（流式文档模型 + 排版引擎 + 分页 DOM 渲染器）",
   "type": "module",
   "license": "Apache-2.0",

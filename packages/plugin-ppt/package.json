@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-ppt",
-  "version": "0.0.2",
+  "version": "0.0.3",
   "description": "OpenLoom FileViewer 幻灯片插件：演示文稿只读预览（演示文稿模型 + Canvas 渲染器）",
   "type": "module",
   "license": "Apache-2.0",
