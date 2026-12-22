@@ -42,7 +42,7 @@ function ensureStyle(): void {
 .openloom-fileviewer-email-meta-item { display:inline-flex; align-items:baseline; min-width:0; max-width:100%; }
 .openloom-fileviewer-email-meta-label { flex:0 0 auto; color:#98a2b3; }
 .openloom-fileviewer-email-meta-value { min-width:0; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.openloom-fileviewer-email-body { flex:1 1 auto; min-height:0; overflow:auto; display:flex; flex-direction:column; gap:12px; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; }
+.openloom-fileviewer-email-body { flex:1 1 auto; min-height:0; overflow:auto; display:flex; flex-direction:column; gap:12px; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; touch-action:pan-x pan-y; }
 .openloom-fileviewer-email-content { width:100%; max-width:820px; margin:0 auto; box-sizing:border-box; background:#fff; border:1px solid #dfe3ea; border-radius:8px; box-shadow:0 1px 2px rgba(16,24,40,0.05); overflow:hidden; }
 .openloom-fileviewer-email-pre { margin:0; padding:20px 24px; color:#1c2430; font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace; font-size:13px; line-height:1.65; white-space:pre-wrap; word-break:break-word; overflow-wrap:anywhere; }
 .openloom-fileviewer-email-html { flex:1 1 auto; min-height:420px; display:flex; flex-direction:column; }
@@ -63,10 +63,10 @@ function ensureStyle(): void {
   .openloom-fileviewer-email-body { padding:8px; gap:8px; }
   .openloom-fileviewer-email-pre { padding:12px 14px; font-size:12px; }
   .openloom-fileviewer-email-html, .openloom-fileviewer-email-frame { min-height:320px; }
-  .openloom-fileviewer-email-attachment-download { height:34px; padding:0 14px; font-size:13px; }
+  .openloom-fileviewer-email-attachment-download { height:30px; padding:0 10px; font-size:13px; }
 }
 @media (pointer: coarse) {
-  .openloom-fileviewer-email-attachment-download { min-height:38px; }
+  .openloom-fileviewer-email-attachment-download { min-height:32px; }
 }
 `;
   document.head.appendChild(style);

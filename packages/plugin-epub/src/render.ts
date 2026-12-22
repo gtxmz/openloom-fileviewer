@@ -61,7 +61,7 @@ function ensureStyle(): void {
 .openloom-fileviewer-epub-btn:hover:not(:disabled) { border-color:#1a6dff; color:#1a6dff; background:#eaf1ff; }
 .openloom-fileviewer-epub-btn:disabled { opacity:0.45; cursor:default; }
 .openloom-fileviewer-epub-counter { flex:0 0 auto; margin-left:auto; color:#667085; font-size:12px; white-space:nowrap; }
-.openloom-fileviewer-epub-viewer { flex:1 1 auto; min-height:0; overflow:auto; padding:24px 16px 40px; box-sizing:border-box; background:#f2f1ed; -webkit-overflow-scrolling:touch; }
+.openloom-fileviewer-epub-viewer { flex:1 1 auto; min-height:0; overflow:auto; padding:24px 16px 40px; box-sizing:border-box; background:#f2f1ed; -webkit-overflow-scrolling:touch; touch-action:pan-x pan-y; }
 .openloom-fileviewer-epub-page { max-width:760px; margin:0 auto; padding:44px 52px 56px; box-sizing:border-box; background:#fffdf9; border:1px solid #e6e1d8; border-radius:6px; box-shadow:0 1px 3px rgba(16,24,40,0.08), 0 8px 24px rgba(16,24,40,0.06); font-family:Georgia,"Times New Roman","Songti SC","SimSun","Microsoft YaHei",serif; color:#26221b; font-size:17px; line-height:1.85; word-wrap:break-word; overflow-wrap:break-word; }
 .openloom-fileviewer-epub-chapter-title { margin:0 0 22px; padding-bottom:14px; border-bottom:1px solid #e9e3d8; font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif; font-size:23px; font-weight:700; line-height:1.4; color:#1f1b16; text-align:center; }
 .openloom-fileviewer-epub-content p { margin:0 0 1em; }
@@ -93,15 +93,15 @@ function ensureStyle(): void {
   .openloom-fileviewer-epub-toolbar { padding:2px 8px; font-size:13px; }
   .openloom-fileviewer-epub-toolbar > * { margin:3px 6px 3px 0; }
   .openloom-fileviewer-epub-book-title { max-width:32%; font-size:13px; }
-  .openloom-fileviewer-epub-select { max-width:150px; height:34px; font-size:13px; }
-  .openloom-fileviewer-epub-btn { height:34px; padding:0 10px; font-size:13px; }
+  .openloom-fileviewer-epub-select { max-width:150px; height:30px; font-size:13px; }
+  .openloom-fileviewer-epub-btn { height:30px; padding:0 10px; font-size:13px; }
   .openloom-fileviewer-epub-viewer { padding:10px 8px 24px; }
   .openloom-fileviewer-epub-page { padding:22px 16px 30px; font-size:16px; line-height:1.8; border-radius:4px; }
   .openloom-fileviewer-epub-chapter-title { margin-bottom:16px; padding-bottom:10px; font-size:19px; }
 }
 @media (pointer: coarse) {
-  .openloom-fileviewer-epub-btn { min-height:38px; }
-  .openloom-fileviewer-epub-select { min-height:38px; }
+  .openloom-fileviewer-epub-btn { min-height:32px; }
+  .openloom-fileviewer-epub-select { min-height:32px; }
 }
 `;
   document.head.appendChild(style);

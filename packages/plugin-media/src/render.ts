@@ -15,7 +15,7 @@ function ensureStyle(): void {
 .openloom-fileviewer-media { position:relative; display:flex; flex-direction:column; width:100%; height:100%; min-height:0; background:#14181f; color:#e6edf3; font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif; box-sizing:border-box; }
 .openloom-fileviewer-media-toolbar { flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap; padding:6px 14px; background:#1b212b; border-bottom:1px solid #2a323f; font-size:12px; line-height:1.3; color:#9aa7b8; -webkit-user-select:none; user-select:none; box-sizing:border-box; }
 .openloom-fileviewer-media-info { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; letter-spacing:0.02em; }
-.openloom-fileviewer-media-body { flex:1 1 auto; min-height:0; display:flex; align-items:center; justify-content:center; padding:24px; box-sizing:border-box; overflow:auto; }
+.openloom-fileviewer-media-body { flex:1 1 auto; min-height:0; display:flex; align-items:center; justify-content:center; padding:24px; box-sizing:border-box; overflow:auto; touch-action:pan-x pan-y; }
 .openloom-fileviewer-media-card { width:100%; max-width:560px; padding:20px 20px 22px; border-radius:14px; background:#1b212b; border:1px solid #2a323f; box-shadow:0 10px 30px rgba(0,0,0,0.35); box-sizing:border-box; }
 .openloom-fileviewer-media-card-title { margin:0 0 14px; font-size:14px; font-weight:600; color:#e6edf3; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
 .openloom-fileviewer-media-audio { display:block; width:100%; }

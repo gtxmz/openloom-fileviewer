@@ -26,7 +26,7 @@ const STYLE_TEXT = `
 .openloom-fileviewer-notebook-info-item { display:inline-flex; align-items:baseline; min-width:0; max-width:100%; white-space:nowrap; }
 .openloom-fileviewer-notebook-toolbar button, .openloom-fileviewer-notebook-toolbar select { height:28px; padding:0 10px; box-sizing:border-box; border:1px solid #dfe3ea; border-radius:5px; background:#fff; color:#1c2430; font-size:12px; line-height:1; cursor:pointer; }
 .openloom-fileviewer-notebook-toolbar button:hover, .openloom-fileviewer-notebook-toolbar select:hover { border-color:#1a6dff; color:#1a6dff; background:#eaf1ff; }
-.openloom-fileviewer-notebook-body { flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; }
+.openloom-fileviewer-notebook-body { flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; touch-action:pan-x pan-y; }
 .openloom-fileviewer-notebook-cells { display:flex; flex-direction:column; gap:12px; width:100%; max-width:1080px; margin:0 auto; }
 .openloom-fileviewer-notebook-cell { position:relative; box-sizing:border-box; background:#fff; border:1px solid #dfe3ea; border-radius:8px; box-shadow:0 1px 2px rgba(16,24,40,0.05); overflow:hidden; }
 .openloom-fileviewer-notebook-cell.is-markdown { padding:14px 18px; }
@@ -101,7 +101,7 @@ const STYLE_TEXT = `
 .openloom-fileviewer-notebook-empty { display:flex; align-items:center; justify-content:center; min-height:160px; color:#98a2b3; font-size:13px; text-align:center; }
 @media (max-width: 640px) {
   .openloom-fileviewer-notebook-toolbar { padding:6px 10px; font-size:13px; }
-  .openloom-fileviewer-notebook-toolbar button, .openloom-fileviewer-notebook-toolbar select { height:34px; font-size:13px; }
+  .openloom-fileviewer-notebook-toolbar button, .openloom-fileviewer-notebook-toolbar select { height:30px; font-size:13px; }
   .openloom-fileviewer-notebook-body { padding:8px; }
   .openloom-fileviewer-notebook-cell.is-markdown { padding:10px 12px; }
   .openloom-fileviewer-notebook-prompt { width:56px; padding-left:8px; font-size:11px; }
@@ -110,7 +110,7 @@ const STYLE_TEXT = `
   .openloom-fileviewer-notebook-output { padding:8px 10px; }
 }
 @media (pointer: coarse) {
-  .openloom-fileviewer-notebook-toolbar button, .openloom-fileviewer-notebook-toolbar select { min-height:38px; }
+  .openloom-fileviewer-notebook-toolbar button, .openloom-fileviewer-notebook-toolbar select { min-height:32px; }
 }
 `;
 

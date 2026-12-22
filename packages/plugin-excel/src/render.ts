@@ -2251,7 +2251,8 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
         overflow: "auto",
         boxSizing: "border-box",
         "-webkit-overflow-scrolling": "touch",
-        "overscroll-behavior-x": "none"
+        "overscroll-behavior-x": "none",
+        touchAction: "pan-x pan-y"
       });
       gridArea.appendChild(scrollEl);
 

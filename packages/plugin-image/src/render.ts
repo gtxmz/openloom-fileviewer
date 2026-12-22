@@ -45,14 +45,14 @@ function ensureStyle(): void {
 @media (max-width: 640px) {
   .openloom-fileviewer-image-toolbar { padding:2px 8px 2px 4px; font-size:13px; }
   .openloom-fileviewer-image-toolbar > * { margin:3px 6px 3px 0; }
-  .openloom-fileviewer-image-toolbar button { height:34px; padding:0 12px; font-size:13px; }
-  .openloom-fileviewer-image-toolbar select { height:34px; font-size:13px; }
+  .openloom-fileviewer-image-toolbar button { height:30px; padding:0 10px; font-size:13px; }
+  .openloom-fileviewer-image-toolbar select { height:30px; font-size:13px; }
   .openloom-fileviewer-image-scroll { padding:8px; }
   .openloom-fileviewer-image-hint { display:none; }
 }
 @media (pointer: coarse) {
-  .openloom-fileviewer-image-toolbar button { min-height:38px; }
-  .openloom-fileviewer-image-toolbar select { min-height:38px; }
+  .openloom-fileviewer-image-toolbar button { min-height:32px; }
+  .openloom-fileviewer-image-toolbar select { min-height:32px; }
 }
 `;
   document.head.appendChild(style);

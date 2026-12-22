@@ -17,7 +17,7 @@ function ensureStyle(): void {
   style.id = STYLE_ID;
   style.textContent = `
 .openloom-fileviewer-font { position:relative; display:flex; flex-direction:column; width:100%; height:100%; min-height:0; background:#e9edf2; color:#1c2430; font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif; font-size:13px; line-height:1.4; box-sizing:border-box; overflow:hidden; }
-.openloom-fileviewer-font-body { flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; overscroll-behavior-x:none; }
+.openloom-fileviewer-font-body { flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; overscroll-behavior-x:none; touch-action:pan-x pan-y; }
 .openloom-fileviewer-font-section { max-width:960px; margin:0 auto 14px; padding:14px 16px; background:#fff; border:1px solid #dfe3ea; border-radius:8px; box-shadow:0 1px 2px rgba(16,24,40,0.05); box-sizing:border-box; }
 .openloom-fileviewer-font-heading { margin:0 0 10px; font-size:12px; font-weight:600; letter-spacing:0.03em; color:#667085; text-transform:uppercase; }
 .openloom-fileviewer-font-title { margin:0 0 12px; font-size:20px; font-weight:600; color:#101828; word-break:break-word; }
@@ -43,13 +43,13 @@ function ensureStyle(): void {
   .openloom-fileviewer-font-body { padding:8px; }
   .openloom-fileviewer-font-section { padding:10px 10px; margin-bottom:10px; }
   .openloom-fileviewer-font-title { font-size:17px; }
-  .openloom-fileviewer-font-input { height:38px; font-size:14px; }
+  .openloom-fileviewer-font-input { height:32px; font-size:13px; }
   .openloom-fileviewer-font-sample { font-size:22px; }
   .openloom-fileviewer-font-cells { grid-template-columns:repeat(auto-fill, minmax(56px, 1fr)); gap:4px; }
   .openloom-fileviewer-font-key { width:92px; }
 }
 @media (pointer: coarse) {
-  .openloom-fileviewer-font-input { min-height:40px; }
+  .openloom-fileviewer-font-input { min-height:32px; }
 }
 `;
   document.head.appendChild(style);

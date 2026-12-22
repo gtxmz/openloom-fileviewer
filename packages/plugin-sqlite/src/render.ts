@@ -29,7 +29,7 @@ function ensureStyle(): void {
 .openloom-fileviewer-sqlite-pagebtn:disabled { opacity:0.45; cursor:default; }
 .openloom-fileviewer-sqlite-pageinfo { padding:0 8px; color:#667085; white-space:nowrap; }
 .openloom-fileviewer-sqlite-body { flex:1 1 auto; min-height:0; display:flex; flex-direction:column; overflow:hidden; }
-.openloom-fileviewer-sqlite-wrap { flex:1 1 auto; min-height:0; overflow:auto; background:#fff; -webkit-overflow-scrolling:touch; }
+.openloom-fileviewer-sqlite-wrap { flex:1 1 auto; min-height:0; overflow:auto; background:#fff; -webkit-overflow-scrolling:touch; touch-action:pan-x pan-y; }
 .openloom-fileviewer-sqlite-table { border-collapse:separate; border-spacing:0; font-family:"SFMono-Regular",Consolas,"Liberation Mono",Menlo,"Courier New",monospace; font-size:12px; color:#1c2430; white-space:pre; }
 .openloom-fileviewer-sqlite-table th, .openloom-fileviewer-sqlite-table td { padding:4px 10px; border-bottom:1px solid #eef1f5; border-right:1px solid #eef1f5; text-align:left; vertical-align:top; }
 .openloom-fileviewer-sqlite-table th { position:sticky; top:0; z-index:1; background:#f5f7fa; font-weight:600; border-bottom:1px solid #dfe3ea; }
@@ -42,15 +42,15 @@ function ensureStyle(): void {
 @media (max-width: 640px) {
   .openloom-fileviewer-sqlite-toolbar { padding:2px 8px 2px 4px; font-size:13px; }
   .openloom-fileviewer-sqlite-toolbar > * { margin:3px 6px 3px 0; }
-  .openloom-fileviewer-sqlite-select { height:34px; font-size:13px; max-width:180px; }
+  .openloom-fileviewer-sqlite-select { height:30px; font-size:13px; max-width:180px; }
   .openloom-fileviewer-sqlite-info { margin-left:0; }
   .openloom-fileviewer-sqlite-tableinfo { margin-left:0; }
-  .openloom-fileviewer-sqlite-pagebtn { height:34px; font-size:13px; }
+  .openloom-fileviewer-sqlite-pagebtn { height:30px; font-size:13px; }
   .openloom-fileviewer-sqlite-table th, .openloom-fileviewer-sqlite-table td { padding:4px 8px; }
 }
 @media (pointer: coarse) {
-  .openloom-fileviewer-sqlite-select { min-height:38px; }
-  .openloom-fileviewer-sqlite-pagebtn { min-height:38px; }
+  .openloom-fileviewer-sqlite-select { min-height:32px; }
+  .openloom-fileviewer-sqlite-pagebtn { min-height:32px; }
 }
 `;
   document.head.appendChild(style);

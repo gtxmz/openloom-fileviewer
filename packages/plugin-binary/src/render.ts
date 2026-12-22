@@ -27,7 +27,7 @@ function ensureStyle(): void {
   style.id = STYLE_ID;
   style.textContent = `
 .openloom-fileviewer-binary { position:relative; display:flex; flex-direction:column; width:100%; height:100%; min-height:0; background:#e9edf2; color:#1c2430; font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif; box-sizing:border-box; }
-.openloom-fileviewer-binary-body { flex:1 1 auto; min-height:0; overflow:auto; padding:20px; box-sizing:border-box; -webkit-overflow-scrolling:touch; }
+.openloom-fileviewer-binary-body { flex:1 1 auto; min-height:0; overflow:auto; padding:20px; box-sizing:border-box; -webkit-overflow-scrolling:touch; touch-action:pan-x pan-y; }
 .openloom-fileviewer-binary-card { max-width:760px; margin:0 auto; background:#fff; border:1px solid #dfe3ea; border-radius:10px; box-shadow:0 1px 3px rgba(16,24,40,0.08), 0 6px 18px rgba(16,24,40,0.06); overflow:hidden; }
 .openloom-fileviewer-binary-header { display:flex; align-items:center; flex-wrap:wrap; padding:14px 18px; background:#f8fafc; border-bottom:1px solid #e6eaf0; }
 .openloom-fileviewer-binary-kind { flex:0 0 auto; margin-right:10px; padding:2px 8px; border-radius:4px; background:#1c2430; color:#fff; font-size:11px; font-weight:600; line-height:1.5; letter-spacing:0.04em; }

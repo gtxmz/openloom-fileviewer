@@ -38,7 +38,7 @@ function ensureStyle(): void {
 .openloom-fileviewer-archive-summary { flex:0 0 auto; display:flex; align-items:center; flex-wrap:wrap; padding:10px 12px; border-bottom:1px solid #e6eaf0; font-size:12px; color:#667085; line-height:1.3; }
 .openloom-fileviewer-archive-format { display:inline-block; margin-right:8px; padding:1px 6px; border-radius:4px; background:#eaf1ff; color:#1a6dff; font-size:11px; font-weight:600; letter-spacing:0.02em; }
 .openloom-fileviewer-archive-stat { margin-right:10px; white-space:nowrap; }
-.openloom-fileviewer-archive-tree { flex:1 1 auto; min-height:0; overflow:auto; padding:6px 0; -webkit-overflow-scrolling:touch; }
+.openloom-fileviewer-archive-tree { flex:1 1 auto; min-height:0; overflow:auto; padding:6px 0; -webkit-overflow-scrolling:touch; touch-action:pan-x pan-y; }
 .openloom-fileviewer-archive-tree::-webkit-scrollbar { width:10px; height:10px; }
 .openloom-fileviewer-archive-tree::-webkit-scrollbar-track { background:transparent; }
 .openloom-fileviewer-archive-tree::-webkit-scrollbar-thumb { background:#cbd5e1; border:2px solid #f8fafc; border-radius:6px; }
