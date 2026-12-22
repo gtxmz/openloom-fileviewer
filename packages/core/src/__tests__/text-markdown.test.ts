@@ -13,6 +13,12 @@ import {
   type TextDoc
 } from "../index";
 
+const linkConfirmMock = vi.hoisted(() => vi.fn());
+vi.mock("../render/linkConfirm", async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, openExternalLinkConfirm: linkConfirmMock };
+});
+
 function toBuf(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
@@ -90,7 +96,7 @@ describe("Markdown 安全渲染器", () => {
     expect(p.querySelector("strong em")?.textContent).toBe("粗斜");
     const link = p.querySelector("a") as HTMLAnchorElement;
     expect(link.getAttribute("href")).toBe("https://example.com");
-    expect(link.getAttribute("target")).toBe("_blank");
+    expect(link.getAttribute("target")).toBeNull();
     expect(link.getAttribute("rel")).toBe("noopener noreferrer");
     expect(link.textContent).toBe("链接");
 
@@ -158,7 +164,7 @@ describe("Markdown 安全渲染器", () => {
     expect(anchor?.textContent).toBe("anchor");
     expect(links.find(a => a.getAttribute("href") === "mailto:a@b.com")).toBeTruthy();
     const auto = links.find(a => a.getAttribute("href") === "https://example.com/auto");
-    expect(auto?.getAttribute("target")).toBe("_blank");
+    expect(auto?.getAttribute("target")).toBeNull();
     expect(root.textContent).toContain("bad");
     expect(root.textContent).toContain("bad2");
 
@@ -168,6 +174,25 @@ describe("Markdown 安全渲染器", () => {
     expect(images[0].querySelector("a")?.getAttribute("href")).toBe("https://example.com/a.png");
     expect(images[1].textContent).toContain("坏图");
     expect(images[1].querySelector("a")).toBeNull();
+  });
+
+  it("点击外部链接阻止默认跳转并弹出确认框，内部锚点不拦截", () => {
+    linkConfirmMock.mockClear();
+    const { root } = renderMarkdownToElement("[外部](https://example.com/page) [锚点](#sec)");
+    document.body.appendChild(root);
+    const ext = root.querySelector<HTMLAnchorElement>('a[href="https://example.com/page"]')!;
+    const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+    ext.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(linkConfirmMock).toHaveBeenCalledTimes(1);
+    expect(linkConfirmMock).toHaveBeenCalledWith({ url: "https://example.com/page" });
+
+    const anchor = root.querySelector<HTMLAnchorElement>('a[href="#sec"]')!;
+    const ev2 = new MouseEvent("click", { bubbles: true, cancelable: true });
+    anchor.dispatchEvent(ev2);
+    expect(ev2.defaultPrevented).toBe(false);
+    expect(linkConfirmMock).toHaveBeenCalledTimes(1);
+    root.remove();
   });
 
   it("超过 maxChars 时按边界截断并标记 truncated", () => {

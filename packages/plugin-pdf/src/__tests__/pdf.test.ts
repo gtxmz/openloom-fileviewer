@@ -197,6 +197,43 @@ describe("parsePdf 结构", () => {
   });
 });
 
+describe("parsePdf 链接注释", () => {
+  it("解析 Link 注释的 /A /URI 与老式 /URI，过滤非法协议并忽略非 URI 动作", () => {
+    const pdf = buildPdf([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+      "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >>",
+      "<< /Type /Annot /Subtype /Link /Rect [10 20 110 60] /A << /S /URI /URI (https://example.com/a) >> >>",
+      "<< /Type /Annot /Subtype /Link /Rect [50 90 30 40] /A << /S /URI /URI (mailto:a@b.com) >> >>",
+      "<< /Type /Annot /Subtype /Link /Rect [0 0 50 50] /A << /S /URI /URI (javascript:alert(1)) >> >>",
+      "<< /Type /Annot /Subtype /Link /Rect [0 50 50 100] /A << /S /GoTo /D [3 0 R /Fit] >> >>",
+      "<< /Type /Annot /Subtype /Link /Rect [60 10 160 30] /URI (http://legacy.example/x) >>",
+      "<< /Type /Annot /Subtype /Text /Rect [0 0 10 10] /Contents (note) >>"
+    ]);
+    const { doc, warns } = parse(pdf);
+    expect(warns).toEqual([]);
+    expect(doc.pages[0].links).toEqual([
+      { rect: [10, 20, 110, 60], url: "https://example.com/a" },
+      { rect: [30, 40, 50, 90], url: "mailto:a@b.com" },
+      { rect: [60, 10, 160, 30], url: "http://legacy.example/x" }
+    ]);
+    expect(() => structuredClone(doc)).not.toThrow();
+  });
+
+  it("无链接或注释损坏时页面省略 links 字段且不告警", () => {
+    const pdf = buildPdf([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+      "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>",
+      "<< /Type /Annot /Subtype /Link /Rect [10 10] /A << /S /URI /URI (https://bad-rect.example/) >> >>",
+      "<< /Type /Annot /Subtype /Link /Rect [0 0 20 20] /A << /S /URI /URI (data:text/html,x) >> >>"
+    ]);
+    const { doc, warns } = parse(pdf);
+    expect(warns).toEqual([]);
+    expect(doc.pages[0].links).toBeUndefined();
+  });
+});
+
 describe("parsePdf 错误分支", () => {
   it("空数据 / 太短抛 CORRUPT", () => {
     expectError(() => parse(bufOf("")), "CORRUPT");

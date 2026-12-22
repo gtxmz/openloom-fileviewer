@@ -9,7 +9,8 @@ const coreMocks = vi.hoisted(() => ({
   renderMetafileToCanvas: vi.fn(),
   decodeTiff: vi.fn(),
   rasterToCanvas: vi.fn(),
-  openImageLightbox: vi.fn()
+  openImageLightbox: vi.fn(),
+  openExternalLinkConfirm: vi.fn()
 }));
 
 vi.mock("@open-loom.com/fileviewer-core", async importOriginal => {
@@ -17,6 +18,7 @@ vi.mock("@open-loom.com/fileviewer-core", async importOriginal => {
   return {
     ...actual,
     openImageLightbox: coreMocks.openImageLightbox,
+    openExternalLinkConfirm: coreMocks.openExternalLinkConfirm,
     renderMetafileToCanvas: coreMocks.renderMetafileToCanvas,
     decodeTiff: coreMocks.decodeTiff,
     rasterToCanvas: coreMocks.rasterToCanvas,
@@ -300,15 +302,21 @@ describe("createWordRenderer", () => {
     expect(hlCss.includes("ffff00") || /255,\s*255,\s*0/.test(hlCss)).toBe(true);
   });
 
-  it("超链接渲染为 a 标签，上标用内嵌 span", () => {
+  it("超链接渲染为 a 标签，点击弹出确认框而非直接跳转；上标用内嵌 span", () => {
+    coreMocks.openExternalLinkConfirm.mockClear();
     const renderer = createWordRenderer(makeDoc(), makeHost(container));
     renderer.render();
     const a = container.querySelector<HTMLAnchorElement>(".openloom-fileviewer-word-text a");
     expect(a).not.toBeNull();
     expect(a!.getAttribute("href")).toBe("https://example.com/");
-    expect(a!.getAttribute("target")).toBe("_blank");
+    expect(a!.getAttribute("target")).toBeNull();
     expect(a!.getAttribute("rel")).toBe("noopener noreferrer");
     expect(a!.textContent).toBe("链接");
+    const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+    a!.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(coreMocks.openExternalLinkConfirm).toHaveBeenCalledTimes(1);
+    expect(coreMocks.openExternalLinkConfirm).toHaveBeenCalledWith({ url: "https://example.com/" });
     const sup = Array.from(container.querySelectorAll<HTMLElement>(".openloom-fileviewer-word-text span")).find(
       el => el.textContent === "上标"
     )!;

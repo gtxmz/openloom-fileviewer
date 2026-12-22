@@ -1,8 +1,19 @@
 // @vitest-environment jsdom
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import type { RenderHost } from "@open-loom.com/fileviewer-core";
 import type { EmailDoc } from "../model";
 import { createEmailRenderer } from "../render";
+
+const emailLinkMock = vi.hoisted(() => vi.fn());
+vi.mock("@open-loom.com/fileviewer-core", async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, openExternalLinkConfirm: emailLinkMock };
+});
+
+afterEach(() => {
+  emailLinkMock.mockClear();
+  document.body.innerHTML = "";
+});
 
 interface HostBundle {
   host: RenderHost;
@@ -86,12 +97,14 @@ describe("email 插件渲染", () => {
     const iframe = container.querySelector("iframe.openloom-fileviewer-email-frame");
     expect(iframe).not.toBeNull();
     expect(iframe?.hasAttribute("sandbox")).toBe(true);
-    expect(iframe?.getAttribute("sandbox")).toBe("");
+    expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
     const srcdoc = iframe?.getAttribute("srcdoc") ?? "";
     expect(srcdoc).toContain("Content-Security-Policy");
     expect(srcdoc).toContain("default-src 'none'");
     expect(srcdoc).toContain("img-src data:");
     expect(srcdoc).toContain("style-src 'unsafe-inline'");
+    expect(srcdoc).toContain("script-src 'nonce-");
+    expect(srcdoc).toContain("openloom-fileviewer-email-link");
     expect(srcdoc).toContain("<p>你好</p>");
     expect(srcdoc).toContain("data:image/png;base64,iVBORw0KGgo=");
     expect(srcdoc).not.toContain("cid:logo@example.com");
@@ -99,6 +112,37 @@ describe("email 插件渲染", () => {
     expect(srcdoc).not.toContain("http:");
     expect(srcdoc).not.toContain("https:");
     expect(container.querySelector("pre.openloom-fileviewer-email-pre")).toBeNull();
+  });
+
+  it("HTML 正文链接消息经来源与协议校验后弹出确认框，销毁后不再响应", async () => {
+    const { host, container } = makeHost();
+    const renderer = createEmailRenderer(
+      baseDoc({ bodyKind: "html", bodyHtml: '<a href="https://example.com/mail-link">访问</a>' }),
+      host
+    );
+    await renderer.render();
+    const iframe = container.querySelector<HTMLIFrameElement>("iframe.openloom-fileviewer-email-frame");
+    expect(iframe).not.toBeNull();
+    const frameWindow = iframe?.contentWindow;
+    expect(frameWindow).not.toBeNull();
+    const send = (source: MessageEventSource | null, data: unknown): void => {
+      window.dispatchEvent(new MessageEvent("message", { data, source } as MessageEventInit));
+    };
+    // 非 iframe 来源被忽略
+    send(window, { type: "openloom-fileviewer-email-link", url: "https://example.com/forged" });
+    // 类型不符被忽略
+    send(frameWindow ?? null, { type: "other", url: "https://example.com/mail-link" });
+    // 非法协议被忽略
+    send(frameWindow ?? null, { type: "openloom-fileviewer-email-link", url: "javascript:alert(1)" });
+    expect(emailLinkMock).not.toHaveBeenCalled();
+
+    send(frameWindow ?? null, { type: "openloom-fileviewer-email-link", url: "https://example.com/mail-link" });
+    expect(emailLinkMock).toHaveBeenCalledTimes(1);
+    expect(emailLinkMock).toHaveBeenCalledWith({ url: "https://example.com/mail-link" });
+
+    renderer.destroy?.();
+    send(frameWindow ?? null, { type: "openloom-fileviewer-email-link", url: "https://example.com/mail-link" });
+    expect(emailLinkMock).toHaveBeenCalledTimes(1);
   });
 
   it("附件区列出附件并提供下载链接，resolve 失败时告警", async () => {

@@ -1,8 +1,14 @@
 // @vitest-environment jsdom
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { RenderHost } from "@open-loom.com/fileviewer-core";
 import type { EpubDoc } from "../model";
 import { createEpubRenderer } from "../render";
+
+const epubLinkMock = vi.hoisted(() => vi.fn());
+vi.mock("@open-loom.com/fileviewer-core", async importOriginal => {
+  const actual = await importOriginal<Record<string, unknown>>();
+  return { ...actual, openExternalLinkConfirm: epubLinkMock };
+});
 
 function makeDoc(): EpubDoc {
   return {
@@ -38,6 +44,18 @@ function makeDoc(): EpubDoc {
             tag: "a",
             attrs: { href: "https://example.com" },
             children: [{ type: "text", text: "链接文本" }]
+          },
+          {
+            type: "element",
+            tag: "a",
+            attrs: { href: "ch2.xhtml" },
+            children: [{ type: "text", text: "内部链接" }]
+          },
+          {
+            type: "element",
+            tag: "a",
+            attrs: { href: "javascript:alert(1)" },
+            children: [{ type: "text", text: "javascript:alert(1)" }]
           }
         ]
       },
@@ -158,11 +176,24 @@ describe("epub 渲染器", () => {
     expect(content.querySelector("h1")?.textContent).toBe("第一章 起始");
     expect(content.querySelector("strong")?.textContent).toBe("第一段");
 
-    // a 渲染为不可点击的 span 文本
-    const link = content.querySelector(".openloom-fileviewer-epub-link") as HTMLElement;
-    expect(link.tagName).toBe("SPAN");
-    expect(link.textContent).toBe("链接文本");
-    expect(content.querySelector("a")).toBeNull();
+    // 外部链接渲染为可点击 a（点击弹确认框、未设 target）；内部与非法协议链接保持不可点击 span
+    epubLinkMock.mockClear();
+    const extLink = content.querySelector<HTMLAnchorElement>("a.openloom-fileviewer-epub-link-external")!;
+    expect(extLink).not.toBeNull();
+    expect(extLink.getAttribute("href")).toBe("https://example.com");
+    expect(extLink.getAttribute("target")).toBeNull();
+    expect(extLink.getAttribute("rel")).toBe("noopener noreferrer");
+    expect(extLink.textContent).toBe("链接文本");
+    const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+    extLink.dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(epubLinkMock).toHaveBeenCalledTimes(1);
+    expect(epubLinkMock).toHaveBeenCalledWith({ url: "https://example.com" });
+    const internal = Array.from(content.querySelectorAll<HTMLElement>(".openloom-fileviewer-epub-link")).filter(
+      el => el.tagName === "SPAN"
+    );
+    expect(internal.map(el => el.textContent)).toEqual(["内部链接", "javascript:alert(1)"]);
+    expect(content.querySelectorAll("a")).toHaveLength(1);
 
     // 图片节点：有资源的 img 异步设置 src；资源不存在的显示占位 alt 文本
     await flush();

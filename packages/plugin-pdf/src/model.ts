@@ -120,6 +120,13 @@ export type PdfImageAsset =
       rgba: Uint8Array;
     };
 
+export interface PdfLink {
+  /** 链接点击区域（PDF 用户空间 pt，y 轴向上）[x0, y0, x1, y1] */
+  rect: [number, number, number, number];
+  /** 目标地址（解析阶段已校验为 http / https / mailto） */
+  url: string;
+}
+
 export interface PdfPage {
   /** 可见区域 [x0, y0, x1, y1]（CropBox 或 MediaBox，PDF 用户空间） */
   box: [number, number, number, number];
@@ -129,6 +136,8 @@ export interface PdfPage {
   /** 页面旋转角度（顺时针 0 / 90 / 180 / 270） */
   rotation: number;
   commands: PdfCommand[];
+  /** 页面内的 URI 超链接注释区域，无链接时省略 */
+  links?: PdfLink[];
 }
 
 export interface PdfDoc {

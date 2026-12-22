@@ -1,4 +1,4 @@
-import type { RenderHost, Renderer } from "@open-loom.com/fileviewer-core";
+import { openExternalLinkConfirm, safeExternalUrl, type RenderHost, type Renderer } from "@open-loom.com/fileviewer-core";
 import type { EpubDoc, EpubImageNode, EpubNode, EpubResource } from "./model";
 
 const STYLE_ID = "openloom-fileviewer-epub-style";
@@ -88,6 +88,8 @@ function ensureStyle(): void {
 .openloom-fileviewer-epub-image { display:block; max-width:100%; height:auto; margin:0.8em auto; }
 .openloom-fileviewer-epub-image-placeholder { display:inline-block; padding:4px 10px; border:1px dashed #c9c2b4; border-radius:4px; color:#8a8172; font-size:0.9em; }
 .openloom-fileviewer-epub-link { color:#2b5fd9; text-decoration:underline; cursor:default; }
+.openloom-fileviewer-epub-link-external { cursor:pointer; }
+.openloom-fileviewer-epub-link-external:hover { color:#174fb5; }
 .openloom-fileviewer-epub-empty { padding:28px 8px; color:#8a8172; font-size:14px; text-align:center; }
 @media (max-width: 640px) {
   .openloom-fileviewer-epub-toolbar { padding:2px 8px; font-size:13px; }
@@ -182,7 +184,8 @@ export function createEpubRenderer(doc: EpubDoc, host: RenderHost): Renderer {
 
   /**
    * 按纯数据节点树重建 DOM：白名单标签 createElement + textContent/createTextNode 写入文本，
-   * 不使用 innerHTML；a 渲染为不可点击的 span 文本，图片节点收集后异步设置 src。
+   * 不使用 innerHTML；外部链接渲染为可点击 a（点击弹确认框），内部/未知链接渲染为不可点击 span 文本，
+   * 图片节点收集后异步设置 src。
    */
   function buildNode(node: EpubNode, pending: PendingImage[]): Node | null {
     if (!node) return null;
@@ -208,10 +211,25 @@ export function createEpubRenderer(doc: EpubDoc, host: RenderHost): Renderer {
     }
     if (node.type === "element") {
       const tag = typeof node.tag === "string" ? node.tag.toLowerCase() : "";
+      const hrefRaw = tag === "a" && node.attrs && node.attrs.href ? String(node.attrs.href).trim() : "";
+      const externalUrl = tag === "a" ? safeExternalUrl(hrefRaw) : null;
       let el: HTMLElement;
       if (tag === "a") {
-        el = document.createElement("span");
-        el.className = "openloom-fileviewer-epub-link";
+        if (externalUrl) {
+          const a = document.createElement("a");
+          a.className = "openloom-fileviewer-epub-link openloom-fileviewer-epub-link-external";
+          a.setAttribute("href", externalUrl);
+          a.setAttribute("rel", "noopener noreferrer");
+          a.addEventListener("click", e => {
+            e.preventDefault();
+            e.stopPropagation();
+            openExternalLinkConfirm({ url: externalUrl });
+          });
+          el = a;
+        } else {
+          el = document.createElement("span");
+          el.className = "openloom-fileviewer-epub-link";
+        }
       } else if (ALLOWED_TAGS[tag]) {
         el = document.createElement(tag);
       } else {
@@ -223,9 +241,8 @@ export function createEpubRenderer(doc: EpubDoc, host: RenderHost): Renderer {
         const childEl = buildNode(children[i], pending);
         if (childEl) el.appendChild(childEl);
       }
-      if (tag === "a" && !el.textContent) {
-        const href = node.attrs && node.attrs.href ? String(node.attrs.href) : "";
-        if (href) el.textContent = href;
+      if (tag === "a" && !el.textContent && hrefRaw) {
+        el.textContent = hrefRaw;
       }
       if (tag === "table" && el.tagName === "TABLE") {
         const wrap = document.createElement("div");

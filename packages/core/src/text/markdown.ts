@@ -1,5 +1,6 @@
 import { EXT_LANGUAGE_MAP, type TextLanguage } from "./language";
 import { tokenizeTextLine } from "./syntax";
+import { openExternalLinkConfirm, safeExternalUrl } from "../render/linkConfirm";
 
 /** Markdown 渲染视图允许渲染的最大字符数，超出时仅渲染前部并提示切换原文查看完整内容 */
 export const MARKDOWN_RENDER_MAX_CHARS = 200_000;
@@ -266,10 +267,6 @@ function safeUrl(raw: string): string | null {
   return url;
 }
 
-function isExternalUrl(url: string): boolean {
-  return /^(?:https?:)?\/\//i.test(url);
-}
-
 interface LinkInfo {
   labelEnd: number;
   url: string;
@@ -416,7 +413,6 @@ function appendImage(parent: HTMLElement, alt: string, url: string): void {
     const link = document.createElement("a");
     link.setAttribute("href", safe);
     link.setAttribute("rel", "noopener noreferrer");
-    if (isExternalUrl(safe)) link.setAttribute("target", "_blank");
     link.textContent = safe;
     placeholder.appendChild(link);
   }
@@ -432,7 +428,6 @@ function appendLink(parent: HTMLElement, label: string, url: string): void {
   const link = document.createElement("a");
   link.setAttribute("href", safe);
   link.setAttribute("rel", "noopener noreferrer");
-  if (isExternalUrl(safe)) link.setAttribute("target", "_blank");
   appendInline(link, label);
   parent.appendChild(link);
 }
@@ -561,7 +556,6 @@ function appendInline(parent: HTMLElement, source: string): void {
           const link = document.createElement("a");
           link.setAttribute("href", inner);
           link.setAttribute("rel", "noopener noreferrer");
-          if (/^https?:/i.test(inner)) link.setAttribute("target", "_blank");
           link.textContent = inner;
           parent.appendChild(link);
           i = close + 1;
@@ -917,6 +911,17 @@ export function renderMarkdownToElement(
   const root = document.createElement("article");
   root.className = "openloom-fileviewer-md";
   parseBlocks(root, source.split("\n"));
+  // 外部链接统一走自绘确认框，确认后再新窗口打开
+  root.addEventListener("click", e => {
+    const target = e.target as Element | null;
+    const anchor = target && typeof target.closest === "function" ? target.closest("a") : null;
+    if (!anchor) return;
+    const url = safeExternalUrl(anchor.getAttribute("href"));
+    if (!url) return;
+    e.preventDefault();
+    e.stopPropagation();
+    openExternalLinkConfirm({ url });
+  });
   return {
     root,
     truncated,

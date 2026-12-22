@@ -1,4 +1,9 @@
-import type { RenderHost, Renderer } from "@open-loom.com/fileviewer-core";
+import {
+  openExternalLinkConfirm,
+  safeExternalUrl,
+  type RenderHost,
+  type Renderer
+} from "@open-loom.com/fileviewer-core";
 import type { EmailAttachment, EmailDoc } from "./model";
 
 const STYLE_ID = "openloom-fileviewer-email-style";
@@ -10,12 +15,12 @@ const CID_REF_RE = /cid:([^"'\s)<>]+)/gi;
 
 const SRCDOC_HEAD =
   "<!DOCTYPE html><html><head><meta charset=\"utf-8\">" +
-  "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'\">" +
+  "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'nonce-__NONCE__'\">" +
   "<style>" +
   "html,body{margin:0;padding:0;}" +
   "body{padding:16px;box-sizing:border-box;background:#fff;color:#1c2430;font-family:\"Segoe UI\",\"Microsoft YaHei\",system-ui,sans-serif;font-size:14px;line-height:1.6;word-break:break-word;overflow-wrap:anywhere;}" +
   "img{max-width:100%;height:auto;}" +
-  "a{color:#1a6dff;}" +
+  "a{color:#1a6dff;cursor:pointer;}" +
   "table{max-width:100%;border-collapse:collapse;}" +
   "pre{white-space:pre-wrap;word-break:break-word;}" +
   "blockquote{margin:0 0 12px;padding:4px 12px;border-left:3px solid #d0d7de;color:#57606a;}" +
@@ -140,14 +145,46 @@ function replaceCidRefs(html: string, cidMap: Record<string, string>): string {
   });
 }
 
+function createNonce(): string {
+  try {
+    if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+      const bytes = new Uint8Array(16);
+      crypto.getRandomValues(bytes);
+      let out = "";
+      for (let i = 0; i < bytes.length; i++) out += bytes[i].toString(16).padStart(2, "0");
+      return out;
+    }
+  } catch {
+    /* ignore */
+  }
+  return Math.random().toString(36).slice(2) + Date.now().toString(36);
+}
+
+/** 在 iframe 内拦截全部链接点击，并把目标地址转交宿主弹出确认框（脚本仅凭 CSP nonce 放行） */
+function buildLinkBridgeScript(nonce: string): string {
+  return (
+    `<script nonce="${nonce}">` +
+    "(function(){document.addEventListener('click',function(e){var t=e.target;while(t&&t!==document){if(t.tagName&&t.tagName.toLowerCase()==='a'&&t.getAttribute('href')){e.preventDefault();try{parent.postMessage({type:'openloom-fileviewer-email-link',url:t.getAttribute('href')},'*');}catch(_){}return;}t=t.parentNode;}},true);})();" +
+    "</script>"
+  );
+}
+
 function buildSrcdoc(html: string, cidMap: Record<string, string>): string {
-  return SRCDOC_HEAD + replaceCidRefs(html, cidMap) + SRCDOC_TAIL;
+  const nonce = createNonce();
+  const head = SRCDOC_HEAD.replace("__NONCE__", nonce) + buildLinkBridgeScript(nonce);
+  return head + replaceCidRefs(html, cidMap) + SRCDOC_TAIL;
 }
 
 export function createEmailRenderer(doc: EmailDoc, host: RenderHost): Renderer {
   ensureStyle();
   let destroyed = false;
   let cleaned = false;
+  let linkListener: ((e: MessageEvent) => void) | null = null;
+
+  function detachLinkListener(): void {
+    if (linkListener) window.removeEventListener("message", linkListener);
+    linkListener = null;
+  }
 
   const root = document.createElement("div");
   root.className = "openloom-fileviewer-email";
@@ -193,6 +230,7 @@ export function createEmailRenderer(doc: EmailDoc, host: RenderHost): Renderer {
   function cleanup(): void {
     if (cleaned) return;
     cleaned = true;
+    detachLinkListener();
     clearChildren(body);
     clearChildren(toolbar);
     if (root.parentNode) root.parentNode.removeChild(root);
@@ -220,12 +258,24 @@ export function createEmailRenderer(doc: EmailDoc, host: RenderHost): Renderer {
       wrap.className = "openloom-fileviewer-email-content openloom-fileviewer-email-html";
       const iframe = document.createElement("iframe");
       iframe.className = "openloom-fileviewer-email-frame";
-      // sandbox="" 禁用脚本、表单、同源访问；srcdoc 内另有 CSP 禁止外链资源
-      iframe.setAttribute("sandbox", "");
+      // sandbox 仅放行脚本以运行宿主注入的链接桥接；无 allow-same-origin / popups / top-navigation。
+      // srcdoc 内另有 CSP：仅带 nonce 的桥接脚本可执行，邮件正文自带脚本与外部资源均被拦截。
+      iframe.setAttribute("sandbox", "allow-scripts");
       iframe.setAttribute("referrerpolicy", "no-referrer");
       iframe.setAttribute("srcdoc", buildSrcdoc(doc.bodyHtml as string, cidMap));
       wrap.appendChild(iframe);
       body.appendChild(wrap);
+      detachLinkListener();
+      linkListener = (e: MessageEvent) => {
+        if (destroyed || !e.source || e.source !== iframe.contentWindow) return;
+        const data = e.data as { type?: unknown; url?: unknown } | null;
+        if (!data || typeof data !== "object" || data.type !== "openloom-fileviewer-email-link") return;
+        if (typeof data.url !== "string") return;
+        const url = safeExternalUrl(data.url);
+        if (!url) return;
+        openExternalLinkConfirm({ url });
+      };
+      window.addEventListener("message", linkListener);
       return;
     }
     if (hasText) {
@@ -305,6 +355,7 @@ export function createEmailRenderer(doc: EmailDoc, host: RenderHost): Renderer {
   return {
     render(): void | Promise<void> {
       if (destroyed) return;
+      detachLinkListener();
       clearChildren(body);
       renderBody();
       renderAttachments();

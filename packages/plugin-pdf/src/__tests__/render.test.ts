@@ -4,13 +4,15 @@ import type { RenderHost } from "@open-loom.com/fileviewer-core";
 import { createPdfRenderer } from "../render";
 import type { PdfCommand, PdfDoc, PdfPathOp } from "../model";
 
-// 仅在测试中接管灯箱出口，验证双击图片区域的命中与调用参数
+// 仅在测试中接管灯箱与链接确认出口，验证双击图片命中与超链接点击参数
 const lightboxMock = vi.hoisted(() => vi.fn());
+const linkConfirmMock = vi.hoisted(() => vi.fn());
 vi.mock("@open-loom.com/fileviewer-core", async importOriginal => {
   const actual = await importOriginal<Record<string, unknown>>();
   return {
     ...actual,
-    openImageLightbox: lightboxMock
+    openImageLightbox: lightboxMock,
+    openExternalLinkConfirm: linkConfirmMock
   };
 });
 
@@ -676,6 +678,55 @@ describe("pdf 渲染器", () => {
     ).toBe(true);
     singleRenderer.destroy?.();
     singleContainer.remove();
+  });
+
+  it("链接注释渲染为透明热区层：随页面旋转变换、忽略非法协议，点击弹确认框", async () => {
+    const doc = makeDoc();
+    doc.pages[0].links = [
+      { rect: [20, 20, 80, 50], url: "https://example.com/a" },
+      { rect: [0, 0, 10, 10], url: "javascript:alert(1)" }
+    ];
+    // 第二页 rotation 90：box 120×60 旋转后显示尺寸 60×120；矩阵 [0,1,1,0,-y0,-x0] 把用户空间 rect 映射到显示空间
+    doc.pages[1] = {
+      box: [0, 0, 120, 60],
+      width: 60,
+      height: 120,
+      rotation: 90,
+      commands: [],
+      links: [{ rect: [10, 20, 110, 50], url: "mailto:someone@example.com" }]
+    };
+    const warnings: string[] = [];
+    const renderer = mount(doc, warnings);
+    renderer.render();
+    await flush();
+
+    const holders = container.querySelectorAll(".openloom-fileviewer-pdf-holder");
+    expect(holders).toHaveLength(2);
+    const firstLinks = Array.from(holders[0].querySelectorAll<HTMLAnchorElement>(".openloom-fileviewer-pdf-link"));
+    expect(firstLinks).toHaveLength(1);
+    expect(firstLinks[0].getAttribute("href")).toBe("https://example.com/a");
+    expect(firstLinks[0].getAttribute("target")).toBeNull();
+    expect(firstLinks[0].getAttribute("rel")).toBe("noopener noreferrer");
+    // 首页 200×100：用户空间 y 向上 → 显示空间 y 翻转，rect [20,20,80,50] → 显示 [20,50]-[80,80]
+    expect(firstLinks[0].style.left).toBe("10%");
+    expect(firstLinks[0].style.top).toBe("50%");
+    expect(firstLinks[0].style.width).toBe("30%");
+    expect(firstLinks[0].style.height).toBe("30%");
+
+    linkConfirmMock.mockClear();
+    const ev = new MouseEvent("click", { bubbles: true, cancelable: true });
+    firstLinks[0].dispatchEvent(ev);
+    expect(ev.defaultPrevented).toBe(true);
+    expect(linkConfirmMock).toHaveBeenCalledTimes(1);
+    expect(linkConfirmMock).toHaveBeenCalledWith({ url: "https://example.com/a" });
+
+    const second = holders[1].querySelector<HTMLAnchorElement>(".openloom-fileviewer-pdf-link")!;
+    expect(second).not.toBeNull();
+    expect(parseFloat(second.style.left)).toBeCloseTo((20 / 60) * 100, 2);
+    expect(parseFloat(second.style.top)).toBeCloseTo((10 / 120) * 100, 2);
+    expect(parseFloat(second.style.width)).toBeCloseTo((30 / 60) * 100, 2);
+    expect(parseFloat(second.style.height)).toBeCloseTo((100 / 120) * 100, 2);
+    renderer.destroy?.();
   });
 
   it("当前页图片异步加载期间显示页面级加载提示，加载完成后移除", async () => {

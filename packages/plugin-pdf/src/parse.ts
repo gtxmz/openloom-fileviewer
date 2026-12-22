@@ -1,5 +1,10 @@
 /** PDF 插件：内容嗅探与文档解析（页树、内容流解释、图像资产登记） */
-import { OpenLoomFileViewerError, type DetectHint, type ParseContext } from "@open-loom.com/fileviewer-core";
+import {
+  OpenLoomFileViewerError,
+  safeExternalUrl,
+  type DetectHint,
+  type ParseContext
+} from "@open-loom.com/fileviewer-core";
 import {
   isArray,
   isDict,
@@ -17,10 +22,11 @@ import { decodeUtf16Be } from "./pdf/cmap";
 import { decodePdfStringBytes } from "./pdf/lexer";
 import type { ImageDecodeState } from "./pdf/images";
 import type { PdfFontRuntime } from "./pdf/fonts";
-import type { PdfCommand, PdfDoc, PdfImageAsset, PdfPage, PdfShading } from "./model";
+import type { PdfCommand, PdfDoc, PdfImageAsset, PdfLink, PdfPage, PdfShading } from "./model";
 
 const MAX_PAGES = 1000;
 const MAX_PAGE_COMMANDS = 150_000;
+const MAX_PAGE_LINKS = 500;
 const MAX_CONTENT_BYTES = 32 * 1024 * 1024;
 const MAX_PAGE_TREE_DEPTH = 64;
 
@@ -170,8 +176,7 @@ function concatContentStreams(
   return out;
 }
 
-function decodeTextValue(v: PdfValue | undefined, reader: PdfDocumentReader): string | undefined {
-  const r = reader.resolve(v);
+function decodeTextValue(v: PdfValue | undefined, reader: PdfDocumentReader): string | undefined {  const r = reader.resolve(v);
   if (!isString(r)) return undefined;
   const b = r.b;
   if (b.length >= 2 && b[0] === 0xfe && b[1] === 0xff) return decodeUtf16Be(b, 2).replace(/\0+$/g, "");
@@ -186,6 +191,65 @@ function decodeTextValue(v: PdfValue | undefined, reader: PdfDocumentReader): st
     return decodeUtf16Be(swapped).replace(/\0+$/g, "");
   }
   return decodePdfStringBytes(b);
+}
+
+function linkUriFromAnnot(reader: PdfDocumentReader, annot: PdfDict): string | undefined {
+  const action = reader.resolve(annot.map.get("A"));
+  if (isDict(action)) {
+    const s = reader.resolve(action.map.get("S"));
+    if (!isName(s) || s.n !== "URI") return undefined;
+    return decodeTextValue(action.map.get("URI"), reader);
+  }
+  if (isArray(action)) {
+    // 动作数组：取第一个 URI 动作
+    for (const sub of action) {
+      const dict = reader.dictOf(sub);
+      if (!dict) continue;
+      const s = reader.resolve(dict.map.get("S"));
+      if (isName(s) && s.n === "URI") return decodeTextValue(dict.map.get("URI"), reader);
+    }
+    return undefined;
+  }
+  if (action === undefined || action === null) {
+    // 老式写法：/URI 直接放在链接注释字典上
+    return decodeTextValue(annot.map.get("URI"), reader);
+  }
+  return undefined;
+}
+
+/** 收集页面内 Link 注释的 URI 超链接区域（/Dest 页内跳转不处理） */
+function collectPageLinks(
+  reader: PdfDocumentReader,
+  pageDict: PdfDict,
+  warn: (code: string, message: string) => void
+): PdfLink[] {
+  const annots = reader.resolve(pageDict.map.get("Annots"));
+  if (!isArray(annots)) return [];
+  const links: PdfLink[] = [];
+  let overflow = false;
+  for (const item of annots) {
+    try {
+      const annot = reader.dictOf(item);
+      if (!annot) continue;
+      const subtype = reader.resolve(annot.map.get("Subtype"));
+      if (!isName(subtype) || subtype.n !== "Link") continue;
+      const rect = boxFrom(annot.map.get("Rect"), reader);
+      if (!rect) continue;
+      const rawUri = linkUriFromAnnot(reader, annot);
+      if (!rawUri) continue;
+      const url = safeExternalUrl(rawUri.replace(/\0+$/g, ""));
+      if (!url) continue;
+      if (links.length >= MAX_PAGE_LINKS) {
+        overflow = true;
+        break;
+      }
+      links.push({ rect, url });
+    } catch {
+      // 单个链接注释损坏不影响整页解析
+    }
+  }
+  if (overflow) warn("pdf.truncated", `页面链接数量超过上限，仅保留前 ${MAX_PAGE_LINKS} 个`);
+  return links;
 }
 
 /** 解析 PDF 文档：解析结构、页面树与每页绘制指令，并登记图像资产 */
@@ -268,13 +332,16 @@ export function parsePdf(buf: ArrayBuffer, ctx: ParseContext): PdfDoc {
       warn("pdf.page_failed", `第 ${i + 1} 页解析失败，已按空白页显示`);
     }
 
-    pages.push({
+    const links = collectPageLinks(reader, node, warn);
+    const page: PdfPage = {
       box,
       width: Math.max(1, width),
       height: Math.max(1, height),
       rotation,
       commands
-    });
+    };
+    if (links.length > 0) page.links = links;
+    pages.push(page);
     ctx.progress(0.08 + (0.9 * (i + 1)) / Math.max(1, total), `解析第 ${i + 1}/${total} 页`);
   }
 

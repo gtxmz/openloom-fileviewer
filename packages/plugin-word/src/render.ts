@@ -15,10 +15,12 @@ import {
   decodeTiff,
   getScrollContentSize,
   isMobileViewport,
+  openExternalLinkConfirm,
   openImageLightbox,
   paintChart,
   rasterToCanvas,
   renderMetafileToCanvas,
+  safeExternalUrl,
   shouldDefaultFit,
   syncZoomSelect,
   wrapText,
@@ -291,13 +293,17 @@ function renderItemsInto(surface: HTMLElement, items: LayoutItem[], doc: DocDocu
       if (it.z !== undefined) css += `z-index:${it.z};`;
       d.style.cssText = css;
 
-      const isExternalLink = !!it.link && /^(https?:|mailto:)/i.test(it.link);
+      const linkUrl = it.link ? safeExternalUrl(it.link) : null;
       let inner: HTMLElement;
-      if (isExternalLink) {
+      if (linkUrl) {
         const a = document.createElement("a");
-        a.href = it.link!;
-        a.target = "_blank";
+        a.href = linkUrl;
         a.rel = "noopener noreferrer";
+        a.addEventListener("click", e => {
+          e.preventDefault();
+          e.stopPropagation();
+          openExternalLinkConfirm({ url: linkUrl });
+        });
         inner = a;
       } else {
         inner = document.createElement("span");

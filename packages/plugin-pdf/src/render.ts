@@ -5,9 +5,11 @@ import {
   createPageBadge,
   createScaledCanvas,
   isMobileViewport,
+  openExternalLinkConfirm,
   openImageLightbox,
   OpenLoomFileViewerError,
   pointInQuad,
+  safeExternalUrl,
   shouldDefaultFit,
   syncZoomSelect,
   zoomAroundContent,
@@ -75,6 +77,10 @@ function ensureStyle(): void {
 .openloom-fileviewer-pdf-holder { position:relative; margin:0 auto 16px; background:#fff; box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10); }
 .openloom-fileviewer-pdf-holder:last-child { margin-bottom:0; }
 .openloom-fileviewer-pdf-holder canvas { display:block; }
+.openloom-fileviewer-pdf-links { position:absolute; left:0; top:0; right:0; bottom:0; pointer-events:none; }
+.openloom-fileviewer-pdf-link { position:absolute; display:block; pointer-events:auto; cursor:pointer; border-radius:2px; background:transparent; text-decoration:none; -webkit-tap-highlight-color:rgba(26,109,255,0.15); }
+.openloom-fileviewer-pdf-link:hover { background:rgba(26,109,255,0.12); box-shadow:inset 0 0 0 1px rgba(26,109,255,0.35); }
+.openloom-fileviewer-pdf-link:focus-visible { outline:2px solid #1a6dff; outline-offset:1px; }
 .openloom-fileviewer-pdf-empty { display:flex; align-items:center; justify-content:center; height:100%; color:#667085; font-size:13px; }
 .openloom-fileviewer-pdf-hint { margin-left:auto; color:#98a2b3; font-size:11px; }
 @media (max-width: 640px) {
@@ -176,6 +182,62 @@ function pageTransformMatrix(page: PdfPage): PdfMatrix {
 function applyPageTransform(ctx: Ctx, page: PdfPage): void {
   const m = pageTransformMatrix(page);
   ctx.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
+}
+
+/** 在页面容器内叠加透明链接热区层（百分比定位，随缩放自动对齐画布） */
+function ensureLinksLayer(holder: HTMLElement, page: PdfPage): void {
+  if (!page.links || page.links.length === 0) return;
+  if (holder.querySelector(".openloom-fileviewer-pdf-links")) return;
+  const pageW = Math.max(1, page.width);
+  const pageH = Math.max(1, page.height);
+  const m = pageTransformMatrix(page);
+  const layer = document.createElement("div");
+  layer.className = "openloom-fileviewer-pdf-links";
+  for (const link of page.links) {
+    const url = safeExternalUrl(link.url);
+    if (!url) continue;
+    const [x0, y0, x1, y1] = link.rect;
+    const corners = [
+      transformPoint(m, x0, y0),
+      transformPoint(m, x1, y0),
+      transformPoint(m, x1, y1),
+      transformPoint(m, x0, y1)
+    ];
+    let minX = Infinity;
+    let minY = Infinity;
+    let maxX = -Infinity;
+    let maxY = -Infinity;
+    for (const [px, py] of corners) {
+      if (!isFinite(px) || !isFinite(py)) continue;
+      if (px < minX) minX = px;
+      if (px > maxX) maxX = px;
+      if (py < minY) minY = py;
+      if (py > maxY) maxY = py;
+    }
+    if (!isFinite(minX) || !isFinite(minY) || !isFinite(maxX) || !isFinite(maxY)) continue;
+    minX = Math.max(0, Math.min(pageW, minX));
+    maxX = Math.max(0, Math.min(pageW, maxX));
+    minY = Math.max(0, Math.min(pageH, minY));
+    maxY = Math.max(0, Math.min(pageH, maxY));
+    if (!(maxX > minX) || !(maxY > minY)) continue;
+    const a = document.createElement("a");
+    a.className = "openloom-fileviewer-pdf-link";
+    a.href = url;
+    a.rel = "noopener noreferrer";
+    a.setAttribute("aria-label", `打开链接：${url}`);
+    a.style.left = `${(minX / pageW) * 100}%`;
+    a.style.top = `${(minY / pageH) * 100}%`;
+    a.style.width = `${((maxX - minX) / pageW) * 100}%`;
+    a.style.height = `${((maxY - minY) / pageH) * 100}%`;
+    a.addEventListener("click", e => {
+      e.preventDefault();
+      e.stopPropagation();
+      openExternalLinkConfirm({ url });
+    });
+    a.addEventListener("dblclick", e => e.stopPropagation());
+    layer.appendChild(a);
+  }
+  if (layer.firstChild) holder.appendChild(layer);
 }
 
 function gradientForColorStop(ctx: Ctx, shading: PdfShading, matrix: PdfMatrix): CanvasGradient | null {
@@ -765,6 +827,7 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
       ctx = created.ctx;
       el.holder.appendChild(canvas);
       el.canvas = canvas;
+      ensureLinksLayer(el.holder, page);
     } else {
       const scale = canvasScaleFor(cssW, cssH);
       canvas.width = Math.max(1, Math.round(cssW * scale));
