@@ -272,7 +272,39 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
       warnOnce("ofd.image", "缺少图像资源，已跳过该图片");
       return null;
     }
-    const url = host.assets.resolve(asset.data, asset.mime);
+    if (!asset.data) {
+      // 稀疏模式延迟资产：按需读取字节后回填并重绘
+      if (!asset.lazy || typeof host.assets.load !== "function") {
+        imageEntries.set(resourceId, { state: "error" });
+        warnOnce("ofd.image", "当前环境不支持按需读取图像资源，已跳过该图片");
+        return null;
+      }
+      imageEntries.set(resourceId, { state: "loading" });
+      renderHadPending = true;
+      const lazyRef = asset.lazy;
+      host.assets
+        .load(lazyRef)
+        .then(bytes => {
+          if (destroyed || host.signal.aborted) return;
+          asset.data = bytes;
+          if (!asset.mime || asset.mime === "application/octet-stream") {
+            if (lazyRef.mime) asset.mime = lazyRef.mime;
+          }
+          imageEntries.delete(resourceId);
+          scheduleRepaint();
+        })
+        .catch(() => {
+          if (destroyed) return;
+          imageEntries.set(resourceId, { state: "error" });
+          warnOnce("ofd.image", "图像资源读取失败，已跳过该图片");
+          scheduleRepaint();
+        });
+      return null;
+    }
+    const url = host.assets.resolve(
+      asset.data,
+      asset.mime === "application/octet-stream" ? undefined : asset.mime
+    );
     if (!url) {
       imageEntries.set(resourceId, { state: "error" });
       warnOnce("ofd.image", "当前环境无法创建图像地址，图片已跳过");

@@ -1,5 +1,5 @@
 /** 表格插件的统一工作簿模型（xlsx / xls 解析产物，渲染器消费） */
-import type { ChartSpec } from "@open-loom.com/fileviewer-core";
+import type { ChartSpec, LazyAssetRef } from "@open-loom.com/fileviewer-core";
 
 /** 预览渲染的最大行数；解析阶段可据此避免为不可见行物化单元格对象 */
 export const MAX_SHEET_ROWS = 200000;
@@ -78,8 +78,10 @@ export interface SheetImage {
   y: number;
   w: number;
   h: number;
-  /** 图片字节 */
-  data: Uint8Array;
+  /** 图片字节（整包模式解析阶段读取；稀疏延迟资产在渲染期加载完成前为空） */
+  data?: Uint8Array;
+  /** 延迟资产引用（稀疏模式下未预取的媒体条目，渲染阶段经 AssetStore.load 读取） */
+  lazy?: LazyAssetRef;
   mime?: string;
   /** 源裁剪比例 0~1 */
   crop?: { left: number; top: number; right: number; bottom: number };

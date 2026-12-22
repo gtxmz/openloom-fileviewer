@@ -12,6 +12,7 @@ export const ofdPlugin: OpenLoomFileViewerPlugin<OfdDoc> = {
   name: "ofd",
   formats: PLUGIN_FORMATS,
   description: "OFD 版式文档只读预览（页面、文本、矢量图形、图像）",
+  sparseContainers: ["zip"],
   detect: (buf, hint) => detectOfd(buf, hint),
   parse: (buf, ctx) => parseOfd(buf, ctx),
   createRenderer: (doc, host) => createOfdRenderer(doc, host),

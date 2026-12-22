@@ -1050,9 +1050,8 @@ function collectPagePathsFromFdoc(
   return pages;
 }
 
-/** 判断 ZIP 条目是否具备 OPC/XPS 特征（条目名不区分大小写，允许目录前缀） */
-function hasXpsOpcSignature(zip: ZipArchive): boolean {
-  const names = zip.names();
+/** 判断条目名列表是否具备 OPC/XPS 特征（条目名不区分大小写，允许目录前缀） */
+function hasXpsOpcSignatureNames(names: readonly string[]): boolean {
   let hasRels = false;
   let hasFdseq = false;
   let hasFpage = false;
@@ -1070,10 +1069,16 @@ function hasXpsOpcSignature(zip: ZipArchive): boolean {
   return (hasRels && (hasFdseq || hasFpage)) || hasNamedFdseq || hasFpage;
 }
 
+function hasXpsOpcSignature(zip: ZipArchive): boolean {
+  return hasXpsOpcSignatureNames(zip.names());
+}
+
 /** 插件 detect：OPC/XPS 结构命中返回 100，扩展名兜底返回 1，否则 0；绝不抛错 */
 export function detectXps(buf: ArrayBuffer, hint?: DetectHint): number {
   try {
-    if (buf && buf.byteLength >= 4 && isZipMagic(buf)) {
+    if (hint?.entries) {
+      if (hint.container === "zip" && hasXpsOpcSignatureNames(hint.entries)) return 100;
+    } else if (buf && buf.byteLength >= 4 && isZipMagic(buf)) {
       const zip = new ZipArchive(buf);
       if (hasXpsOpcSignature(zip)) return 100;
     }
@@ -1090,10 +1095,15 @@ export function detectXps(buf: ArrayBuffer, hint?: DetectHint): number {
 export function parseXps(buf: ArrayBuffer, ctx: ParseContext): XpsDoc {
   ctx.throwIfAborted();
   try {
-    if (!buf || buf.byteLength < 4 || !isZipMagic(buf)) {
-      throw new OpenLoomFileViewerError("CORRUPT", "XPS 文件头无法识别（不是有效的 OPC/ZIP 包）");
+    let zip: ZipArchive;
+    if (ctx.zip) {
+      zip = ctx.zip;
+    } else {
+      if (!buf || buf.byteLength < 4 || !isZipMagic(buf)) {
+        throw new OpenLoomFileViewerError("CORRUPT", "XPS 文件头无法识别（不是有效的 OPC/ZIP 包）");
+      }
+      zip = new ZipArchive(buf, ctx.limits);
     }
-    const zip = new ZipArchive(buf, ctx.limits);
     const index = buildZipIndex(zip);
     const format: XpsFormat = ctx.format && ctx.format.toLowerCase() === "oxps" ? "oxps" : "xps";
 

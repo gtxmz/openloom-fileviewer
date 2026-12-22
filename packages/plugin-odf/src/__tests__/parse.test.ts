@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OpenLoomFileViewerError, resolveLimits, type ParseContext } from "@open-loom.com/fileviewer-core";
+import { OpenLoomFileViewerError, ZipArchive, resolveLimits, type ParseContext } from "@open-loom.com/fileviewer-core";
 import { buildZip } from "../../../../test-utils/zip-builder";
 import type { OdfSheetDoc, OdfSlideDoc, OdfTextDoc } from "../model";
 import { PLUGIN_FORMATS, detectOdf, parseOdf } from "../parse";
@@ -155,6 +155,16 @@ describe("odf 插件解析", () => {
     // 无关输入
     expect(detectOdf(toBuf(new Uint8Array([1, 2, 3, 4])), { ext: "bin" })).toBe(0);
     expect(detectOdf(toBuf(new Uint8Array([1, 2, 3, 4])))).toBe(0);
+  });
+
+  it("稀疏模式按 hint.entries 判定，parse 接受 ctx.zip", () => {
+    expect(detectOdf(new ArrayBuffer(0), { container: "zip", entries: ["mimetype", "content.xml"] })).toBe(100);
+    expect(detectOdf(new ArrayBuffer(0), { container: "zip", entries: ["word/document.xml"] })).toBe(0);
+    const buf = toBuf(buildOdt());
+    const direct = parseOdf(buf, makeCtx("odt")) as OdfTextDoc;
+    const sparse = parseOdf(new ArrayBuffer(0), { ...makeCtx("odt"), zip: new ZipArchive(buf) }) as OdfTextDoc;
+    expect(sparse.title).toBe("测试文档标题");
+    expect(sparse.blocks).toEqual(direct.blocks);
   });
 
   it("解析 ODT：标题、块类型、列表、表格与忽略的批注/脚注", () => {

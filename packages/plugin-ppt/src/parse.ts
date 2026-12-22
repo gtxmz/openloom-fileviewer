@@ -1,11 +1,16 @@
-import { CfbReader, OpenLoomFileViewerError, ZipArchive, isCfb, isZipMagic, type ParseContext } from "@open-loom.com/fileviewer-core";
+import { CfbReader, OpenLoomFileViewerError, ZipArchive, isCfb, isZipMagic, type DetectHint, type ParseContext } from "@open-loom.com/fileviewer-core";
 import type { SlideDeckDoc } from "./model";
 import { parsePpt } from "./ppt/parse";
 import { parsePptx } from "./pptx/parse";
 
 /** 内容嗅探：ZIP 内含 ppt/presentation.xml 或 OLE2 内含 PowerPoint Document 流时返回 100 */
-export function detectSlide(buf: ArrayBuffer): number {
+export function detectSlide(buf: ArrayBuffer, hint?: DetectHint): number {
   try {
+    if (hint?.entries) {
+      if (hint.container === "zip" && hint.entries.includes("ppt/presentation.xml")) return 100;
+      if (hint.container === "ole2" && hint.entries.includes("PowerPoint Document")) return 100;
+      return 0;
+    }
     if (isZipMagic(buf)) {
       const zip = new ZipArchive(buf);
       if (zip.has("ppt/presentation.xml")) return 100;
@@ -26,6 +31,7 @@ export function detectSlide(buf: ArrayBuffer): number {
 export function parseDeck(buf: ArrayBuffer, ctx: ParseContext): SlideDeckDoc {
   ctx.throwIfAborted();
   ctx.progress(0, "读取演示文稿");
+  if (ctx.zip && ctx.zip.has("ppt/presentation.xml")) return parsePptx(ctx.zip, ctx);
   if (isZipMagic(buf)) {
     const zip = new ZipArchive(buf, ctx.limits);
     if (zip.has("ppt/presentation.xml")) return parsePptx(zip, ctx);

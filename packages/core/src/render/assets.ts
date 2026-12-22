@@ -1,7 +1,13 @@
-import type { AssetStore } from "../plugin";
+import type { AssetStore, LazyAssetRef } from "../plugin";
+import { OpenLoomFileViewerError } from "../errors";
 import { isPict } from "../metafile/pict";
 
 export type { AssetStore };
+
+export interface AssetStoreOptions {
+  /** 延迟资产加载器（稀疏模式下按需读取远端条目字节） */
+  load?: (ref: LazyAssetRef) => Promise<Uint8Array>;
+}
 
 function match(bytes: Uint8Array, sig: number[], offset = 0): boolean {
   if (bytes.length < offset + sig.length) return false;
@@ -33,8 +39,79 @@ export function sniffImageMime(data: Uint8Array): string | null {
   return null;
 }
 
-/** 创建图片资源的 Blob URL 缓存（同一份数据只创建一个 URL；destroy 时统一释放） */
-export function createAssetStore(): AssetStore {
+/** 按文件扩展名推断图片 MIME（用于稀疏模式下延迟图片条目在未嗅探到前缀时的类型判定） */
+const IMAGE_EXT_MIME: Record<string, string> = {
+  png: "image/png",
+  jpg: "image/jpeg",
+  jpeg: "image/jpeg",
+  jfif: "image/jpeg",
+  gif: "image/gif",
+  bmp: "image/bmp",
+  webp: "image/webp",
+  tif: "image/tiff",
+  tiff: "image/tiff",
+  emf: "image/x-emf",
+  wmf: "image/x-wmf",
+  pict: "image/x-pict",
+  pct: "image/x-pict",
+  svg: "image/svg+xml",
+  ico: "image/x-icon",
+  dib: "image/x-dib"
+};
+
+export function guessImageMimeByName(name: string): string | null {
+  const clean = name.split(/[?#]/)[0];
+  const base = clean.split(/[\\/]/).pop() ?? "";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return null;
+  return IMAGE_EXT_MIME[base.slice(dot + 1).toLowerCase()] ?? null;
+}
+
+/** 按文件扩展名推断音视频 MIME（用于延迟媒体资源类型判定与浏览器播放能力检查） */
+const MEDIA_EXT_MIME: Record<string, string> = {
+  mp4: "video/mp4",
+  m4v: "video/mp4",
+  mov: "video/quicktime",
+  webm: "video/webm",
+  ogv: "video/ogg",
+  avi: "video/x-msvideo",
+  wmv: "video/x-ms-wmv",
+  mkv: "video/x-matroska",
+  mpg: "video/mpeg",
+  mpeg: "video/mpeg",
+  mpe: "video/mpeg",
+  "3gp": "video/3gpp",
+  "3g2": "video/3gpp2",
+  asf: "video/x-ms-asf",
+  flv: "video/x-flv",
+  mp3: "audio/mpeg",
+  wav: "audio/wav",
+  wave: "audio/wav",
+  m4a: "audio/mp4",
+  aac: "audio/aac",
+  ogg: "audio/ogg",
+  oga: "audio/ogg",
+  opus: "audio/ogg",
+  flac: "audio/flac",
+  wma: "audio/x-ms-wma",
+  aif: "audio/aiff",
+  aiff: "audio/aiff",
+  mid: "audio/midi",
+  midi: "audio/midi",
+  amr: "audio/amr",
+  weba: "audio/webm"
+};
+
+export function guessMediaMimeByName(name: string): string | null {
+  const clean = name.split(/[?#]/)[0];
+  const base = clean.split(/[\\/]/).pop() ?? "";
+  const dot = base.lastIndexOf(".");
+  if (dot <= 0 || dot === base.length - 1) return null;
+  return MEDIA_EXT_MIME[base.slice(dot + 1).toLowerCase()] ?? null;
+}
+
+/** 创建图片资源的 Blob URL 缓存（同一份数据只创建一个 URL；destroy 时统一释放）；可选挂接延迟资产加载器 */
+export function createAssetStore(options: AssetStoreOptions = {}): AssetStore {
   const urls = new Map<Uint8Array, string | null>();
   const created: string[] = [];
   const canObjectUrl =
@@ -58,6 +135,12 @@ export function createAssetStore(): AssetStore {
       urls.set(data, url);
       created.push(url);
       return url;
+    },
+    load(ref: LazyAssetRef): Promise<Uint8Array> {
+      if (!options.load) {
+        return Promise.reject(new OpenLoomFileViewerError("PARSE_FAILED", "当前模式不支持按需加载延迟资源"));
+      }
+      return options.load(ref);
     },
     revokeAll(): void {
       for (const url of created) {

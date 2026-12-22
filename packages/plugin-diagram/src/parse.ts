@@ -85,21 +85,30 @@ function numAttr(el: XmlElement, name: string, fallback: number): number {
  */
 export function detectDiagram(buf: ArrayBuffer | Uint8Array, hint?: DetectHint): number {
   try {
-    const data = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-    if (data.length === 0) return 0;
-
-    if (isZipMagic(data)) {
-      try {
-        const zip = new ZipArchive(data, { maxZipEntries: 4096, maxZipTotalBytes: 8 * 1024 * 1024 });
-        if (zip.has("content.json") || zip.has("content.xml")) return 100;
-      } catch {
-        /* 不是有效的 XMind 压缩包，继续尝试其他判断 */
+    if (hint?.entries) {
+      if (
+        hint.container === "zip" &&
+        (hint.entries.includes("content.json") || hint.entries.includes("content.xml"))
+      ) {
+        return 100;
       }
     } else {
-      const head = decodeText(data.subarray(0, Math.min(data.length, 4096)));
-      if (/<mxfile[\s/>]/i.test(head) || /<mxGraphModel[\s/>]/i.test(head)) return 90;
-      if (head.indexOf('"excalidraw"') >= 0) return 90;
-      if (looksLikeBpmn(head)) return 90;
+      const data = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+      if (data.length === 0) return 0;
+
+      if (isZipMagic(data)) {
+        try {
+          const zip = new ZipArchive(data, { maxZipEntries: 4096, maxZipTotalBytes: 8 * 1024 * 1024 });
+          if (zip.has("content.json") || zip.has("content.xml")) return 100;
+        } catch {
+          /* 不是有效的 XMind 压缩包，继续尝试其他判断 */
+        }
+      } else {
+        const head = decodeText(data.subarray(0, Math.min(data.length, 4096)));
+        if (/<mxfile[\s/>]/i.test(head) || /<mxGraphModel[\s/>]/i.test(head)) return 90;
+        if (head.indexOf('"excalidraw"') >= 0) return 90;
+        if (looksLikeBpmn(head)) return 90;
+      }
     }
 
     const ext = (hint?.ext ?? "").toLowerCase();
@@ -879,19 +888,23 @@ function wrapUnexpected(err: unknown, message: string): never {
 export function parseDiagram(buf: ArrayBuffer | Uint8Array, ctx: ParseContext): DiagramDoc {
   ctx.throwIfAborted();
   const data = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-  if (data.length === 0) throw corrupt("图表文件为空");
+  if (!ctx.zip && data.length === 0) throw corrupt("图表文件为空");
   const warn = createWarnState();
   ctx.progress(0.05, "识别图表格式");
 
   const formatHint = (ctx.format ?? "").toLowerCase();
 
-  // XMind：ZIP 容器
-  if (isZipMagic(data)) {
+  // XMind：ZIP 容器（稀疏模式由宿主提供已读目录的 ctx.zip，不含整包字节）
+  if (ctx.zip || isZipMagic(data)) {
     let zip: ZipArchive;
-    try {
-      zip = new ZipArchive(data, ctx.limits);
-    } catch (err) {
-      wrapUnexpected(err, "无法解析图表压缩包");
+    if (ctx.zip) {
+      zip = ctx.zip;
+    } else {
+      try {
+        zip = new ZipArchive(data, ctx.limits);
+      } catch (err) {
+        wrapUnexpected(err, "无法解析图表压缩包");
+      }
     }
     if (zip.has("content.json") || zip.has("content.xml")) {
       const doc = parseXmindZip(zip, ctx, warn);

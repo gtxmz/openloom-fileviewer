@@ -380,7 +380,7 @@ describe("ppt 二进制解析", () => {
     expect(img.asset).toBe("img0");
     const asset = doc.assets.img0;
     expect(asset.mime).toBe("image/png");
-    expect(Array.from(asset.data)).toEqual(Array.from(PNG_1X1));
+    expect(Array.from(asset.data!)).toEqual(Array.from(PNG_1X1));
     expect(warnings).toHaveLength(0);
   });
 
@@ -421,17 +421,17 @@ describe("ppt 二进制解析", () => {
     const emfImg = page.elements[1] as SlideImage;
     expect(emfImg.kind).toBe("image");
     expect(doc.assets[emfImg.asset].mime).toBe("image/x-emf");
-    expect(Array.from(doc.assets[emfImg.asset].data)).toEqual(Array.from(emf));
+    expect(Array.from(doc.assets[emfImg.asset].data!)).toEqual(Array.from(emf));
     const wmfImg = page.elements[2] as SlideImage;
     expect(wmfImg.kind).toBe("image");
     expect(doc.assets[wmfImg.asset].mime).toBe("image/x-wmf");
-    expect(Array.from(doc.assets[wmfImg.asset].data)).toEqual(Array.from(wmf));
+    expect(Array.from(doc.assets[wmfImg.asset].data!)).toEqual(Array.from(wmf));
     const pictImg = page.elements[3] as SlideImage;
     expect(pictImg.kind).toBe("image");
     expect(pictImg.x).toBe(0);
     expect(pictImg.w).toBe(100);
     expect(doc.assets[pictImg.asset].mime).toBe("image/x-pict");
-    expect(Array.from(doc.assets[pictImg.asset].data)).toEqual(Array.from(pict));
+    expect(Array.from(doc.assets[pictImg.asset].data!)).toEqual(Array.from(pict));
     expect(warnings).toHaveLength(0);
     expect(warnings).not.toContain("ppt.image");
   });
@@ -449,7 +449,7 @@ describe("ppt 二进制解析", () => {
     const img = doc.pages[0].elements[0] as SlideImage;
     expect(img.kind).toBe("image");
     expect(doc.assets[img.asset].mime).toBe("image/x-pict");
-    expect(Array.from(doc.assets[img.asset].data)).toEqual(Array.from(pict));
+    expect(Array.from(doc.assets[img.asset].data!)).toEqual(Array.from(pict));
     expect(warnings).toHaveLength(0);
   });
 
@@ -476,12 +476,12 @@ describe("ppt 二进制解析", () => {
     expect(emfImg.kind).toBe("image");
     expect(doc.assets[emfImg.asset].mime).toBe("image/x-emf");
     // nBytes 有效：截断回 108 字节的完整 EMF，去除前缀
-    expect(Array.from(doc.assets[emfImg.asset].data)).toEqual(Array.from(emf));
+    expect(Array.from(doc.assets[emfImg.asset].data!)).toEqual(Array.from(emf));
     // 裸 DIB 包装 14 字节 BMP 文件头后以 image/bmp 存储
     const dibImg = els[1] as SlideImage;
     expect(dibImg.kind).toBe("image");
     expect(doc.assets[dibImg.asset].mime).toBe("image/bmp");
-    const bmp = doc.assets[dibImg.asset].data;
+    const bmp = doc.assets[dibImg.asset].data!;
     expect(bmp[0]).toBe(0x42);
     expect(bmp[1]).toBe(0x4d);
     expect(bmp.length).toBe(14 + dib.length);

@@ -54,7 +54,7 @@ export class PluginRegistry {
       if (ext && plugin.formats.some(f => f.toLowerCase() === ext)) score = 1; // 扩展名兜底
       if (typeof plugin.detect === "function") {
         try {
-          const detected = plugin.detect(buf, { ext });
+          const detected = plugin.detect(buf, { ...hint, ext });
           if (typeof detected === "number" && detected > score) score = detected;
         } catch {
           // 探测失败不影响其他插件

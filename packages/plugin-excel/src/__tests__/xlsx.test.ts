@@ -1155,10 +1155,10 @@ describe("xlsx 阶段 F 图片格式、AlternateContent 与 OLE 预览", () => {
     expect(images.map(i => i.mime)).toEqual(["image/x-emf", "image/x-wmf", "image/tiff", "image/svg+xml"]);
     expect(images.some(i => i.mime === "image/png")).toBe(false);
     const byMime = new Map(images.map(i => [i.mime, i]));
-    expect(Array.from(byMime.get("image/x-emf")!.data)).toEqual(Array.from(emf));
-    expect(Array.from(byMime.get("image/x-wmf")!.data)).toEqual(Array.from(wmf));
-    expect(Array.from(byMime.get("image/tiff")!.data)).toEqual(Array.from(tiff));
-    expect(Array.from(byMime.get("image/svg+xml")!.data)).toEqual(Array.from(svg));
+    expect(Array.from(byMime.get("image/x-emf")!.data!)).toEqual(Array.from(emf));
+    expect(Array.from(byMime.get("image/x-wmf")!.data!)).toEqual(Array.from(wmf));
+    expect(Array.from(byMime.get("image/tiff")!.data!)).toEqual(Array.from(tiff));
+    expect(Array.from(byMime.get("image/svg+xml")!.data!)).toEqual(Array.from(svg));
   });
 
   it("mc:AlternateContent 包裹的 pic 优先取 Choice，Choice 无渲染内容时取 Fallback（锚点内外两种包裹）", () => {
@@ -1177,7 +1177,7 @@ describe("xlsx 阶段 F 图片格式、AlternateContent 与 OLE 预览", () => {
     );
     const s1 = parseWorkbook(toArrayBuffer(buildDrawingXlsx(inner, rels, media)), createTestCtx()).sheets[0];
     expect(s1.images).toHaveLength(1);
-    expect(Array.from(s1.images![0].data)).toEqual(Array.from(pngA));
+    expect(Array.from(s1.images![0].data!)).toEqual(Array.from(pngA));
     expect(s1.images![0].alt).toBe("choice");
 
     // ② anchor 外层包裹：整个 twoCellAnchor 被 Choice / Fallback 包裹，取 Choice 的锚点与图片
@@ -1186,7 +1186,7 @@ describe("xlsx 阶段 F 图片格式、AlternateContent 与 OLE 预览", () => {
       `<mc:Fallback>${anchorXml(picXml("rIdB", "fallback"))}</mc:Fallback></mc:AlternateContent>`;
     const s2 = parseWorkbook(toArrayBuffer(buildDrawingXlsx(outer, rels, media)), createTestCtx()).sheets[0];
     expect(s2.images).toHaveLength(1);
-    expect(Array.from(s2.images![0].data)).toEqual(Array.from(pngA));
+    expect(Array.from(s2.images![0].data!)).toEqual(Array.from(pngA));
     expect(s2.images![0].alt).toBe("choice");
 
     // ③ Choice 内仅有形状（无可渲染内容）→ 取 Fallback 中的 pic
@@ -1197,7 +1197,7 @@ describe("xlsx 阶段 F 图片格式、AlternateContent 与 OLE 预览", () => {
     );
     const s3 = parseWorkbook(toArrayBuffer(buildDrawingXlsx(fallbackOnly, rels, media)), createTestCtx()).sheets[0];
     expect(s3.images).toHaveLength(1);
-    expect(Array.from(s3.images![0].data)).toEqual(Array.from(pngB));
+    expect(Array.from(s3.images![0].data!)).toEqual(Array.from(pngB));
     expect(s3.images![0].alt).toBe("fallback");
   });
 
@@ -1242,7 +1242,7 @@ describe("xlsx 阶段 F 图片格式、AlternateContent 与 OLE 预览", () => {
     expect(s.images).toHaveLength(2);
     // ① 预览图坐标为外层 anchor 换算后的几何（A1:C5 → 0,0,128,80）
     expect(s.images![0]).toMatchObject({ x: 0, y: 0, w: 128, h: 80, mime: "image/png", anchor: "twoCell" });
-    expect(Array.from(s.images![0].data)).toEqual(Array.from(png));
+    expect(Array.from(s.images![0].data!)).toEqual(Array.from(png));
     // ③ Fallback 预览图（alt 来自 picXml 的 descr）
     expect(s.images![1].alt).toBe("ole-fallback");
   });

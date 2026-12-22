@@ -14,6 +14,7 @@ export const diagramPlugin: OpenLoomFileViewerPlugin<DiagramDoc> = {
   name: "diagram",
   formats: PLUGIN_FORMATS,
   description: "图表与思维导图只读预览",
+  sparseContainers: ["zip"],
   detect: (buf, hint) => detectDiagram(buf, hint),
   parse: (buf, ctx) => parseDiagram(buf, ctx),
   createRenderer: (doc, host) => createDiagramRenderer(doc, host),

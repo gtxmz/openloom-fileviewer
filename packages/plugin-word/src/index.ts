@@ -27,8 +27,9 @@ export const wordPlugin: OpenLoomFileViewerPlugin<DocDocument> = {
   name: "word",
   formats: ["docx", "doc", "rtf", "docm", "dotx", "dotm"],
   description: "Word 文档只读预览（分页 DOM 渲染，文字可选中复制）",
+  sparseContainers: ["zip"],
   detect: (buf, hint) => {
-    const score = detectWord(buf);
+    const score = detectWord(buf, hint);
     if (score > 0) return score;
     return hint && hint.ext && hint.ext.toLowerCase() === "rtf" ? 60 : 0;
   },

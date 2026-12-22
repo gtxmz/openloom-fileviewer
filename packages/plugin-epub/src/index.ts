@@ -14,6 +14,7 @@ export const epubPlugin: OpenLoomFileViewerPlugin<EpubDoc> = {
   name: "epub",
   formats: PLUGIN_FORMATS,
   description: "电子书文档只读预览",
+  sparseContainers: ["zip"],
   detect: (buf, hint) => detectEpub(buf, hint),
   parse: (buf, ctx) => parseEpub(buf, ctx),
   createRenderer: (doc, host) => createEpubRenderer(doc, host),

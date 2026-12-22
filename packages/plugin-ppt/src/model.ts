@@ -4,7 +4,7 @@
  * 模型必须是可结构化克隆的纯数据对象（Worker → 主线程）。
  */
 
-import type { ChartSpec, PresetPathCommand } from "@open-loom.com/fileviewer-core";
+import type { ChartSpec, LazyAssetRef, PresetPathCommand } from "@open-loom.com/fileviewer-core";
 
 /** 阴影效果（a:outerShdw / a:innerShdw；尺寸已换算为 px，dirDeg 为度） */
 export interface SlideShadowEffect {
@@ -319,8 +319,11 @@ export interface SlidePage {
 }
 
 export interface SlideAsset {
-  data: Uint8Array;
   mime: string;
+  /** 图片字节（整包模式解析阶段读取；稀疏延迟资产在渲染期加载完成前为空） */
+  data?: Uint8Array;
+  /** 延迟资产引用（稀疏模式下未预取的媒体条目，渲染阶段经 AssetStore.load 读取） */
+  lazy?: LazyAssetRef;
 }
 
 export interface SlideDeckDoc {

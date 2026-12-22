@@ -936,13 +936,13 @@ function rasterAssetToState(data: Uint8Array, decode: (d: Uint8Array) => { width
 }
 
 /** 将矢量图（EMF/WMF）同步解码为离屏 canvas；无 canvas 环境或解析失败返回 "failed" */
-function metafileAssetToState(asset: SlideAsset, env: DrawEnv): ImageState {
+function metafileAssetToState(data: Uint8Array, env: DrawEnv): ImageState {
   try {
-    const mf = parseMetafile(asset.data);
+    const mf = parseMetafile(data);
     // 以元文件自身逻辑尺寸作为绘制基准（限制上限避免超大离屏画布）
     const lw = Math.max(1, Math.min(Math.round(mf?.width ?? 256) || 256, 1024));
     const lh = Math.max(1, Math.min(Math.round(mf?.height ?? 192) || 192, 1024));
-    const canvas = renderMetafileToCanvas(asset.data, lw, lh, {
+    const canvas = renderMetafileToCanvas(data, lw, lh, {
       scale: 2,
       onWarn: (code, message) => env.host.warn(code, message)
     });
@@ -961,12 +961,12 @@ type PictRenderer = (
 ) => HTMLCanvasElement | null;
 
 /** 将 PICT 图片同步渲染为离屏 canvas；core 未导出 renderPictToCanvas 或渲染失败返回 "failed" */
-function pictAssetToState(asset: SlideAsset, env: DrawEnv): ImageState {
+function pictAssetToState(data: Uint8Array, env: DrawEnv): ImageState {
   const renderPict = (core as unknown as { renderPictToCanvas?: PictRenderer }).renderPictToCanvas;
   if (typeof renderPict !== "function") return "failed";
   try {
     // PICT 自带画框尺寸，宽高作为基准画布尺寸（由图像源尺寸映射到元素框）
-    const canvas = renderPict(asset.data, 512, 384, {
+    const canvas = renderPict(data, 512, 384, {
       onWarn: (code, message) => env.host.warn(code, message)
     });
     return canvas ?? "failed";
@@ -980,29 +980,53 @@ function ensureImageLoaded(assetKey: string, env: DrawEnv): ImageState | undefin
   const asset: SlideAsset | undefined = env.doc.assets[assetKey];
   let state = env.images.get(assetKey);
   if (asset && state === undefined) {
+    if (!asset.data) {
+      // 稀疏模式延迟资产：解析阶段未读取字节，渲染期经 AssetStore.load 按需取回后回填并重绘
+      if (!asset.lazy || typeof env.host.assets.load !== "function") {
+        env.images.set(assetKey, "failed");
+        return "failed";
+      }
+      const lazyRef = asset.lazy;
+      env.images.set(assetKey, "loading");
+      env.host.assets
+        .load(lazyRef)
+        .then(bytes => {
+          if (env.destroyed()) return;
+          asset.data = bytes;
+          if (!asset.mime) asset.mime = lazyRef.mime ?? "";
+          env.images.delete(assetKey);
+          env.onImageLoaded();
+        })
+        .catch(() => {
+          env.images.set(assetKey, "failed");
+          if (!env.destroyed()) env.onImageLoaded();
+        });
+      return "loading";
+    }
+    const data = asset.data;
     const mime = (asset.mime || "").toLowerCase();
     if (mime === "image/x-emf" || mime === "image/x-wmf") {
       // 矢量图：同步解码为离屏 canvas，无需异步等待与重绘
-      state = metafileAssetToState(asset, env);
+      state = metafileAssetToState(data, env);
       env.images.set(assetKey, state);
       return state;
     }
     if (mime === "image/x-pict") {
       // PICT（Mac 矢量图）：经 core 的 renderPictToCanvas 同步渲染为离屏 canvas
-      state = pictAssetToState(asset, env);
+      state = pictAssetToState(data, env);
       env.images.set(assetKey, state);
       return state;
     }
     if (mime === "image/tiff" || mime === "image/x-dib") {
       // TIFF / 裸 DIB：解码为 RGBA 后落到离屏 canvas
-      state = rasterAssetToState(asset.data, mime === "image/tiff" ? decodeTiff : decodeBmp);
+      state = rasterAssetToState(data, mime === "image/tiff" ? decodeTiff : decodeBmp);
       env.images.set(assetKey, state);
       return state;
     }
     if (typeof Image === "undefined") {
       state = "failed";
     } else {
-      const url = env.host.assets.resolve(asset.data, asset.mime);
+      const url = env.host.assets.resolve(data, asset.mime);
       if (!url) {
         state = "failed";
       } else {
@@ -1939,7 +1963,23 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
     if (state && state !== "failed" && state !== "loading") {
       source = state;
     } else if (asset) {
-      source = { data: asset.data, mime: asset.mime };
+      if (asset.data) {
+        source = { data: asset.data, mime: asset.mime };
+      } else if (asset.lazy && typeof host.assets.load === "function") {
+        const lazyRef = asset.lazy;
+        host.assets
+          .load(lazyRef)
+          .then(bytes => {
+            if (destroyed) return;
+            asset.data = bytes;
+            if (!asset.mime) asset.mime = lazyRef.mime ?? "";
+            openImageAt(assetKey, pageIndex);
+          })
+          .catch(() => {
+            /* 延迟资产读取失败：保持无操作 */
+          });
+        return;
+      }
     }
     if (!source) return;
     const pageText = pages.length > 1 ? ` · 第 ${pageIndex + 1} 页` : "";

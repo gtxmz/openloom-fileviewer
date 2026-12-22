@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { deflateSync as deflateRawSync, strToU8 } from "fflate";
 import { deflateSync as zlibDeflateSync } from "node:zlib";
-import { OpenLoomFileViewerError, resolveLimits, type ParseContext } from "@open-loom.com/fileviewer-core";
+import { OpenLoomFileViewerError, ZipArchive, resolveLimits, type ParseContext } from "@open-loom.com/fileviewer-core";
 import { buildZip } from "../../../../test-utils/zip-builder";
 import { PLUGIN_FORMATS, detectDiagram, parseDiagram } from "../parse";
 import type { DiagramDoc, DiagramItem, LineItem, RectItem, TextItem } from "../model";
@@ -247,8 +247,18 @@ describe("xmind 解析", () => {
     }
   ]);
 
-  it("解析 content.json 树并生成横向布局的 rect 与 line", () => {
-    const zip = buildZip({ "content.json": CONTENT_JSON });
+  it("稀疏模式按 hint.entries 判定，parse 接受 ctx.zip", () => {
+    expect(detectDiagram(new ArrayBuffer(0), { container: "zip", entries: ["content.json"] })).toBe(100);
+    expect(detectDiagram(new ArrayBuffer(0), { container: "zip", entries: ["content.xml"] })).toBe(100);
+    expect(detectDiagram(new ArrayBuffer(0), { container: "zip", entries: ["a.txt"] })).toBe(0);
+    const buf = toBuf(buildZip({ "content.json": CONTENT_JSON }));
+    const direct = parseBuf(buf);
+    const sparse = parseDiagram(new ArrayBuffer(0), { ...makeCtx("xmind"), zip: new ZipArchive(buf) });
+    expect(sparse.pages).toHaveLength(direct.pages.length);
+    expect(sparse.pages[0].items).toEqual(direct.pages[0].items);
+  });
+
+  it("解析 content.json 树并生成横向布局的 rect 与 line", () => {    const zip = buildZip({ "content.json": CONTENT_JSON });
     expect(detectDiagram(toBuf(zip))).toBe(100);
     const doc = parseBuf(toBuf(zip));
     expect(doc.format).toBe("xmind");

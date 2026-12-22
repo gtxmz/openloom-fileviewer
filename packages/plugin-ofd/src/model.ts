@@ -4,12 +4,15 @@
  * 仅由普通对象、数组、字符串、数字与 Uint8Array 组成，不得包含类实例或函数。
  * 所有坐标、尺寸、线宽与字号均已统一换算为 CSS px（96dpi，1mm = 96 / 25.4 px）。
  */
-import type { PathCmd } from "@open-loom.com/fileviewer-core";
+import type { LazyAssetRef, PathCmd } from "@open-loom.com/fileviewer-core";
 
 /** 文档内嵌图像资源（键为资源编号，值为 MIME 与原始字节） */
 export interface OfdResource {
   mime: string;
-  data: Uint8Array;
+  /** 图像字节（整包模式解析阶段读取；稀疏延迟资产在渲染期加载完成前为空） */
+  data?: Uint8Array;
+  /** 延迟资产引用（稀疏模式下未预取的媒体条目，渲染阶段经 AssetStore.load 读取） */
+  lazy?: LazyAssetRef;
 }
 
 /** 矢量路径对象（坐标已换算为页面绝对 px） */

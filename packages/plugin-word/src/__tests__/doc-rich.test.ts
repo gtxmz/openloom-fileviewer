@@ -1114,8 +1114,8 @@ describe("parseDoc：PICF 精确截取与 OLE 预览", () => {
     expect(imgs[1].image!.h).toBeCloseTo(40, 1);
     expect(imgs[2].image!.asset).toBeUndefined();
     expect(imgs[2].image!.label).toBe("[嵌入对象]");
-    expect(doc.assets["img1"].data.length).toBe(PNG_1X1.length);
-    expect(doc.assets["img2"].data.length).toBe(PNG_1X1.length);
+    expect(doc.assets["img1"].data!.length).toBe(PNG_1X1.length);
+    expect(doc.assets["img2"].data!.length).toBe(PNG_1X1.length);
     expect(warnings).toContain("doc.object");
     expect(warnings).not.toContain("doc.image");
   });

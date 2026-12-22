@@ -2,6 +2,7 @@ import type { ParseContext } from "../plugin";
 import type { HostToWorkerMessage, WorkerToHostMessage } from "./protocol";
 import { OpenLoomFileViewerError, toOpenLoomFileViewerError } from "../errors";
 import { resolveLimits } from "../options";
+import { ZipArchive } from "../io/zip";
 
 interface WorkerScope {
   postMessage(message: unknown, transfer?: Transferable[]): void;
@@ -42,6 +43,7 @@ export function serveWorker(handler: WorkerHandler): void {
       format: msg.format,
       name: msg.name,
       limits,
+      zip: msg.sparse ? new ZipArchive(null, limits, msg.sparse) : undefined,
       warn(code, message, detail) {
         post({ kind: "warn", jobId, warning: { code, message, detail } });
       },

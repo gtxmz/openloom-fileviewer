@@ -14,6 +14,7 @@ export const odfPlugin: OpenLoomFileViewerPlugin<OdfDoc> = {
   name: "odf",
   formats: PLUGIN_FORMATS,
   description: "OpenDocument 办公文档只读预览",
+  sparseContainers: ["zip"],
   detect: (buf, hint) => detectOdf(buf, hint),
   parse: (buf, ctx) => parseOdf(buf, ctx),
   createRenderer: (doc, host) => createOdfRenderer(doc, host),

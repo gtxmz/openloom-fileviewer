@@ -3,6 +3,7 @@ import {
   applyDrawingTransforms,
   emuToPx,
   flipMatrix,
+  guessImageMimeByName,
   hexToRgb,
   hslToRgb,
   multiplyMatrix,
@@ -407,7 +408,19 @@ function resolveImageAsset(sc: SlideCtx, rels: Map<string, Rel>, rid: string | u
   const actual = findEntry(sc.zip, path);
   if (!actual) return undefined;
   try {
-    const data = sc.zip.read(actual);
+    const asset = sc.zip.readAsset(actual);
+    if ("lazy" in asset) {
+      const mime = asset.lazy.mime ?? guessImageMimeByName(actual);
+      // 延迟媒体条目：解析阶段只登记引用与 MIME（由前缀嗅探/扩展名推断），渲染阶段再按需读取
+      if (mime) {
+        const assetKey = `img${sc.assetByPath.size + 1}`;
+        sc.assets[assetKey] = { lazy: asset.lazy, mime };
+        sc.assetByPath.set(path, assetKey);
+        return assetKey;
+      }
+      return undefined;
+    }
+    const data = asset.data;
     const mime = sniffImageMime(data);
     // 所有可识别 MIME 均入表（png/jpeg/gif/bmp/webp/tiff/svg，以及阶段 F 新增的 x-emf/x-wmf）；
     // 无法识别或读取失败时返回 undefined，由调用方降级占位并告警 slide.image（每 deck 一次）

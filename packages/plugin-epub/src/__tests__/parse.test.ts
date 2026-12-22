@@ -274,7 +274,7 @@ describe("epub 插件解析", () => {
     expect(images[0].alt).toBe("示例图片");
     expect(doc.resources["OEBPS/img.png"]).toBeTruthy();
     expect(doc.resources["OEBPS/img.png"].mime).toBe("image/png");
-    expect(Array.from(doc.resources["OEBPS/img.png"].data)).toEqual(Array.from(PNG_BYTES));
+    expect(Array.from(doc.resources["OEBPS/img.png"].data!)).toEqual(Array.from(PNG_BYTES));
 
     // 两张外链图片被忽略，且 epub.image 只告警一次
     expect(warnings).toEqual(["epub.image"]);

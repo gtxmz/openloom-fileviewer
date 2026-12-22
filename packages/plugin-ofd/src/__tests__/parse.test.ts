@@ -194,7 +194,7 @@ describe("parseOfd", () => {
     expect(image.h).toBeCloseTo(mmToPx(30), 6);
     expect(Object.keys(doc.resources)).toEqual(["20"]);
     expect(doc.resources["20"].mime).toBe("image/png");
-    expect(Array.from(doc.resources["20"].data)).toEqual(Array.from(PNG_BYTES));
+    expect(Array.from(doc.resources["20"].data!)).toEqual(Array.from(PNG_BYTES));
 
     // 模型必须可结构化克隆（Worker → 主线程）
     const cloned = structuredClone(doc);

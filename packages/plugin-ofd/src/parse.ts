@@ -13,6 +13,7 @@ import {
   parseXml,
   sniffImageMime,
   type DetectHint,
+  type LazyAssetRef,
   type ParseContext,
   type PathCmd,
   type XmlElement
@@ -62,14 +63,8 @@ const MIME_BY_EXT: Record<string, string> = {
 /* 格式嗅探                                                            */
 /* ------------------------------------------------------------------ */
 
-/** 在 ZIP 条目名中查找 OFD.xml（大小写不敏感，优先容器根） */
-function findOfdEntry(zip: ZipArchive): string | null {
-  let names: string[] = [];
-  try {
-    names = zip.names();
-  } catch {
-    return null;
-  }
+/** 在条目名中查找 OFD.xml（大小写不敏感，优先容器根） */
+function findOfdEntryName(names: readonly string[]): string | null {
   let fallback: string | null = null;
   for (const n of names) {
     const lower = n.replace(/\\/g, "/").toLowerCase();
@@ -79,19 +74,34 @@ function findOfdEntry(zip: ZipArchive): string | null {
   return fallback;
 }
 
+/** 在 ZIP 条目名中查找 OFD.xml（大小写不敏感，优先容器根） */
+function findOfdEntry(zip: ZipArchive): string | null {
+  let names: string[] = [];
+  try {
+    names = zip.names();
+  } catch {
+    return null;
+  }
+  return findOfdEntryName(names);
+}
+
 /**
  * OFD 嗅探：ZIP 魔数且内含 OFD.xml 返回 100；扩展名为 ofd 返回 1；否则 0。
  * 容错处理，任何异常一律视为不匹配。
  */
 export function detectOfd(buf: ArrayBuffer, hint?: DetectHint): number {
   try {
-    const data = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-    if (isZipMagic(data)) {
-      try {
-        const zip = new ZipArchive(data);
-        if (findOfdEntry(zip)) return 100;
-      } catch {
-        /* 不是有效 ZIP，按扩展名兜底 */
+    if (hint?.entries) {
+      if (hint.container === "zip" && findOfdEntryName(hint.entries)) return 100;
+    } else {
+      const data = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+      if (isZipMagic(data)) {
+        try {
+          const zip = new ZipArchive(data);
+          if (findOfdEntry(zip)) return 100;
+        } catch {
+          /* 不是有效 ZIP，按扩展名兜底 */
+        }
       }
     }
   } catch {
@@ -147,6 +157,19 @@ class ZipFiles {
     if (!real) return null;
     try {
       return this.zip.read(real);
+    } catch (err) {
+      if (err instanceof OpenLoomFileViewerError && err.code !== "CORRUPT") throw err;
+      return null;
+    }
+  }
+
+  /** 读取条目字节或稀疏模式下的延迟资产引用 */
+  readAsset(path: string): Uint8Array | LazyAssetRef | null {
+    const real = this.find(path);
+    if (!real) return null;
+    try {
+      const asset = this.zip.readAsset(real);
+      return "lazy" in asset ? asset.lazy : asset.data;
     } catch (err) {
       if (err instanceof OpenLoomFileViewerError && err.code !== "CORRUPT") throw err;
       return null;
@@ -895,18 +918,30 @@ function parseImageObject(el: XmlElement, st: PageState): OfdImageItem | null {
       st.warnOnce("ofd.image", "图像资源超过 20MB 上限，已跳过该图片");
       return null;
     }
-    const data = st.files.read(zipPath);
-    if (!data || data.length === 0) {
+    const raw = st.files.readAsset(zipPath);
+    if (!raw) {
       st.warnOnce("ofd.image", "图像资源读取失败，已跳过该图片");
       return null;
     }
-    if (data.length > MAX_IMAGE_BYTES) {
-      st.warnOnce("ofd.image", "图像资源超过 20MB 上限，已跳过该图片");
-      return null;
+    if (!(raw instanceof Uint8Array)) {
+      // 稀疏模式延迟媒体条目：解析阶段仅登记引用与 MIME，渲染阶段按需读取
+      const mime = mimeForName(zipPath) || raw.mime || "application/octet-stream";
+      st.resources[resourceId] = { mime, lazy: raw };
+      st.mediaByPath.set(zipPath.toLowerCase(), resourceId);
+    } else {
+      const data = raw;
+      if (data.length === 0) {
+        st.warnOnce("ofd.image", "图像资源读取失败，已跳过该图片");
+        return null;
+      }
+      if (data.length > MAX_IMAGE_BYTES) {
+        st.warnOnce("ofd.image", "图像资源超过 20MB 上限，已跳过该图片");
+        return null;
+      }
+      const mime = mimeForName(zipPath) || sniffImageMime(data) || "application/octet-stream";
+      st.resources[resourceId] = { mime, data };
+      st.mediaByPath.set(zipPath.toLowerCase(), resourceId);
     }
-    const mime = mimeForName(zipPath) || sniffImageMime(data) || "application/octet-stream";
-    st.resources[resourceId] = { mime, data };
-    st.mediaByPath.set(zipPath.toLowerCase(), resourceId);
   }
   return {
     kind: "image",
@@ -950,11 +985,16 @@ function collectObjects(el: XmlElement, depth: number, st: PageState, items: Ofd
 
 export function parseOfd(buf: ArrayBuffer, ctx: ParseContext): OfdDoc {
   ctx.throwIfAborted();
-  const data = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
-  if (!isZipMagic(data)) {
-    throw new OpenLoomFileViewerError("CORRUPT", "OFD 文件不是有效的 ZIP 容器");
+  let zip: ZipArchive;
+  if (ctx.zip) {
+    zip = ctx.zip;
+  } else {
+    const data = buf instanceof Uint8Array ? buf : new Uint8Array(buf);
+    if (!isZipMagic(data)) {
+      throw new OpenLoomFileViewerError("CORRUPT", "OFD 文件不是有效的 ZIP 容器");
+    }
+    zip = new ZipArchive(data, ctx.limits);
   }
-  const zip = new ZipArchive(data, ctx.limits);
   const files = new ZipFiles(zip);
 
   const seenWarn: Record<string, boolean> = {};

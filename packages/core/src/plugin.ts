@@ -1,4 +1,5 @@
 import type { Limits } from "./options";
+import type { ZipArchive } from "./io/zip";
 
 /** 渲染/解析过程中的非致命提示（降级、忽略未支持元素等） */
 export interface Warning {
@@ -7,12 +8,27 @@ export interface Warning {
   detail?: Record<string, unknown>;
 }
 
+/** 稀疏模式下延迟读取的二进制资产引用：数据在渲染阶段经 AssetStore.load 按需读取 */
+export interface LazyAssetRef {
+  lazy: true;
+  container: "zip" | "cfb";
+  /** 容器内条目名（ZIP 条目名；CFB 为流名/带偏移标识） */
+  entry: string;
+  /** 解析阶段按条目扩展名/前缀推断的 MIME（图片、音视频等；未识别时缺省） */
+  mime?: string;
+}
+
 /** 解析阶段上下文（在 Worker 或主线程回退时使用） */
 export interface ParseContext {
   format?: string;
   /** 文件名（打开时提供或从 URL 推断，可用于按文件名识别语言等） */
   name?: string;
   limits: Limits;
+  /**
+   * 稀疏模式（大文件按需解析）下由宿主预构建的 ZIP 容器：中央目录与元数据条目已就绪，
+   * 媒体条目经 zip.readAsset 返回延迟引用；缺省时插件应回退 new ZipArchive(buf, limits)
+   */
+  zip?: ZipArchive;
   warn(code: string, message: string, detail?: Record<string, unknown>): void;
   progress(ratio: number | undefined, label?: string): void;
   isAborted(): boolean;
@@ -23,6 +39,8 @@ export interface ParseContext {
 export interface AssetStore {
   /** 把二进制数据转成可用于 img.src 的 URL；不支持的格式返回 null */
   resolve(data: Uint8Array, mime?: string): string | null;
+  /** 按需加载延迟资产数据（稀疏模式下读取远端条目的字节）；不支持延迟加载时 reject */
+  load?(ref: LazyAssetRef): Promise<Uint8Array>;
   revokeAll(): void;
 }
 
@@ -86,6 +104,10 @@ export interface Renderer {
 export interface DetectHint {
   /** 来自文件名的小写扩展名（不含点） */
   ext?: string;
+  /** 稀疏模式下已读取的容器条目名（ZIP 条目 / CFB 目录项），供 detect 判断格式而无需整包字节 */
+  entries?: readonly string[];
+  /** 稀疏模式下已识别出的容器类型 */
+  container?: "zip" | "ole2";
 }
 
 /**
@@ -99,6 +121,13 @@ export interface OpenLoomFileViewerPlugin<TParsed = unknown> {
   readonly name: string;
   readonly formats: readonly string[];
   readonly description?: string;
+  /**
+   * 支持稀疏按需解析的容器类型（大文件不下载整包即可解析）；缺省视为不支持，自动降级整包读取。
+   * 声明后 parse 入口应优先使用 ctx.zip，媒体资产通过 zip.readAsset 返回延迟引用并由渲染器经 AssetStore.load 加载。
+   */
+  readonly sparseContainers?: readonly ("zip" | "ole2")[];
+  /** 稀疏模式下是否预取非媒体条目（默认预取；"none" 表示只读目录，全部条目留待渲染阶段按需读取） */
+  readonly sparsePrefetch?: "meta" | "none";
   detect?(buf: ArrayBuffer, hint: DetectHint): number;
   parse(buf: ArrayBuffer, ctx: ParseContext): Promise<TParsed> | TParsed;
   createRenderer(doc: TParsed, host: RenderHost): Renderer;

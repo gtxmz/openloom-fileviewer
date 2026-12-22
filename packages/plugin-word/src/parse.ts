@@ -1,12 +1,24 @@
-import { CfbReader, OpenLoomFileViewerError, ZipArchive, isCfb, isZipMagic, type ParseContext } from "@open-loom.com/fileviewer-core";
+import { CfbReader, OpenLoomFileViewerError, ZipArchive, isCfb, isZipMagic, type DetectHint, type ParseContext } from "@open-loom.com/fileviewer-core";
 import type { DocDocument } from "./model";
 import { parseDoc } from "./doc/parse";
 import { parseDocx } from "./docx/parse";
 import { isRtf, parseRtf } from "./rtf/parse";
 
 /** 内容嗅探：RTF 魔数返回 100；ZIP 内含 word/document.xml 或 OLE2 内含 WordDocument 流时返回 100 */
-export function detectWord(buf: ArrayBuffer): number {
+export function detectWord(buf: ArrayBuffer, hint?: DetectHint): number {
   try {
+    if (hint?.entries) {
+      if (hint.container === "zip" && hint.entries.includes("word/document.xml")) return 100;
+      if (
+        hint.container === "ole2" &&
+        hint.entries.includes("WordDocument") &&
+        !hint.entries.includes("EncryptedPackage") &&
+        !hint.entries.includes("EncryptionInfo")
+      ) {
+        return 100;
+      }
+      return 0;
+    }
     if (isRtf(buf)) return 100;
     if (isZipMagic(buf)) {
       const zip = new ZipArchive(buf);
@@ -29,6 +41,7 @@ export function detectWord(buf: ArrayBuffer): number {
 export function parseDocument(buf: ArrayBuffer, ctx: ParseContext): DocDocument {
   ctx.throwIfAborted();
   ctx.progress(0, "读取文档");
+  if (ctx.zip && ctx.zip.has("word/document.xml")) return parseDocx(ctx.zip, ctx);
   if (isRtf(buf)) return parseRtf(buf, ctx);
   if (isZipMagic(buf)) {
     const zip = new ZipArchive(buf, ctx.limits);

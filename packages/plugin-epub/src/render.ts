@@ -1,4 +1,4 @@
-import { openExternalLinkConfirm, safeExternalUrl, type RenderHost, type Renderer } from "@open-loom.com/fileviewer-core";
+import { openExternalLinkConfirm, safeExternalUrl, type LazyAssetRef, type RenderHost, type Renderer } from "@open-loom.com/fileviewer-core";
 import type { EpubDoc, EpubImageNode, EpubNode, EpubResource } from "./model";
 
 const STYLE_ID = "openloom-fileviewer-epub-style";
@@ -111,8 +111,10 @@ function ensureStyle(): void {
 
 interface PendingImage {
   img: HTMLImageElement;
-  data: Uint8Array;
+  data?: Uint8Array;
   mime: string;
+  lazy?: LazyAssetRef;
+  resource?: EpubResource;
 }
 
 export function createEpubRenderer(doc: EpubDoc, host: RenderHost): Renderer {
@@ -194,7 +196,7 @@ export function createEpubRenderer(doc: EpubDoc, host: RenderHost): Renderer {
       const imgNode = node as EpubImageNode;
       const alt = imgNode.alt || "";
       const res = imgNode.resourceId ? resources[imgNode.resourceId] : undefined;
-      if (!res || !res.data) {
+      if (!res || (!res.data && !(res.lazy && typeof host.assets.load === "function"))) {
         const placeholder = document.createElement("span");
         placeholder.className = "openloom-fileviewer-epub-image-placeholder";
         placeholder.textContent = alt || "[图片]";
@@ -206,7 +208,8 @@ export function createEpubRenderer(doc: EpubDoc, host: RenderHost): Renderer {
       img.onerror = () => {
         /* 图片加载失败忽略 */
       };
-      pending.push({ img, data: res.data, mime: res.mime });
+      if (res.data) pending.push({ img, data: res.data, mime: res.mime });
+      else pending.push({ img, mime: res.mime, lazy: res.lazy, resource: res });
       return img;
     }
     if (node.type === "element") {
@@ -255,17 +258,37 @@ export function createEpubRenderer(doc: EpubDoc, host: RenderHost): Renderer {
     return null;
   }
 
+  function setImageSrc(item: PendingImage, data: Uint8Array, mime: string): void {
+    let url: string | null = null;
+    try {
+      url = host.assets.resolve(data, mime);
+    } catch {
+      url = null;
+    }
+    if (typeof url === "string" && url) item.img.src = url;
+  }
+
   function flushImages(list: PendingImage[], token: number): void {
     if (destroyed || token !== renderToken) return;
     for (let i = 0; i < list.length; i++) {
       const item = list[i];
-      let url: string | null = null;
-      try {
-        url = host.assets.resolve(item.data, item.mime);
-      } catch {
-        url = null;
+      if (item.data) {
+        setImageSrc(item, item.data, item.mime);
+        continue;
       }
-      if (typeof url === "string" && url) item.img.src = url;
+      if (!item.lazy || typeof host.assets.load !== "function") continue;
+      const lazyRef = item.lazy;
+      const resource = item.resource;
+      host.assets
+        .load(lazyRef)
+        .then(bytes => {
+          if (destroyed || token !== renderToken) return;
+          if (resource) resource.data = bytes;
+          setImageSrc(item, bytes, item.mime || lazyRef.mime || "");
+        })
+        .catch(() => {
+          /* 延迟资产读取失败：忽略该图片 */
+        });
     }
   }
 

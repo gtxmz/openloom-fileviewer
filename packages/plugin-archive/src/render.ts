@@ -299,27 +299,41 @@ function checkTarEntryLimit(
 function createEntryExtractor(doc: ArchiveDoc, host: RenderHost): EntryExtractor {
   const limits = resolveLimits(host.limits);
   const source = host.source;
-  if (!source || source.byteLength === 0) {
-    return () => {
-      throw new OpenLoomFileViewerError("CORRUPT", "缺少压缩包原始数据，无法解压条目");
-    };
-  }
   const maxEntries = limits.maxZipEntries;
   const maxEntryBytes = limits.maxZipEntryBytes;
   const maxTotalBytes = limits.maxZipTotalBytes;
 
   if (doc.format === "zip") {
-    let zip: ZipArchive | null = null;
-    const getZip = (): ZipArchive => {
-      if (!zip) zip = new ZipArchive(source, limits);
-      return zip;
-    };
-    return (rawName: string) => {
-      try {
-        return getZip().read(rawName);
-      } catch (err) {
-        throw normalizeExtractError(err);
-      }
+    if (source && source.byteLength > 0) {
+      let zip: ZipArchive | null = null;
+      const getZip = (): ZipArchive => {
+        if (!zip) zip = new ZipArchive(source, limits);
+        return zip;
+      };
+      return (rawName: string) => {
+        try {
+          return getZip().read(rawName);
+        } catch (err) {
+          throw normalizeExtractError(err);
+        }
+      };
+    }
+    // 稀疏模式没有整包字节：点击条目时经宿主延迟资产加载器按需读取并解压
+    const load = host.assets.load;
+    if (load) {
+      return async (rawName: string) => {
+        try {
+          return await load({ lazy: true, container: "zip", entry: rawName });
+        } catch (err) {
+          throw normalizeExtractError(err);
+        }
+      };
+    }
+  }
+
+  if (!source || source.byteLength === 0) {
+    return () => {
+      throw new OpenLoomFileViewerError("CORRUPT", "缺少压缩包原始数据，无法解压条目");
     };
   }
 

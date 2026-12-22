@@ -25,6 +25,7 @@ export const sheetPlugin: OpenLoomFileViewerPlugin<WorkbookDoc> = {
   name: "sheet",
   formats: ["xlsx", "xls", "csv", "xlsm", "xltx", "xltm"],
   description: "Excel 工作簿只读预览",
+  sparseContainers: ["zip"],
   detect: (buf, hint) => detectSheet(buf, hint),
   parse: (buf, ctx) => parseWorkbook(buf, ctx),
   createRenderer: (doc, host) => createSheetRenderer(doc, host),

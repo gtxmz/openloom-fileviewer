@@ -16,7 +16,8 @@ export const slidePlugin: OpenLoomFileViewerPlugin<SlideDeckDoc> = {
   name: "slide",
   formats: ["pptx", "ppt", "pptm", "potm", "potx", "ppsx", "pps"],
   description: "PowerPoint 演示文稿只读预览",
-  detect: buf => detectSlide(buf),
+  sparseContainers: ["zip"],
+  detect: (buf, hint) => detectSlide(buf, hint),
   parse: (buf, ctx) => parseDeck(buf, ctx),
   createRenderer: (doc, host) => createSlideRenderer(doc, host),
   createWorker(): Worker {

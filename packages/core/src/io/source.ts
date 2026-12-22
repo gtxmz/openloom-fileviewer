@@ -1,8 +1,18 @@
 import { OpenLoomFileViewerError } from "../errors";
 import { createAbortController } from "../util/abort";
+import {
+  BlobRangeSource,
+  probeUrlRange,
+  RANGE_PROBE_HEAD_BYTES,
+  type RandomAccessSource
+} from "./range";
+import { readAllFromRange } from "./sparse";
 
 /** 输入源：支持二进制、Blob/File、URL 字符串、Request 对象 */
 export type DocumentSource = ArrayBuffer | Uint8Array | Blob | string | Request;
+
+/** 默认启用按需读取（HTTP Range / Blob 分片）的文件大小阈值：10MB */
+export const DEFAULT_RANGE_THRESHOLD_BYTES = 10 * 1024 * 1024;
 
 export interface ReadSourceOptions {
   maxBytes?: number;
@@ -115,6 +125,101 @@ async function fetchSource(
   const name = opts.name ?? decodeURIComponent(url.split(/[?#]/)[0].split("/").pop() || "");
   opts.onProgress?.(1);
   return { buf, name: name || undefined };
+}
+
+export interface OpenSourceOptions extends ReadSourceOptions {
+  /** 超过该大小且支持随机读取的源启用按需读取（<=0 表示禁用；未传时不启用） */
+  rangeThresholdBytes?: number;
+}
+
+/** openSource 结果：整包字节（buf）与随机访问源（range）二选一 */
+export interface OpenedInput {
+  /** 整包字节（非稀疏模式） */
+  buf?: ArrayBuffer;
+  /** 随机访问源（仅当源支持随机读取且大小超过阈值） */
+  range?: RandomAccessSource;
+  /** 头部字节（嗅探用；整包模式下为整包视图） */
+  head: Uint8Array;
+  size: number;
+  name?: string;
+}
+
+function safeDecodeSegment(segment: string): string {
+  try {
+    return decodeURIComponent(segment);
+  } catch {
+    return segment;
+  }
+}
+
+async function openUrlSource(
+  url: string,
+  opts: OpenSourceOptions
+): Promise<OpenedInput> {
+  const max = opts.maxBytes ?? Number.MAX_SAFE_INTEGER;
+  const scheme = /^([a-z][a-z0-9+.-]*):/i.exec(url);
+  if (scheme && !/^https?$/i.test(scheme[1])) {
+    // data:/blob: 等非 HTTP 协议不支持 Range：走原有整包读取
+    const { buf, name } = await readSource(url, opts);
+    return { buf, head: new Uint8Array(buf), size: buf.byteLength, name };
+  }
+  const init: RequestInit = opts.request ? { ...opts.request } : {};
+  const requestSignal = init.signal ?? undefined;
+  delete init.signal;
+  const signal = mergeSignals(opts.signal, requestSignal);
+  const probe = await probeUrlRange(url, { init, signal, maxBytes: max, name: opts.name });
+  if (probe.source && probe.head) {
+    if (probe.size > (opts.rangeThresholdBytes ?? 0)) {
+      opts.onProgress?.(0.05);
+      return { range: probe.source, head: probe.head, size: probe.size, name: probe.name };
+    }
+    // 小文件虽支持 Range：直接由随机源读完整包，避免再发一次整包请求
+    const buf = await readAllFromRange(probe.source, signal);
+    opts.onProgress?.(1);
+    return { buf, head: new Uint8Array(buf), size: buf.byteLength, name: probe.name };
+  }
+  // 服务端忽略 Range 返回 200：probe.full 已是整包
+  const full = probe.full ?? new ArrayBuffer(0);
+  opts.onProgress?.(1);
+  return {
+    buf: full,
+    head: new Uint8Array(full).subarray(0, RANGE_PROBE_HEAD_BYTES),
+    size: full.byteLength,
+    name: probe.name ?? opts.name
+  };
+}
+
+/**
+ * 打开输入源：大于阈值的 URL / Blob 源保留随机访问能力（不下载整包），
+ * 其余（二进制、小文件、不支持 Range 的服务端）直接读成整包 ArrayBuffer。
+ */
+export async function openSource(source: DocumentSource, opts: OpenSourceOptions = {}): Promise<OpenedInput> {
+  const max = opts.maxBytes ?? Number.MAX_SAFE_INTEGER;
+  const threshold = opts.rangeThresholdBytes ?? 0;
+  throwIfAborted(opts.signal);
+
+  if (threshold > 0) {
+    if (typeof Blob !== "undefined" && source instanceof Blob) {
+      checkSize(source.size, max);
+      const name = opts.name ?? (typeof File !== "undefined" && source instanceof File ? source.name : undefined);
+      if (source.size > threshold) {
+        const range = new BlobRangeSource(source);
+        const head = await range.read(0, Math.min(source.size, RANGE_PROBE_HEAD_BYTES), opts.signal);
+        opts.onProgress?.(0.05);
+        return { range, head, size: source.size, name };
+      }
+      const buf = await readBlobArrayBuffer(source);
+      opts.onProgress?.(1);
+      return { buf, head: new Uint8Array(buf), size: buf.byteLength, name };
+    }
+    if (typeof source === "string") {
+      const method = (opts.request?.method ?? "GET").toUpperCase();
+      if (method === "GET") return openUrlSource(source, opts);
+    }
+  }
+
+  const { buf, name } = await readSource(source, opts);
+  return { buf, head: new Uint8Array(buf), size: buf.byteLength, name };
 }
 
 /** 把任意受支持的输入源读成 ArrayBuffer（统一为本区间精确长度的 ArrayBuffer） */

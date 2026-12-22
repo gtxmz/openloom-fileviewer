@@ -20,16 +20,48 @@ export type {
   Renderer,
   Warning,
   AssetStore,
+  LazyAssetRef,
   EmbeddedPreviewOptions,
   EmbeddedPreviewHandle,
   EmbeddedPreviewService
 } from "./plugin";
 
 // 输入与容器
-export { readSource, extFromName } from "./io/source";
-export type { DocumentSource, ReadSourceOptions, ReadSourceResult } from "./io/source";
-export { ZipArchive, isZipMagic } from "./io/zip";
-export type { ZipEntryInfo } from "./io/zip";
+export { readSource, openSource, extFromName, DEFAULT_RANGE_THRESHOLD_BYTES } from "./io/source";
+export type {
+  DocumentSource,
+  ReadSourceOptions,
+  ReadSourceResult,
+  OpenSourceOptions,
+  OpenedInput
+} from "./io/source";
+export {
+  UrlRangeSource,
+  BlobRangeSource,
+  probeUrlRange,
+  parseContentRange,
+  RangeUnsupportedError,
+  RANGE_PROBE_HEAD_BYTES
+} from "./io/range";
+export type { RandomAccessSource, UrlRangeSourceInit, UrlRangeProbeResult } from "./io/range";
+export { ZipArchive, isZipMagic, locateZipDirectory, parseZipCentralDirectory } from "./io/zip";
+export type { ZipEntryInfo, ZipSparseData, ZipDirectoryLocation } from "./io/zip";
+export {
+  readSparseIndex,
+  prepareSparseZip,
+  createSparseAssetLoader,
+  readZipEntryFromSource,
+  sniffZipEntryMimeFromSource,
+  shouldDeferZipEntry,
+  readAllFromRange
+} from "./io/sparse";
+export type {
+  SparseIndex,
+  SparseZipIndex,
+  SerializedSparseContainer,
+  SparseEntryMode,
+  PrepareSparseOptions
+} from "./io/sparse";
 export { CfbReader, isCfb } from "./io/cfb";
 export type { CfbEntry } from "./io/cfb";
 export { parseXml, decodeText, decodeXmlEntities } from "./io/xml";
@@ -157,7 +189,8 @@ export { tokenizeTextLine } from "./text/syntax";
 export type { TextToken, TokenType } from "./text/syntax";
 
 // 渲染原语
-export { createAssetStore, sniffImageMime } from "./render/assets";
+export { createAssetStore, sniffImageMime, guessImageMimeByName, guessMediaMimeByName } from "./render/assets";
+export type { AssetStoreOptions } from "./render/assets";
 export { el, div, span, setStyles, clearElement } from "./render/dom";
 export type { ElementStyleMap } from "./render/dom";
 export { createScaledCanvas } from "./render/canvas";

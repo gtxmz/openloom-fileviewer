@@ -1307,7 +1307,7 @@ describe("sheet 渲染器", () => {
         {
           name: "大表",
           rows,
-          freeze: { rows: 1 },
+          freeze: { rows: 1, cols: 0 },
           defaultColWidthPx: 64,
           defaultRowHeightPx: 16,
           maxRow: 2999,

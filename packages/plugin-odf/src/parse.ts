@@ -98,16 +98,28 @@ function sniffOdfPackage(data: Uint8Array): OdfSniff {
   }
 }
 
+/** 稀疏模式仅凭条目名判断 ODF 包结构：含 mimetype 且含正文或清单条目 */
+function hasOdfEntries(entries: readonly string[]): boolean {
+  let hasMime = false;
+  let hasContent = false;
+  let hasManifest = false;
+  for (const raw of entries) {
+    const n = raw.replace(/\\/g, "/").toLowerCase();
+    if (n === "mimetype") hasMime = true;
+    else if (n === "content.xml") hasContent = true;
+    else if (n === "meta-inf/manifest.xml") hasManifest = true;
+  }
+  return hasMime && (hasContent || hasManifest);
+}
+
 /** 插件 detect：ODF 包结构命中返回 100，扩展名兜底返回 1，否则 0；绝不抛错 */
 export function detectOdf(buf: ArrayBuffer, hint?: DetectHint): number {
-  let data: Uint8Array;
   try {
-    data = new Uint8Array(buf);
-  } catch {
-    return 0;
-  }
-  try {
-    if (sniffOdfPackage(data).isOdf) return 100;
+    if (hint?.entries) {
+      if (hint.container === "zip" && hasOdfEntries(hint.entries)) return 100;
+    } else if (sniffOdfPackage(new Uint8Array(buf)).isOdf) {
+      return 100;
+    }
   } catch {
     /* 任何异常都按未命中处理 */
   }
@@ -680,9 +692,14 @@ function readMeta(zip: ZipArchive, limits: ParseContext["limits"]): { title: str
 export function parseOdf(buf: ArrayBuffer, ctx: ParseContext): OdfDoc {
   ctx.throwIfAborted();
   try {
-    const data = new Uint8Array(buf);
-    if (!isZipMagic(data)) throw corrupt("ODF 解析失败：文件不是有效的 ZIP 包");
-    const zip = new ZipArchive(buf, ctx.limits);
+    let zip: ZipArchive;
+    if (ctx.zip) {
+      zip = ctx.zip;
+    } else {
+      const data = new Uint8Array(buf);
+      if (!isZipMagic(data)) throw corrupt("ODF 解析失败：文件不是有效的 ZIP 包");
+      zip = new ZipArchive(buf, ctx.limits);
+    }
     ctx.progress(0.1, "读取 OpenDocument 结构");
 
     let mime = "";

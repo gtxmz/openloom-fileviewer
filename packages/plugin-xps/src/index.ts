@@ -12,6 +12,7 @@ export const xpsPlugin: OpenLoomFileViewerPlugin<XpsDoc> = {
   name: "xps",
   formats: PLUGIN_FORMATS,
   description: "XPS / OpenXPS 文档只读预览（路径与文本 Canvas 渲染）",
+  sparseContainers: ["zip"],
   detect: (buf, hint) => detectXps(buf, hint),
   parse: (buf, ctx) => parseXps(buf, ctx),
   createRenderer: (doc, host) => createXpsRenderer(doc, host),

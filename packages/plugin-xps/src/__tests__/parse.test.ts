@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { OpenLoomFileViewerError, resolveLimits, type ParseContext } from "@open-loom.com/fileviewer-core";
+import { OpenLoomFileViewerError, ZipArchive, resolveLimits, type ParseContext } from "@open-loom.com/fileviewer-core";
 import { buildZip } from "../../../../test-utils/zip-builder";
 import type { XpsGlyphsItem, XpsPathItem } from "../model";
 import { PLUGIN_FORMATS, detectXps, parsePathData, parseXps } from "../parse";
@@ -108,6 +108,16 @@ describe("xps detect", () => {
     expect(() => detectXps(brokenZip)).not.toThrow();
     expect(detectXps(brokenZip)).toBe(0);
     expect(detectXps(new ArrayBuffer(0))).toBe(0);
+  });
+
+  it("稀疏模式按 hint.entries 判定，parse 接受 ctx.zip", () => {
+    const entries = ["_rels/.rels", "FixedDocumentSequence.fdseq", "Documents/1/FixedDocument.fdoc", "Documents/1/Pages/1.fpage"];
+    expect(detectXps(new ArrayBuffer(0), { container: "zip", entries })).toBe(100);
+    expect(detectXps(new ArrayBuffer(0), { container: "zip", entries: ["a.txt"] })).toBe(0);
+    const buf = toBuf(makeSampleZip());
+    const doc = parseXps(new ArrayBuffer(0), { ...makeCtx("xps"), zip: new ZipArchive(buf) });
+    expect(doc.format).toBe("xps");
+    expect(doc.pages).toHaveLength(1);
   });
 });
 

@@ -14,6 +14,8 @@ export const archivePlugin: OpenLoomFileViewerPlugin<ArchiveDoc> = {
   name: "archive",
   formats: PLUGIN_FORMATS,
   description: "压缩包目录树与包内文件只读预览",
+  sparseContainers: ["zip"],
+  sparsePrefetch: "none",
   detect: (buf, hint) => detectArchive(buf, hint),
   parse: (buf, ctx) => parseArchive(buf, ctx),
   createRenderer: (doc, host) => createArchiveRenderer(doc, host),

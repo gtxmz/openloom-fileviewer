@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from "vitest";
 import { gzipSync, strToU8 } from "fflate";
-import { OpenLoomFileViewerError, resolveLimits, type Limits, type ParseContext } from "@open-loom.com/fileviewer-core";
+import {
+  OpenLoomFileViewerError,
+  ZipArchive,
+  resolveLimits,
+  type Limits,
+  type ParseContext
+} from "@open-loom.com/fileviewer-core";
 import { buildZip } from "../../../../test-utils/zip-builder";
 import { PLUGIN_FORMATS, detectArchive, gunzipWithLimits, parseArchive } from "../parse";
 import { extractRarEntry, listRarEntries, type RarExtractor } from "../rar";
@@ -265,6 +271,15 @@ describe("detectArchive", () => {
 });
 
 describe("parseArchive - ZIP", () => {
+  it("稀疏模式按 hint.entries 判定，parse 接受 ctx.zip 构建目录树", async () => {
+    expect(detectArchive(new ArrayBuffer(0), { container: "zip", entries: ["docs/readme.txt"] })).toBe(90);
+    expect(detectArchive(new ArrayBuffer(0), { container: "zip", entries: ["word/document.xml"] })).toBe(0);
+    const zip = buildZip({ "root.txt": "abc", "docs/readme.txt": "hello" });
+    const doc = await parseArchive(new ArrayBuffer(0), { ...makeCtx(), zip: new ZipArchive(toBuf(zip)) });
+    expect(doc.format).toBe("zip");
+    expect(doc.entries.map(e => e.name)).toEqual(["docs", "root.txt"]);
+  });
+
   it("解析目录树并统计文件数/大小", async () => {
     const zip = buildZip({
       "root.txt": "abc",

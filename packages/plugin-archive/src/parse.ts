@@ -3,6 +3,7 @@ import {
   OpenLoomFileViewerError,
   ZipArchive,
   isZipMagic,
+  type DetectHint,
   type Limits,
   type ParseContext
 } from "@open-loom.com/fileviewer-core";
@@ -40,14 +41,18 @@ function is7zMagic(bytes: Uint8Array): boolean {
   return true;
 }
 
-function looksLikeOfficePackage(zip: ZipArchive): boolean {
-  const names = zip.names().map(n => n.toLowerCase());
-  if (names.includes("word/document.xml") || names.includes("xl/workbook.xml") || names.includes("ppt/presentation.xml")) {
+function looksLikeOfficePackageNames(names: readonly string[]): boolean {
+  const lower = names.map(n => n.toLowerCase());
+  if (lower.includes("word/document.xml") || lower.includes("xl/workbook.xml") || lower.includes("ppt/presentation.xml")) {
     return true;
   }
   // xlsb（二进制工作簿）无解析器，按压缩包浏览其内部结构
-  if (names.includes("xl/workbook.bin")) return false;
-  return names.some(n => n.startsWith("word/") || n.startsWith("xl/") || n.startsWith("ppt/"));
+  if (lower.includes("xl/workbook.bin")) return false;
+  return lower.some(n => n.startsWith("word/") || n.startsWith("xl/") || n.startsWith("ppt/"));
+}
+
+function looksLikeOfficePackage(zip: ZipArchive): boolean {
+  return looksLikeOfficePackageNames(zip.names());
 }
 
 /** 扩展名兜底权重 */
@@ -59,22 +64,29 @@ const EXT_FALLBACK_SCORE = 1;
 const ZIP_CONTAINER_SCORE = 90;
 
 /** 格式探测：魔数确认返回 100（ZIP 容器 90），扩展名兜底返回 1；OOXML（docx/xlsx/pptx）返回 0 交给对应 Office 插件 */
-export function detectArchive(buf: ArrayBuffer, hint: { ext?: string } = {}): number {
+export function detectArchive(buf: ArrayBuffer, hint: DetectHint = {}): number {
   try {
-    const bytes = new Uint8Array(buf);
-    if (is7zMagic(bytes)) return 100;
-    if (isRarMagic(bytes)) return 100;
-    if (isZipMagic(bytes)) {
-      try {
-        const zip = new ZipArchive(buf);
-        return looksLikeOfficePackage(zip) ? 0 : ZIP_CONTAINER_SCORE;
-      } catch {
-        // 损坏的 ZIP 仍由压缩包插件接管并给出明确错误
-        return ZIP_CONTAINER_SCORE;
+    if (hint.entries) {
+      // 稀疏模式只拿到容器条目名：按 ZIP 目录结构判断，避免整包字节缺失时误判
+      if (hint.container === "zip") {
+        return looksLikeOfficePackageNames(hint.entries) ? 0 : ZIP_CONTAINER_SCORE;
       }
+    } else {
+      const bytes = new Uint8Array(buf);
+      if (is7zMagic(bytes)) return 100;
+      if (isRarMagic(bytes)) return 100;
+      if (isZipMagic(bytes)) {
+        try {
+          const zip = new ZipArchive(buf);
+          return looksLikeOfficePackage(zip) ? 0 : ZIP_CONTAINER_SCORE;
+        } catch {
+          // 损坏的 ZIP 仍由压缩包插件接管并给出明确错误
+          return ZIP_CONTAINER_SCORE;
+        }
+      }
+      if (isGzipMagic(bytes)) return 100;
+      if (looksLikeTar(bytes)) return 100;
     }
-    if (isGzipMagic(bytes)) return 100;
-    if (looksLikeTar(bytes)) return 100;
     const ext = hint.ext?.toLowerCase();
     if (ext && (PLUGIN_FORMATS as readonly string[]).includes(ext)) return EXT_FALLBACK_SCORE;
     return 0;
@@ -260,9 +272,26 @@ function tarParseOptions(limits: Limits, ctx?: Pick<ParseContext, "throwIfAborte
   };
 }
 
+function zipEntriesToRaw(entries: ZipArchive["entries"]): RawArchiveEntry[] {
+  return entries.map(e => ({
+    name: e.name,
+    isDir: /[\\/]$/.test(e.name),
+    size: e.size,
+    compressedSize: e.compressedSize,
+    encrypted: e.encrypted
+  }));
+}
+
 /** 解析压缩包：识别格式、读取目录结构并生成可预览的树模型（不整包解压内容） */
 export async function parseArchive(buf: ArrayBuffer, ctx: ParseContext): Promise<ArchiveDoc> {
   ctx.throwIfAborted();
+  if (ctx.zip) {
+    // 稀疏模式：目录取自稀疏 ZIP 容器，条目内容留待渲染阶段按需读取
+    ctx.progress(0.05, "解析压缩包目录");
+    ctx.throwIfAborted();
+    ctx.progress(0.9, "构建目录树");
+    return buildArchiveDoc("zip", zipEntriesToRaw(ctx.zip.entries));
+  }
   const bytes = new Uint8Array(buf);
   if (bytes.length === 0) {
     throw new OpenLoomFileViewerError("CORRUPT", "压缩包内容为空");
@@ -283,16 +312,9 @@ export async function parseArchive(buf: ArrayBuffer, ctx: ParseContext): Promise
 
   if (isZipMagic(bytes)) {
     const zip = new ZipArchive(buf, ctx.limits);
-    const raw: RawArchiveEntry[] = zip.entries.map(e => ({
-      name: e.name,
-      isDir: /[\\/]$/.test(e.name),
-      size: e.size,
-      compressedSize: e.compressedSize,
-      encrypted: e.encrypted
-    }));
     ctx.throwIfAborted();
     ctx.progress(0.9, "构建目录树");
-    return buildArchiveDoc("zip", raw);
+    return buildArchiveDoc("zip", zipEntriesToRaw(zip.entries));
   }
 
   if (isRarMagic(bytes)) {

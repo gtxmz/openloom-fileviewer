@@ -1,12 +1,15 @@
 /** OpenLoom FileViewer 文档插件模型：docx / doc / rtf 统一为流式块模型（纯对象 + TypedArray，可结构化克隆） */
 
-import type { ChartSpec } from "@open-loom.com/fileviewer-core";
+import type { ChartSpec, LazyAssetRef } from "@open-loom.com/fileviewer-core";
 
 export type DocFormat = "docx" | "doc" | "rtf";
 
 export interface DocAsset {
-  data: Uint8Array;
+  /** 图片字节（整包模式解析阶段读取；稀疏延迟资产在渲染期加载完成前为空） */
+  data?: Uint8Array;
   mime: string;
+  /** 延迟资产引用（稀疏模式下未预取的媒体条目，渲染阶段经 AssetStore.load 读取） */
+  lazy?: LazyAssetRef;
 }
 
 export type DocAlign = "left" | "center" | "right" | "justify";

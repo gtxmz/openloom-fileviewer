@@ -1,7 +1,14 @@
 import { resolveLimits, type Limits } from "./options";
 import { PluginRegistry } from "./registry";
-import { extFromName, readSource, type DocumentSource } from "./io/source";
+import { DEFAULT_RANGE_THRESHOLD_BYTES, extFromName, openSource, type DocumentSource } from "./io/source";
 import { sniffContainer } from "./sniff";
+import {
+  createSparseAssetLoader,
+  prepareSparseZip,
+  readAllFromRange,
+  readSparseIndex
+} from "./io/sparse";
+import type { ZipSparseData } from "./io/zip";
 import { runParse } from "./worker/host";
 import { createAssetStore, type AssetStore } from "./render/assets";
 import { clearElement, setStyles } from "./render/dom";
@@ -31,6 +38,10 @@ export interface OpenOptions {
   signal?: AbortSignal;
   /** 仅 URL 字符串输入生效：传给 fetch 的自定义请求参数（method / headers / credentials / body 等）；取消由 signal 控制 */
   request?: RequestInit;
+  /** 是否隐藏文档中标记为隐藏的页面（默认沿用构造选项，构造选项缺省为 false：显示全部页面） */
+  hideHiddenPages?: boolean;
+  /** 覆盖按需读取阈值（字节）；0 表示本次禁用按需读取（整包下载） */
+  rangeThresholdBytes?: number;
 }
 
 export interface Timings {
@@ -73,6 +84,13 @@ export interface OpenLoomFileViewerOptions {
   loading?: boolean;
   /** 移动端是否显示工具栏（默认 false：隐藏工具栏，多页文件在左下角显示页码） */
   mobileToolbar?: boolean;
+  /** 是否隐藏文档中标记为隐藏的页面（默认 false：显示全部页面；仅对支持隐藏页的演示文稿格式生效） */
+  hideHiddenPages?: boolean;
+  /**
+   * 大文件按需读取阈值（字节，默认 10MB）：大于该值的 URL/Blob 输入且支持随机访问时，
+   * 只读取容器索引与元数据即可开始解析（不下载整包）；设为 0 禁用按需读取
+   */
+  rangeThresholdBytes?: number;
 }
 
 type AnyHandler = (payload: any) => void;
@@ -102,6 +120,9 @@ export class OpenLoomFileViewer {
   private readonly limits: Limits;
   private readonly useWorker: boolean;
   private readonly mobileToolbar: boolean;
+  private readonly hideHiddenPages: boolean;
+  private activeHideHiddenPages: boolean;
+  private readonly rangeThresholdBytes: number;
   private readonly resolvePlugin?: PluginResolver;
   private readonly handlers = new Map<keyof ViewerEvents, Set<AnyHandler>>();
   private root: HTMLElement | null = null;
@@ -125,6 +146,9 @@ export class OpenLoomFileViewer {
     this.limits = resolveLimits(options.limits);
     this.useWorker = options.useWorker !== false;
     this.mobileToolbar = options.mobileToolbar === true;
+    this.hideHiddenPages = options.hideHiddenPages === true;
+    this.activeHideHiddenPages = this.hideHiddenPages;
+    this.rangeThresholdBytes = options.rangeThresholdBytes ?? DEFAULT_RANGE_THRESHOLD_BYTES;
     this.resolvePlugin = options.resolvePlugin;
     this.registry = new PluginRegistry(options.plugins ?? []);
     this.loadingEnabled = options.loading !== false;
@@ -208,40 +232,93 @@ export class OpenLoomFileViewer {
       ensureCurrent();
       this.showLoading("正在读取…");
 
-      // 1) 读取输入
+      // 1) 读取输入：大文件且源支持随机访问时走稀疏模式（只读目录与元数据，不下载整包）
       this.emit("progress", { phase: "read", ratio: 0 });
       const tRead = now();
-      const { buf, name } = await readSource(source, {
+      const opened = await openSource(source, {
         maxBytes: this.limits.maxInputBytes,
         signal,
         name: opts.name,
         request: opts.request,
+        rangeThresholdBytes: opts.rangeThresholdBytes ?? this.rangeThresholdBytes,
         onProgress: ratio => {
           if (runId === this.runSeq) this.emit("progress", { phase: "read", ratio });
         }
       });
-      const readMs = now() - tRead;
+      const name = opened.name;
+      const ext = (opts.ext ?? extFromName(name))?.toLowerCase();
+      let parseBuf: ArrayBuffer | undefined = opened.buf;
+      let plugin: OpenLoomFileViewerPlugin<any> | undefined;
+      let sparse: ZipSparseData | undefined;
+
+      if (!parseBuf && opened.range) {
+        const range = opened.range;
+        try {
+          const index = await readSparseIndex(range, opened.head, this.limits, signal);
+          ensureCurrent();
+          if (index) {
+            const headBuf = opened.head.buffer.slice(
+              opened.head.byteOffset,
+              opened.head.byteOffset + opened.head.byteLength
+            ) as ArrayBuffer;
+            const candidate = await this.resolvePluginForOpen(headBuf, {
+              ext,
+              entries: index.entries.map(e => e.name),
+              container: index.container
+            });
+            ensureCurrent();
+            if (candidate.sparseContainers?.includes(index.container)) {
+              this.updateLoading("正在读取文件目录…");
+              sparse = await prepareSparseZip(range, index.entries, this.limits, {
+                signal,
+                mode: candidate.sparsePrefetch === "none" ? "indexOnly" : "meta",
+                onProgress: ratio => {
+                  if (runId === this.runSeq) this.emit("progress", { phase: "read", ratio });
+                }
+              });
+              plugin = candidate;
+            }
+          }
+        } catch (err) {
+          if (err instanceof OpenLoomFileViewerError && err.code === "ABORTED") throw err;
+          ensureCurrent();
+          // 稀疏准备失败（非容器、Range 失效、结构异常等）：降级整包读取，由原有流程给出准确结果
+          sparse = undefined;
+          plugin = undefined;
+        }
+      }
       ensureCurrent();
 
-      // 2) 容器嗅探 + 插件选择
-      const sniff = sniffContainer(buf);
-      if (sniff.encrypted) {
-        throw new OpenLoomFileViewerError("ENCRYPTED", "文件已加密，暂不支持预览加密文档");
+      // 2) 整包模式：容器嗅探 + 插件选择
+      if (!plugin) {
+        if (!parseBuf && opened.range) {
+          this.updateLoading("正在读取…");
+          parseBuf = await readAllFromRange(opened.range, signal);
+          ensureCurrent();
+        }
+        const fullBuf = parseBuf ?? new ArrayBuffer(0);
+        parseBuf = fullBuf;
+        const sniff = sniffContainer(fullBuf);
+        if (sniff.encrypted) {
+          throw new OpenLoomFileViewerError("ENCRYPTED", "文件已加密，暂不支持预览加密文档");
+        }
+        plugin = await this.resolvePluginForOpen(fullBuf, { ext });
+        ensureCurrent();
       }
-      const ext = (opts.ext ?? extFromName(name))?.toLowerCase();
-      const plugin = await this.resolvePluginForOpen(buf, { ext });
-      ensureCurrent();
+      const readMs = now() - tRead;
 
       // 3) 解析（Worker 优先，不可用时自动回退主线程）
       this.updateLoading("正在解析…");
       this.emit("progress", { phase: "parse", ratio: 0 });
       const tParse = now();
-      const doc = await runParse<any>(plugin, buf, {
+      const parseInput = sparse ? new ArrayBuffer(0) : (parseBuf ?? new ArrayBuffer(0));
+      const doc = await runParse<any>(plugin, parseInput, {
         format: ext,
         name,
         limits: this.limits,
         useWorker: this.useWorker,
         signal,
+        sparse,
         onProgress: (ratio, label) => {
           if (runId === this.runSeq) this.emit("progress", { phase: "parse", ratio, label });
         },
@@ -265,7 +342,11 @@ export class OpenLoomFileViewer {
       clearElement(this.container);
       this.container.appendChild(root);
       if (this.loadingVisible && this.loading) this.container.appendChild(this.loading.element);
-      const assets = createAssetStore();
+      const assets = createAssetStore(
+        sparse && opened.range
+          ? { load: createSparseAssetLoader(opened.range, sparse, this.limits, abortCtrl.signal) }
+          : undefined
+      );
       this.assets = assets;
       const host: RenderHost = {
         container: root,
@@ -276,11 +357,12 @@ export class OpenLoomFileViewer {
           if (runId === this.runSeq) this.emit("warn", w);
         },
         signal: abortCtrl.signal,
-        source: new Uint8Array(buf),
+        source: sparse ? undefined : new Uint8Array(parseBuf ?? new ArrayBuffer(0)),
         embedded: this.createEmbeddedService(),
         limits: this.limits,
         name,
-        mobileToolbar: this.mobileToolbar
+        mobileToolbar: this.mobileToolbar,
+        hideHiddenPages
       };
       this.emit("progress", { phase: "render", ratio: 0 });
       const renderer = plugin.createRenderer(doc, host);

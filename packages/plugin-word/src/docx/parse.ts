@@ -27,8 +27,12 @@ import {
   hexToRgb,
   rgbToHex,
   applyTintShade,
+  applyDrawingTransforms,
+  type DrawingTransforms,
+  guessImageMimeByName,
   sniffImageMime,
   type ChartSpec,
+  type LazyAssetRef,
   type ParseContext,
   type XmlElement
 } from "@open-loom.com/fileviewer-core";
@@ -1281,25 +1285,40 @@ class DocxParser {
       return { text: "", image: img };
     }
     const path = resolvePart("word/", rel.target);
-    let bytes: Uint8Array | undefined;
+    let entryName: string | undefined;
     if (sc.zip.has(path)) {
-      try {
-        bytes = sc.zip.read(path);
-      } catch {
-        bytes = undefined;
-      }
+      entryName = path;
     } else {
       const lower = path.toLowerCase();
-      const hit = sc.zip.names().find(n => n.toLowerCase() === lower);
-      if (hit) {
-        try {
-          bytes = sc.zip.read(hit);
-        } catch {
-          bytes = undefined;
-        }
-      }
+      entryName = sc.zip.names().find(n => n.toLowerCase() === lower);
     }
-    if (!bytes || bytes.length === 0) {
+    if (!entryName) {
+      sc.warnOnce("word.image", "文档中的部分图片缺失，已按占位展示");
+      return placeholder("[图片缺失]");
+    }
+    let assetResult: { data: Uint8Array } | { lazy: LazyAssetRef };
+    try {
+      assetResult = sc.zip.readAsset(entryName);
+    } catch {
+      sc.warnOnce("word.image", "文档中的部分图片缺失，已按占位展示");
+      return placeholder("[图片缺失]");
+    }
+    if ("lazy" in assetResult) {
+      // 稀疏模式延迟媒体条目：解析阶段仅登记引用与 MIME，渲染阶段按需读取
+      const lazyRef = assetResult.lazy;
+      const mime = lazyRef.mime ?? guessImageMimeByName(entryName);
+      if (!mime) {
+        sc.warnOnce("word.image", "文档中的图片数据损坏或格式未知，已按占位展示");
+        return placeholder("[图片无法预览]");
+      }
+      const key = `img${++sc.imageCounter}`;
+      sc.assets[key] = { lazy: lazyRef, mime };
+      const img: { asset?: string; w: number; h: number; label?: string } = { asset: key, w: width, h: height };
+      if (alt) img.label = alt;
+      return { text: "", image: img };
+    }
+    const bytes = assetResult.data;
+    if (bytes.length === 0) {
       sc.warnOnce("word.image", "文档中的部分图片缺失，已按占位展示");
       return placeholder("[图片缺失]");
     }

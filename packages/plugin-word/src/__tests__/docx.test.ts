@@ -440,7 +440,7 @@ describe("parseDocx：图片、占位与告警", () => {
     expect(img?.label).toBe("示例图片");
     const asset = doc.assets["img1"];
     expect(asset?.mime).toBe("image/png");
-    expect(asset?.data.length).toBe(PNG_1X1.length);
+    expect(asset?.data!.length).toBe(PNG_1X1.length);
   });
 
   it("无引用的图表 / 脚注 / 嵌入对象降级为占位并给出对应 warn", () => {
@@ -1194,12 +1194,12 @@ ${bodyXml}
     expect(img0?.h).toBeCloseTo(80, 0);
     expect(img0?.label).toBe("矢量图");
     expect(doc.assets["img1"]?.mime).toBe("image/x-emf");
-    expect(doc.assets["img1"]?.data.length).toBe(emf.length);
+    expect(doc.assets["img1"]?.data!.length).toBe(emf.length);
     const img1 = (doc.blocks[1] as DocParagraph).runs.find(r => r.image)?.image;
     expect(img1?.asset).toBe("img2");
     expect(img1?.label).toBe("矢量图2");
     expect(doc.assets["img2"]?.mime).toBe("image/x-wmf");
-    expect(doc.assets["img2"]?.data.length).toBe(wmf.length);
+    expect(doc.assets["img2"]?.data!.length).toBe(wmf.length);
     expect(warnings).not.toContain("word.image.format");
     expect(warnings).not.toContain("word.image");
   });
@@ -1229,7 +1229,7 @@ ${bodyXml}
     expect(img?.w).toBeCloseTo(160, 0); // 120pt
     expect(img?.h).toBeCloseTo(80, 0); // 60pt
     expect(doc.assets["img1"]?.mime).toBe("image/x-emf");
-    expect(doc.assets["img1"]?.data.length).toBe(emf.length);
+    expect(doc.assets["img1"]?.data!.length).toBe(emf.length);
     expect(warnings).not.toContain("word.object");
     expect(warnings).not.toContain("word.image");
   });
@@ -1280,7 +1280,7 @@ ${bodyXml}
     expect(img?.w).toBeCloseTo(200, 0);
     expect(img?.h).toBeCloseTo(100, 0);
     expect(doc.assets["img1"]?.mime).toBe("image/x-wmf");
-    expect(doc.assets["img1"]?.data.length).toBe(wmf.length);
+    expect(doc.assets["img1"]?.data!.length).toBe(wmf.length);
     expect(warnings).not.toContain("word.object");
   });
 

@@ -1,11 +1,13 @@
 import {
   DEFAULT_THEME_COLORS,
   emuToPx,
+  guessImageMimeByName,
   parseChartSpace,
   parseNum,
   parseXml,
   type ChartIssue,
   type ChartSpec,
+  type LazyAssetRef,
   type XmlElement,
   type ZipArchive
 } from "@open-loom.com/fileviewer-core";
@@ -178,9 +180,19 @@ function buildImage(
   if (!relTarget) return null;
   const entry = findEntry(zip, relTarget);
   if (!entry) return null;
-  const data = zip.read(entry);
+  const asset = zip.readAsset(entry);
+  let data: Uint8Array | undefined;
+  let lazyRef: LazyAssetRef | undefined;
+  let mime: string | null;
+  if ("lazy" in asset) {
+    // 稀疏模式延迟媒体条目：解析阶段仅登记引用与 MIME，渲染阶段按需读取
+    lazyRef = asset.lazy;
+    mime = lazyRef.mime ?? guessImageMimeByName(entry);
+  } else {
+    data = asset.data;
+    mime = detectImageMime(data);
+  }
   // 无法识别的格式（未知/损坏）跳过该图，不再兜底成 image/png 误导渲染；其余图片不受影响
-  const mime = detectImageMime(data);
   if (!mime) return null;
 
   let rot = 0;
@@ -200,10 +212,11 @@ function buildImage(
     y: geom.y,
     w: geom.w,
     h: geom.h,
-    data,
     mime,
     anchor: geom.anchor
   };
+  if (data) img.data = data;
+  else if (lazyRef) img.lazy = lazyRef;
   if (rot) img.rotation = rot;
   if (flipH) img.flipH = true;
   if (flipV) img.flipV = true;

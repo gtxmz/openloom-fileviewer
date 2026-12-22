@@ -23,6 +23,16 @@ describe("ZipArchive", () => {
     expect(zip.entry("a.txt")?.size).toBe(enc.encode("hello 世界").length);
   });
 
+  it("条目名反斜杠按 ZIP 规范归一化为正斜杠", () => {
+    const zipBytes = buildZip({ "word\\document.xml": "<w:document/>", "a\\b\\c.txt": "x" });
+    const zip = new ZipArchive(zipBytes);
+    expect(zip.names().sort()).toEqual(["a/b/c.txt", "word/document.xml"]);
+    expect(zip.has("word/document.xml")).toBe(true);
+    expect(zip.has("word\\document.xml")).toBe(true);
+    expect(zip.text("word/document.xml")).toBe("<w:document/>");
+    expect(zip.read("a/b/c.txt")).toEqual(enc.encode("x"));
+  });
+
   it("缺少条目与非 ZIP 数据抛 CORRUPT", () => {
     const zip = new ZipArchive(buildZip({ "a.txt": "x" }));
     expect(() => zip.read("nope.txt")).toThrowError(/缺少条目/);

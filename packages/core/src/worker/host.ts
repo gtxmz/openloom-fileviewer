@@ -1,5 +1,7 @@
 import type { OpenLoomFileViewerPlugin, ParseContext, Warning } from "../plugin";
 import type { Limits } from "../options";
+import type { ZipSparseData } from "../io/zip";
+import { ZipArchive } from "../io/zip";
 import { OpenLoomFileViewerError, normalizeErrorCode, toOpenLoomFileViewerError } from "../errors";
 import type { HostToWorkerMessage, WorkerToHostMessage } from "./protocol";
 
@@ -11,6 +13,8 @@ export interface RunParseOptions {
   signal?: AbortSignal;
   onProgress?: (ratio: number | undefined, label?: string) => void;
   onWarn?: (w: Warning) => void;
+  /** 稀疏模式：容器索引与预取元数据（传给 Worker 或在主线程回退时重建稀疏 ZipArchive） */
+  sparse?: ZipSparseData;
 }
 
 /** Worker 基础设施不可用（加载失败/运行崩溃），调用方应回退主线程解析 */
@@ -78,7 +82,8 @@ function parseInWorker<T>(plugin: OpenLoomFileViewerPlugin<T>, buf: ArrayBuffer,
         buf: buf.slice(0),
         format: opts.format,
         name: opts.name,
-        limits: opts.limits
+        limits: opts.limits,
+        sparse: opts.sparse
       };
       worker.postMessage(payload, [payload.buf]);
     } catch (err) {
@@ -92,6 +97,7 @@ async function parseInline<T>(plugin: OpenLoomFileViewerPlugin<T>, buf: ArrayBuf
     format: opts.format,
     name: opts.name,
     limits: opts.limits,
+    zip: opts.sparse ? new ZipArchive(null, opts.limits, opts.sparse) : undefined,
     warn: (code, message, detail) => opts.onWarn?.({ code, message, detail }),
     progress: (ratio, label) => opts.onProgress?.(ratio, label),
     isAborted: () => !!opts.signal?.aborted,

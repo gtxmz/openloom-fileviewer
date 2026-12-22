@@ -6,6 +6,7 @@ import {
   isZipMagic,
   parseXml,
   type DetectHint,
+  type LazyAssetRef,
   type ParseContext,
   type XmlElement
 } from "@open-loom.com/fileviewer-core";
@@ -213,6 +214,19 @@ interface ChapterParseEnv {
 // detect
 // ---------------------------------------------------------------------------
 
+function looksLikeEpubNames(names: readonly string[]): boolean {
+  let hasMimetype = false;
+  let hasContainer = false;
+  let hasOpf = false;
+  for (let i = 0; i < names.length; i++) {
+    const low = names[i].toLowerCase();
+    if (low === "mimetype") hasMimetype = true;
+    if (low === "meta-inf/container.xml") hasContainer = true;
+    if (low.endsWith(".opf")) hasOpf = true;
+  }
+  return (hasMimetype && hasContainer && hasOpf) || (hasContainer && hasOpf);
+}
+
 function looksLikeEpubZip(zip: ZipArchive): boolean {
   const names = zip.names();
   let mimetypeName: string | null = null;
@@ -249,8 +263,12 @@ function sniffMagic(data: Uint8Array): boolean {
 /** 插件 detect：ZIP 且为 EPUB 结构返回 100，扩展名兜底返回 1，否则 0；绝不抛错 */
 export function detectEpub(buf: ArrayBuffer, hint?: DetectHint): number {
   try {
-    const data = buf ? new Uint8Array(buf) : new Uint8Array(0);
-    if (sniffMagic(data)) return 100;
+    if (hint?.entries) {
+      if (hint.container === "zip" && looksLikeEpubNames(hint.entries)) return 100;
+    } else {
+      const data = buf ? new Uint8Array(buf) : new Uint8Array(0);
+      if (sniffMagic(data)) return 100;
+    }
     const ext = hint && hint.ext ? String(hint.ext).toLowerCase() : "";
     if (ext && EXT_MAP[ext] === "epub") return 1;
     return 0;
@@ -653,8 +671,15 @@ function makeImageNode(raw: RawElementNode, env: ChapterParseEnv, chapterDir: st
       return null;
     }
     let bytes: Uint8Array;
+    let lazyRef: LazyAssetRef | undefined;
     try {
-      bytes = env.zip.read(entryName);
+      const asset = env.zip.readAsset(entryName);
+      if ("lazy" in asset) {
+        lazyRef = asset.lazy;
+        bytes = new Uint8Array(0);
+      } else {
+        bytes = asset.data;
+      }
     } catch (err) {
       if (err instanceof OpenLoomFileViewerError) {
         if (err.code === "ABORTED" || err.code === "ENCRYPTED" || err.code === "LIMIT_EXCEEDED") throw err;
@@ -662,12 +687,18 @@ function makeImageNode(raw: RawElementNode, env: ChapterParseEnv, chapterDir: st
       env.warnOnce("epub.image", `图片读取失败：${item.path}`);
       return null;
     }
-    if (bytes.byteLength > MAX_IMAGE_BYTES || env.state.resourceBytes + bytes.byteLength > MAX_RESOURCE_BYTES) {
-      env.warnOnce("epub.image_limit", `图片资源超过大小上限，已跳过：${item.path}`);
-      return null;
+    if (lazyRef) {
+      // 稀疏模式延迟媒体条目：解析阶段仅登记引用，渲染阶段按需读取
+      env.resources[resourceId] = { mime: item.mediaType, lazy: lazyRef };
+      env.state.resourceBytes += knownSize;
+    } else {
+      if (bytes.byteLength > MAX_IMAGE_BYTES || env.state.resourceBytes + bytes.byteLength > MAX_RESOURCE_BYTES) {
+        env.warnOnce("epub.image_limit", `图片资源超过大小上限，已跳过：${item.path}`);
+        return null;
+      }
+      env.resources[resourceId] = { mime: item.mediaType, data: bytes };
+      env.state.resourceBytes += bytes.byteLength;
     }
-    env.resources[resourceId] = { mime: item.mediaType, data: bytes };
-    env.state.resourceBytes += bytes.byteLength;
   }
   const node: EpubImageNode = { type: "image", resourceId };
   if (alt) node.alt = alt;
@@ -956,7 +987,7 @@ function findOpfEntryName(lookup: ZipLookup, zip: ZipArchive, opfRaw: string): s
 }
 
 function parseZipEpub(buf: ArrayBuffer, ctx: ParseContext): EpubDoc {
-  const zip = new ZipArchive(buf, ctx.limits);
+  const zip = ctx.zip ?? new ZipArchive(buf, ctx.limits);
   const xmlOpts: XmlOpts = {
     maxDepth: ctx.limits.maxXmlDepth,
     maxBytes: ctx.limits.maxXmlBytes
@@ -1129,9 +1160,11 @@ function parseZipEpub(buf: ArrayBuffer, ctx: ParseContext): EpubDoc {
 /** 解析 EPUB 电子书：Worker 内纯 JS 执行，产物为可结构化克隆的纯数据模型 */
 export function parseEpub(buf: ArrayBuffer, ctx: ParseContext): EpubDoc {
   ctx.throwIfAborted();
-  const data = new Uint8Array(buf);
-  if (!isZipMagic(data)) {
-    throw new OpenLoomFileViewerError("CORRUPT", "EPUB 解析失败：不是有效的 ZIP 容器");
+  if (!ctx.zip) {
+    const data = new Uint8Array(buf);
+    if (!isZipMagic(data)) {
+      throw new OpenLoomFileViewerError("CORRUPT", "EPUB 解析失败：不是有效的 ZIP 容器");
+    }
   }
   try {
     return parseZipEpub(buf, ctx);

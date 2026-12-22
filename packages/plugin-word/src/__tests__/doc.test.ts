@@ -464,7 +464,7 @@ describe("parseDoc：内嵌图片", () => {
     expect(img!.h).toBeCloseTo(48, 1);
     const asset = doc.assets["img1"];
     expect(asset?.mime).toBe("image/png");
-    expect(asset?.data.length).toBe(PNG_1X1.length);
+    expect(asset?.data!.length).toBe(PNG_1X1.length);
     expect(warnings).not.toContain("doc.image");
   });
 
@@ -623,7 +623,7 @@ describe("parseDoc：内嵌图片", () => {
     const imgB = (docB.blocks[0] as DocParagraph).runs.find(r => r.image)?.image;
     expect(imgB?.asset).toBe("img1");
     expect(docB.assets["img1"]?.mime).toBe("image/bmp");
-    expect(docB.assets["img1"]?.data.length).toBe(bmp.length);
+    expect(docB.assets["img1"]?.data!.length).toBe(bmp.length);
     expect(warningsB).not.toContain("doc.image");
   });
 });

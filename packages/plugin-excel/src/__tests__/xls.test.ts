@@ -580,7 +580,7 @@ describe("xls 阶段 A 升级解析", () => {
     expect(s1.images).toHaveLength(1);
     const img = s1.images![0];
     expect(img).toMatchObject({ x: 0, y: 0, w: 64, h: 80, mime: "image/png", anchor: "twoCell" });
-    expect(Array.from(img.data.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
+    expect(Array.from(img.data!.slice(0, 4))).toEqual([0x89, 0x50, 0x4e, 0x47]);
   });
 });
 
@@ -1427,10 +1427,10 @@ describe("xls 阶段 F BLIP 类型扩展", () => {
     expect(images[0]).toMatchObject({ x: 0, y: 0, w: 64, h: 80, anchor: "twoCell" });
     // PICT 槽位之后的 pib=5（DIB→BMP）仍然对应正确数据（索引不偏移）
     expect(images[3]).toMatchObject({ mime: "image/x-pict" });
-    expect(Array.from(images[3].data)).toEqual([0x11, 0x22, 0x33, 0x44]);
-    expect(Array.from(images[4].data.slice(0, 2))).toEqual([0x42, 0x4d]);
-    expect(Array.from(images[1].data)).toEqual(makeEmfBytes());
-    expect(Array.from(images[2].data)).toEqual(makeWmfBytes());
+    expect(Array.from(images[3].data!)).toEqual([0x11, 0x22, 0x33, 0x44]);
+    expect(Array.from(images[4].data!.slice(0, 2))).toEqual([0x42, 0x4d]);
+    expect(Array.from(images[1].data!)).toEqual(makeEmfBytes());
+    expect(Array.from(images[2].data!)).toEqual(makeWmfBytes());
   });
 });
 

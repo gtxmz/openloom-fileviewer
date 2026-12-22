@@ -1458,9 +1458,9 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
   }
 
   /** 图片/预览占位（元文件或位图无法绘制时的优雅降级，不新增告警码） */
-  function createImagePlaceholder(): HTMLDivElement {
+  function createImagePlaceholder(text = "[图片无法预览]"): HTMLDivElement {
     const fallback = document.createElement("div");
-    fallback.textContent = "[图片无法预览]";
+    fallback.textContent = text;
     setStyles(fallback, {
       display: "flex",
       alignItems: "center",
@@ -1511,8 +1511,8 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
   }
 
   /** 让图片 wrapper 可双击打开灯箱；返回解除函数（图片加载失败或占位时调用） */
-  function attachImageZoom(wrapper: HTMLElement, img: SheetImage, mime: string): () => void {
-    const source: ImageLightboxSource = { data: img.data, mime };
+  function attachImageZoom(wrapper: HTMLElement, img: SheetImage, data: Uint8Array, mime: string): () => void {
+    const source: ImageLightboxSource = { data, mime };
     const title = img.alt ? `图片预览 · ${img.alt}` : "图片预览";
     const opener = (e: MouseEvent): void => {
       e.stopPropagation();
@@ -1545,8 +1545,42 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       wrapper.style.transform = transforms.join(" ");
       wrapper.style.transformOrigin = "center center";
     }
+    if (!img.data) {
+      // 稀疏模式延迟资产：先展示加载占位，取回字节后回填并重绘该节点
+      if (img.lazy && typeof host.assets.load === "function") {
+        const lazyRef = img.lazy;
+        wrapper.appendChild(createImagePlaceholder("[图片加载中…]"));
+        host.assets
+          .load(lazyRef)
+          .then(bytes => {
+            if (destroyed) return;
+            img.data = bytes;
+            if (!img.mime) img.mime = lazyRef.mime ?? detectImageMime(bytes) ?? undefined;
+            clearChildren(wrapper);
+            populateImageNode(wrapper, img);
+          })
+          .catch(() => {
+            if (destroyed) return;
+            clearChildren(wrapper);
+            wrapper.appendChild(createImagePlaceholder());
+          });
+        return wrapper;
+      }
+      wrapper.appendChild(createImagePlaceholder());
+      return wrapper;
+    }
+    populateImageNode(wrapper, img);
+    return wrapper;
+  }
+
+  function populateImageNode(wrapper: HTMLDivElement, img: SheetImage): void {
+    const data = img.data;
+    if (!data) {
+      wrapper.appendChild(createImagePlaceholder());
+      return;
+    }
     // 旧数据可能缺 mime：按魔数兜底嗅探；仍未知时保留原 image/png 行为
-    const mime = img.mime ?? detectImageMime(img.data) ?? "image/png";
+    const mime = img.mime ?? detectImageMime(data) ?? "image/png";
 
     // EMF / WMF 矢量元文件与 PICT 矢量图：core 重绘到 canvas，失败（解析失败或环境无 canvas）时显示占位
     if (mime === "image/x-emf" || mime === "image/x-wmf" || mime === "image/x-pict") {
@@ -1555,7 +1589,7 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       if (typeof painter === "function") {
         try {
           const dpr = typeof window !== "undefined" ? Math.max(1, Math.min(2, window.devicePixelRatio || 1)) : 1;
-          canvas = painter(img.data, imageCanvasSize(img.w), imageCanvasSize(img.h), {
+          canvas = painter(data, imageCanvasSize(img.w), imageCanvasSize(img.h), {
             scale: dpr,
             onWarn: (code, message) => {
               if (reportedRenderWarns.has(code)) return;
@@ -1569,11 +1603,11 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       }
       if (canvas) {
         appendImageCanvas(wrapper, canvas, img);
-        attachImageZoom(wrapper, img, mime);
-        return wrapper;
+        attachImageZoom(wrapper, img, data, mime);
+        return;
       }
       wrapper.appendChild(createImagePlaceholder());
-      return wrapper;
+      return;
     }
 
     // TIFF / 裸 DIB：解码为光栅再画到 canvas；失败时显示占位
@@ -1581,7 +1615,7 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       let canvas: HTMLCanvasElement | null = null;
       if (typeof decodeTiff === "function" && typeof decodeBmp === "function" && typeof rasterToCanvas === "function") {
         try {
-          const raster = mime === "image/tiff" ? decodeTiff(img.data) : decodeBmp(img.data);
+          const raster = mime === "image/tiff" ? decodeTiff(data) : decodeBmp(data);
           if (raster) {
             const w = imageCanvasSize(img.w > 0 ? img.w : raster.width, imageCanvasSize(raster.width));
             const h = imageCanvasSize(img.h > 0 ? img.h : raster.height, imageCanvasSize(raster.height));
@@ -1593,27 +1627,26 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       }
       if (canvas) {
         appendImageCanvas(wrapper, canvas, img);
-        attachImageZoom(wrapper, img, mime);
-        return wrapper;
+        attachImageZoom(wrapper, img, data, mime);
+        return;
       }
       wrapper.appendChild(createImagePlaceholder());
-      return wrapper;
+      return;
     }
 
     // SVG 与常见位图：沿用 <img> + blob URL
-    const url = host.assets.resolve(img.data, mime);
-    if (!url) return wrapper;
+    const url = host.assets.resolve(data, mime);
+    if (!url) return;
     const im = document.createElement("img");
     applyImageCrop(im, img.crop);
     setStyles(im, { border: "0px" });
-    const detachZoom = attachImageZoom(wrapper, img, mime);
+    const detachZoom = attachImageZoom(wrapper, img, data, mime);
     im.src = url;
     im.alt = img.alt ?? "";
     im.addEventListener("error", () => {
       detachZoom();
     });
     wrapper.appendChild(im);
-    return wrapper;
   }
 
   function buildHeaderNode(text: string, left: number, top: number, w: number, h: number): HTMLDivElement {
