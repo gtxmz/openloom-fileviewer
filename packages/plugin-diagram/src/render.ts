@@ -1,4 +1,5 @@
 import {
+  attachCtrlWheelZoom,
   attachPinchZoom,
   createPageBadge,
   createScaledCanvas,
@@ -1122,6 +1123,24 @@ export function createDiagramRenderer(doc: DiagramDoc, host: RenderHost): Render
     }
   });
 
+  const detachWheelZoom = attachCtrlWheelZoom({
+    target: scroll,
+    enabled: () => !destroyed,
+    getZoom: () => zoom,
+    minZoom: ZOOM_MIN,
+    maxZoom: ZOOM_MAX,
+    onZoom: info => {
+      if (destroyed) return;
+      const anchor = pageHolderAt(info.clientX, info.clientY) || scroll;
+      zoomAroundContent(scroll, anchor, info.clientX, info.clientY, () => {
+        zoom = clampZoom(info.zoom);
+        updateZoomLabel();
+        applyZoom();
+      });
+      repaintStale();
+    }
+  });
+
   if (pageSelect) {
     const select = pageSelect;
     const onPageChange: EventListener = (): void => {
@@ -1186,6 +1205,7 @@ export function createDiagramRenderer(doc: DiagramDoc, host: RenderHost): Render
     destroyed = true;
     pinching = false;
     detachPinch();
+    detachWheelZoom();
     host.signal.removeEventListener("abort", onHostAbort);
     if (io) {
       io.disconnect();

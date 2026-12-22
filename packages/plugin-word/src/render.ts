@@ -8,6 +8,7 @@
  * 支持按页尺寸、层叠 z-index、文本框嵌套内容与表格对角线。
  */
 import {
+  attachCtrlWheelZoom,
   attachPinchZoom,
   cssFontFamily,
   createLoadingIndicator,
@@ -524,6 +525,24 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
     }
   });
 
+  const detachWheelZoom = attachCtrlWheelZoom({
+    target: scroll,
+    enabled: () => !destroyed && !!layout && layout.pages.length > 0,
+    getZoom: () => currentZoom(),
+    minZoom: PINCH_MIN_ZOOM,
+    maxZoom: PINCH_MAX_ZOOM,
+    onZoom: info => {
+      if (!layout || destroyed) return;
+      const wrap = pageWrapAt(info.clientX, info.clientY);
+      zoomAroundContent(scroll, wrap, info.clientX, info.clientY, () => {
+        zoomInitialized = true;
+        zoomMode = info.zoom;
+        applyZoom();
+        syncZoomSelect(zoomSelect, zoomMode);
+      });
+    }
+  });
+
   function pageSize(i: number): { w: number; h: number } {
     const p = layout?.pages[i];
     return {
@@ -850,6 +869,7 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
       scroll.removeEventListener("touchstart", onTouchStart);
       scroll.removeEventListener("touchmove", onTouchMove);
       detachPinch();
+      detachWheelZoom();
       scroll.removeEventListener("scroll", updateCurrentPageFromScroll);
       pageBadge.destroy();
       root.remove();

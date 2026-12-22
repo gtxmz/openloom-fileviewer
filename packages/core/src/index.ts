@@ -204,6 +204,8 @@ export { isMobileViewport, shouldDefaultFit, getScrollContentSize } from "./rend
 export type { Size2D } from "./render/viewport";
 export { attachPinchZoom, zoomAroundContent, syncZoomSelect } from "./render/pinchZoom";
 export type { PinchZoomInfo, PinchZoomOptions } from "./render/pinchZoom";
+export { attachCtrlWheelZoom, stepWheelZoom, WHEEL_ZOOM_STEP } from "./render/wheelZoom";
+export type { CtrlWheelZoomInfo, CtrlWheelZoomOptions } from "./render/wheelZoom";
 export {
   MOBILE_TOOLBAR_ATTR,
   ensureMobileChromeStyle,

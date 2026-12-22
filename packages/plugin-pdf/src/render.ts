@@ -1,5 +1,6 @@
 /** PDF 预览渲染器：工具栏翻页/缩放、Canvas 绘制 PDF 指令、异步图像解码 */
 import {
+  attachCtrlWheelZoom,
   attachPinchZoom,
   createLoadingIndicator,
   createPageBadge,
@@ -1085,6 +1086,25 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
     }
   });
 
+  const detachWheelZoom = attachCtrlWheelZoom({
+    target: scroll,
+    enabled: () => !destroyed && pages.length > 0,
+    getZoom: () => currentZoom(),
+    minZoom: PINCH_MIN_ZOOM,
+    maxZoom: PINCH_MAX_ZOOM,
+    onZoom: info => {
+      if (destroyed || pages.length === 0) return;
+      const anchor = pageHolderAt(info.clientX, info.clientY);
+      zoomAroundContent(scroll, anchor, info.clientX, info.clientY, () => {
+        zoomInitialized = true;
+        zoomMode = info.zoom;
+        applyZoom();
+        syncZoomSelect(zoomSelect, zoomMode);
+      });
+      repaintStale();
+    }
+  });
+
   const onKeyDown = (e: KeyboardEvent): void => {
     if (destroyed) return;
     const target = e.target as HTMLElement | null;
@@ -1187,6 +1207,7 @@ export function createPdfRenderer(doc: PdfDoc, host: RenderHost): Renderer {
     scroll.removeEventListener("scroll", updateCurrentPageFromScroll);
     scroll.removeEventListener("dblclick", onScrollDblClick);
     detachPinch();
+    detachWheelZoom();
     if (frameHandle !== null && frameHandle >= 0 && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(frameHandle);
     }

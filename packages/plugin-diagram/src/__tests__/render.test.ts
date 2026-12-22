@@ -261,7 +261,7 @@ describe("diagram 渲染器", () => {
     renderer.destroy?.();
     expect(container.querySelector(".openloom-fileviewer-diagram")).toBeNull();
     expect(root?.parentNode).toBeNull();
-    expect(() => renderer.destroy()).not.toThrow();
+    expect(() => renderer.destroy?.()).not.toThrow();
     // 已销毁后点击按钮不抛异常也不恢复 DOM
     zoomIn.click();
     expect(container.querySelector(".openloom-fileviewer-diagram")).toBeNull();
@@ -273,7 +273,7 @@ describe("diagram 渲染器", () => {
     expect(container.querySelector(".openloom-fileviewer-diagram")).toBeTruthy();
     second.controller.abort();
     expect(container.querySelector(".openloom-fileviewer-diagram")).toBeNull();
-    expect(() => renderer2.destroy()).not.toThrow();
+    expect(() => renderer2.destroy?.()).not.toThrow();
 
     // 样式注入幂等
     expect(document.querySelectorAll("#openloom-fileviewer-diagram-style")).toHaveLength(1);

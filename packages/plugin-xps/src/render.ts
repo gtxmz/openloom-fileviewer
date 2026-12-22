@@ -1,5 +1,6 @@
 /** XPS 预览渲染器：工具栏翻页/跳转/缩放、Canvas 绘制解析后的路径与文本图元 */
 import {
+  attachCtrlWheelZoom,
   attachPinchZoom,
   clearElement,
   createPageBadge,
@@ -576,6 +577,25 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
       repaintStale();
     }
   });
+
+  const detachWheelZoom = attachCtrlWheelZoom({
+    target: scroll,
+    enabled: () => !destroyed && pages.length > 0,
+    getZoom: () => currentZoom(),
+    minZoom: MIN_ZOOM,
+    maxZoom: MAX_ZOOM,
+    onZoom: info => {
+      if (destroyed || pages.length === 0) return;
+      const anchor = pageHolderAt(info.clientX, info.clientY) || scroll;
+      zoomAroundContent(scroll, anchor, info.clientX, info.clientY, () => {
+        zoomMode = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, info.zoom));
+        applyZoom();
+        syncZoomSelect(zoomSelect, zoomMode);
+      });
+      repaintStale();
+    }
+  });
+
   const onKeyDown = (e: KeyboardEvent): void => {
     if (destroyed) return;
     const target = e.target as HTMLElement | null;
@@ -641,6 +661,7 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
     if (cleaned) return;
     cleaned = true;
     detachPinch();
+    detachWheelZoom();
     gotoBtn.removeEventListener("click", onGotoClick);
     gotoInput.removeEventListener("keydown", onGotoKeyDown);
     zoomSelect.removeEventListener("change", onZoomChange);

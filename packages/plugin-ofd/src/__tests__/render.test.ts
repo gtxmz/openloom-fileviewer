@@ -215,7 +215,7 @@ describe("ofd 渲染器", () => {
     // 销毁本用例挂载的全部渲染器，避免悬挂的 window 监听影响后续用例
     for (const r of active) {
       try {
-        r.destroy();
+        r.destroy?.();
       } catch {
         /* ignore */
       }
@@ -453,9 +453,9 @@ describe("ofd 渲染器", () => {
     const renderer = mount();
     renderer.render();
     expect(container.children.length).toBe(1);
-    renderer.destroy();
+    renderer.destroy?.();
     expect(container.children.length).toBe(0);
-    expect(() => renderer.destroy()).not.toThrow();
+    expect(() => renderer.destroy?.()).not.toThrow();
     // destroy 后键盘事件不产生重绘也不抛错
     const before = rec.texts.length;
     window.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight" }));
@@ -464,7 +464,7 @@ describe("ofd 渲染器", () => {
     // 图片尚在加载时立即 destroy：异步回调不再重绘
     const pendingRenderer = mount();
     pendingRenderer.render();
-    pendingRenderer.destroy();
+    pendingRenderer.destroy?.();
     await flush();
     expect(container.children.length).toBe(0);
 
@@ -475,7 +475,7 @@ describe("ofd 渲染器", () => {
     expect(container.children.length).toBe(1);
     expect(document.querySelectorAll("#openloom-fileviewer-ofd-style").length).toBe(1);
     expect(pageLabelText()).toBe("第 1 / 2 页");
-    renderer2.destroy();
+    renderer2.destroy?.();
     expect(container.children.length).toBe(0);
   });
 });

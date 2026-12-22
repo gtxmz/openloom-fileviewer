@@ -6,6 +6,7 @@ import { sniffImageMime } from "./assets";
 import { rasterToCanvas } from "./bitmap";
 import { decodeTiff } from "./tiff";
 import { parseMetafile, parsePict, renderMetafileToCanvas, renderPictToCanvas } from "../metafile";
+import { stepWheelZoom } from "./wheelZoom";
 
 const STYLE_ID = "openloom-fileviewer-lightbox-style";
 const MIN_ZOOM = 0.05;
@@ -290,10 +291,14 @@ export function openImageLightbox(options: ImageLightboxOptions): ImageLightboxH
     if (destroyed || status !== "ready") return;
     if (e.deltaY === 0) return;
     if (e.cancelable) e.preventDefault();
+    if (e.ctrlKey) {
+      const next = stepWheelZoom(currentZoom(), e.deltaY < 0 ? 1 : -1, MIN_ZOOM, MAX_ZOOM);
+      zoomAround(next, e.clientX, e.clientY);
+      return;
+    }
     const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? Math.max(1, stage.clientHeight) : 1;
     const raw = e.deltaY * unit;
-    const sensitivity = e.ctrlKey ? 0.01 : 0.002;
-    const factor = Math.min(2, Math.max(0.5, Math.exp(-raw * sensitivity)));
+    const factor = Math.min(2, Math.max(0.5, Math.exp(-raw * 0.002)));
     zoomAround(currentZoom() * factor, e.clientX, e.clientY);
   };
   stage.addEventListener("wheel", onWheel, { passive: false });

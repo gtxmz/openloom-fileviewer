@@ -1,5 +1,6 @@
 import * as core from "@open-loom.com/fileviewer-core";
 import {
+  attachCtrlWheelZoom,
   attachPinchZoom,
   cssFontFamily,
   ptToPx,
@@ -2100,10 +2101,29 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
     }
   });
 
+  const detachWheelZoom = attachCtrlWheelZoom({
+    target: scroll,
+    enabled: () => !destroyed && pages.length > 0,
+    getZoom: () => currentZoom(),
+    minZoom: PINCH_MIN_ZOOM,
+    maxZoom: PINCH_MAX_ZOOM,
+    onZoom: info => {
+      if (destroyed || pages.length === 0) return;
+      const anchor = pageHolderAt(info.clientX, info.clientY);
+      zoomAroundContent(scroll, anchor, info.clientX, info.clientY, () => {
+        zoomInitialized = true;
+        zoomMode = info.zoom;
+        applyZoom();
+        syncZoomSelect(zoomSelect, zoomMode);
+      });
+      repaintStale();
+    }
+  });
+
   const onKeyDown = (e: KeyboardEvent): void => {
     if (destroyed) return;
     const target = e.target as HTMLElement | null;
-    if (target && /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName)) return;
+    if (target && (/^(INPUT|TEXTAREA|SELECT|VIDEO|AUDIO)$/.test(target.tagName) || target.closest?.(".openloom-fileviewer-slide-media"))) return;
     if (e.key === "ArrowLeft" || e.key === "PageUp") go(-1);
     else if (e.key === "ArrowRight" || e.key === "PageDown" || e.key === " ") go(1);
   };
@@ -2203,6 +2223,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
     scroll.removeEventListener("scroll", updateCurrentPageFromScroll);
     scroll.removeEventListener("dblclick", onScrollDblClick);
     detachPinch();
+    detachWheelZoom();
     if (frameHandle !== null && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(frameHandle);
     }

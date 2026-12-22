@@ -1,5 +1,6 @@
 /** OFD 预览渲染器：工具栏翻页/缩放、Canvas 绘制页面对象、异步图像加载与重绘 */
 import {
+  attachCtrlWheelZoom,
   attachPinchZoom,
   createPageBadge,
   createScaledCanvas,
@@ -643,12 +644,23 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
       repaintStale();
     }
   });
-  const onWheel = (e: WheelEvent): void => {
-    // 仅 Ctrl + 滚轮（或触控板捏合）缩放，普通滚轮保留原生滚动
-    if (destroyed || !e.ctrlKey || pages.length === 0) return;
-    e.preventDefault();
-    stepZoom(e.deltaY < 0 ? 1 : -1);
-  };
+  const detachWheelZoom = attachCtrlWheelZoom({
+    target: scroll,
+    enabled: () => !destroyed && !host.signal.aborted && pages.length > 0,
+    getZoom: () => currentZoom(),
+    minZoom: ZOOM_MIN,
+    maxZoom: ZOOM_MAX,
+    onZoom: info => {
+      if (destroyed || host.signal.aborted || pages.length === 0) return;
+      const anchor = pageHolderAt(info.clientX, info.clientY) || scroll;
+      zoomAroundContent(scroll, anchor, info.clientX, info.clientY, () => {
+        zoomMode = clampZoom(info.zoom);
+        syncZoomSelect(zoomSelect, zoomMode);
+        applyZoom();
+      });
+      repaintStale();
+    }
+  });
   let touchStartX = 0;
   let touchStartY = 0;
   let touchTracking = false;
@@ -767,7 +779,6 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
   zoomOutBtn.addEventListener("click", onZoomOut);
   zoomInBtn.addEventListener("click", onZoomIn);
   zoomSelect.addEventListener("change", onZoomSelect);
-  scroll.addEventListener("wheel", onWheel, { passive: false });
   scroll.addEventListener("touchstart", onTouchStart, { passive: true });
   scroll.addEventListener("touchmove", onTouchMove, { passive: false });
   scroll.addEventListener("scroll", onScroll, { passive: true });
@@ -783,12 +794,12 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
 
   function cleanup(): void {
     detachPinch();
+    detachWheelZoom();
     gotoInput.removeEventListener("keydown", onGotoKey);
     gotoBtn.removeEventListener("click", onGotoClick);
     zoomOutBtn.removeEventListener("click", onZoomOut);
     zoomInBtn.removeEventListener("click", onZoomIn);
     zoomSelect.removeEventListener("change", onZoomSelect);
-    scroll.removeEventListener("wheel", onWheel);
     scroll.removeEventListener("touchstart", onTouchStart);
     scroll.removeEventListener("touchmove", onTouchMove);
     scroll.removeEventListener("scroll", onScroll);
