@@ -49,7 +49,7 @@ vi.mock("@open-loom.com/fileviewer-core", async importOriginal => {
 
 interface CtxRec {
   texts: string[];
-  textPos: { text: string; x: number; y: number }[];
+  textPos: { text: string; x: number; y: number; color: string }[];
   images: unknown[][];
   fillRects: { fill: string; w: number; h: number }[];
   /** 每次 fillText 时的 canvas 阴影状态快照 */
@@ -126,7 +126,7 @@ function makeCtx(record: CtxRec): CanvasRenderingContext2D {
       if (prop === "fillText") {
         return (text: unknown, x: unknown, y: unknown) => {
           record.texts.push(String(text));
-          record.textPos.push({ text: String(text), x: Number(x), y: Number(y) });
+          record.textPos.push({ text: String(text), x: Number(x), y: Number(y), color: String(t.fillStyle) });
           record.textMatrices.push({ ...mat });
           record.textFonts.push({ text: String(text), font: String(t.font) });
           record.textShadows.push({
@@ -956,6 +956,7 @@ describe("slide 渲染器", () => {
                     runs: [{ text: "项目", sizePt: 16, color: "#000000" }],
                     bullet: true,
                     bulletChar: "•",
+                    bulletColor: "#C00000",
                     marginLeftPx: 60,
                     indentPx: -24
                   }
@@ -972,6 +973,7 @@ describe("slide 渲染器", () => {
 
     const bullet = rec.textPos.find(t => t.text === "•");
     expect(bullet).toBeTruthy();
+    expect(bullet!.color).toBe("#C00000");
     expect(bullet!.x).toBeCloseTo(100 + 60 - 24, 5);
     const text = rec.textPos.find(t => t.text === "项");
     expect(text).toBeTruthy();

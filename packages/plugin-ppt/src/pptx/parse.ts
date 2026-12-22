@@ -588,7 +588,17 @@ function parseLineEl(ln: XmlElement | undefined, c: ColorCtx): SlideLine | null 
   const solid = findFillChild(ln);
   let color: string | undefined;
   if (solid?.local === "solidFill") color = resolveColorNode(solid, c);
-  else if (solid?.local === "gradFill") color = parseGradFill(solid, c).gradient?.from;
+  else if (solid?.local === "gradFill") {
+    const stops = parseGradFill(solid, c).gradient?.stops;
+    if (stops && stops.length > 0) {
+      // 渐变线条常有一端淡出到全透明，取最不透明色标避免整条线不可见
+      let best = stops[0];
+      for (const s of stops) {
+        if ((s.alpha ?? 1) > (best.alpha ?? 1)) best = s;
+      }
+      color = withAlpha(best.color, best.alpha);
+    }
+  }
   const wEmu = parseNum(ln.attr("w"), 9525);
   const widthPx = Math.max(0.75, wEmu > 0 ? emuToPx(wEmu) : 1);
   const dash = dashFromPrst(ln.find("prstDash")?.attr("val"));
@@ -616,6 +626,7 @@ interface ParaStyle {
   level?: number;
   bullet?: boolean;
   bulletChar?: string;
+  bulletColor?: string;
   bulletFont?: string;
   lineSpacing?: number;
   lineSpacingPt?: number;
@@ -685,6 +696,10 @@ function applyRunEl(target: RunStyle, el: XmlElement | undefined, c: ColorCtx): 
   if (fill?.local === "solidFill") {
     const color = resolveColorNode(fill, c);
     if (color) target.color = color;
+  } else if (fill?.local === "gradFill") {
+    // 文本渐变暂按首色标近似
+    const color = parseGradFill(fill, c).gradient?.from;
+    if (color) target.color = color;
   }
   const latin = resolveThemeFont(el.find("latin")?.attr("typeface"), c.theme);
   const ea = resolveThemeFont(el.find("ea")?.attr("typeface"), c.theme);
@@ -706,7 +721,7 @@ const WINGDINGS_BULLET_MAP: Record<string, string> = {
   m: "❍",
   n: "■",
   o: "□",
-  p: "◻",
+  p: "■",
   q: "❑",
   r: "❒",
   u: "◆",
@@ -747,6 +762,11 @@ function parsePPrEl(pPr: XmlElement, c: ColorCtx): LvlStyle {
   if (spcAft) para.spaceAfterPt = parseNum(spcAft.attr("val"), 0) / 100;
   const buFont = pPr.find("buFont")?.attr("typeface");
   if (buFont) para.bulletFont = buFont;
+  const buClr = pPr.find("buClr");
+  if (buClr) {
+    const color = resolveColorNode(buClr, c);
+    if (color) para.bulletColor = color;
+  }
   if (pPr.find("buNone")) {
     para.bullet = false;
   } else if (pPr.find("buChar")) {
@@ -915,6 +935,7 @@ function parseTextBody(txBody: XmlElement, chain: TextStyle[], c: ColorCtx, opts
     if (pa.bullet) {
       para.bullet = true;
       para.bulletChar = resolveBulletChar(pa.bulletChar ?? "•", pa.bulletFont);
+      if (pa.bulletColor) para.bulletColor = pa.bulletColor;
     }
     if (pa.lineSpacing !== undefined) para.lineSpacing = pa.lineSpacing;
     if (pa.lineSpacingPt !== undefined) para.lineSpacingPt = pa.lineSpacingPt;
@@ -1883,8 +1904,6 @@ function parseTable(gf: XmlElement, tbl: XmlElement, sc: SlideCtx, o: ElementPar
   const c = colorCtxOf(sc);
   const styleId = tblPr?.find("tableStyleId")?.text?.trim();
   const styleDef = getTableStyle(sc, styleId, c);
-  const accent = sc.theme.colors[sc.clrMap.accent1 ?? "accent1"] ?? { r: 68, g: 114, b: 196 };
-  const headerFill = "#" + rgbToHex(applyDrawingTransforms(accent, { tint: 0.82 }));
   const rows: SlideTableRow[] = [];
   let rIdx = 0;
   for (const tr of trEls) {
@@ -1895,8 +1914,6 @@ function parseTable(gf: XmlElement, tbl: XmlElement, sc: SlideCtx, o: ElementPar
       const cell = parseTableCell(tc, sc, c);
       if (!cell.covered) {
         applyTableStyleToCell(cell, styleDef, rIdx, cIdx, rowCount, colCount, flags);
-        // 无表格样式时的兜底：首行浅色底
-        if (cell.fill === undefined && flags.firstRow && rIdx === 0) cell.fill = headerFill;
       }
       cells.push(cell);
       cIdx++;

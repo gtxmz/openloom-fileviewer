@@ -65,6 +65,8 @@ export interface SlideParagraph {
   level?: number;
   bullet?: boolean;
   bulletChar?: string;
+  /** 项目符号颜色（a:buClr） */
+  bulletColor?: string;
   /** 项目符号/编号的自动编号类型（空表示无） */
   bulletAutoNum?: string;
   /** 行距倍数（默认 1.0） */

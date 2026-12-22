@@ -2,9 +2,6 @@ import { describe, expect, it } from "vitest";
 import {
   DEFAULT_LIMITS,
   ZipArchive,
-  applyDrawingTransforms,
-  hexToRgb,
-  rgbToHex,
   type ParseContext
 } from "@open-loom.com/fileviewer-core";
 import { buildZip } from "../../../../test-utils/zip-builder";
@@ -771,7 +768,7 @@ describe("pptx 解析（parsePptx）", () => {
     expect(findById(page, "30")).toBeUndefined();
   });
 
-  it("表格：列宽、行高、合并单元格、首行自动填充与单元格文本", () => {
+  it("表格：列宽、行高、合并单元格、无样式表格不注入默认底色与单元格文本", () => {
     const { doc } = parseSample();
     const page = doc.pages[1];
     const table = page.elements.find(e => e.kind === "table") as SlideTable | undefined;
@@ -788,9 +785,8 @@ describe("pptx 解析（parsePptx）", () => {
     expect(first[0].colSpan).toBe(2);
     expect(first[1].covered).toBe(true);
     expect(first[1].fill).toBeUndefined();
-    // 首行无显式填充：由 accent1 tint 0.82 近似得到表头底色
-    const expectedHeader = "#" + rgbToHex(applyDrawingTransforms(hexToRgb("3366FF")!, { tint: 0.82 }));
-    expect(first[0].fill).toBe(expectedHeader);
+    // 无 tableStyleId 且未显式指定填充：保持透明，不注入表头底色
+    expect(first[0].fill).toBeUndefined();
     expect(first[0].anchor).toBe("middle");
     expect(allText(first[0].text)).toBe("合并表头");
     expect(first[0].text!.paragraphs[0].runs[0].sizePt).toBe(12);
@@ -1319,6 +1315,64 @@ describe("pptx 解析（parsePptx）", () => {
     const shape = findById(doc.pages[1], "150") as SlideShape;
     const chars = shape.text!.paragraphs.map(p => p.bulletChar);
     expect(chars).toEqual(["■", "●", "◆", "➢", "•", "•"]);
+  });
+
+  it("项目符号颜色 buClr、Wingdings p→■、文字渐变首色标与渐变线条取最不透明端", () => {
+    const colorXml = `
+      <p:sp>
+        <p:nvSpPr><p:cNvPr id="151" name="彩色符号与渐变文字"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr>
+        <p:spPr><a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="914400"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>
+        <p:txBody>
+          <a:bodyPr/>
+          <a:lstStyle/>
+          <a:p>
+            <a:pPr>
+              <a:buClr><a:srgbClr val="C00000"/></a:buClr>
+              <a:buFont typeface="Wingdings"/>
+              <a:buChar char="p"/>
+            </a:pPr>
+            <a:r>
+              <a:rPr lang="zh-CN" sz="1600" b="1">
+                <a:gradFill>
+                  <a:gsLst>
+                    <a:gs pos="49000"><a:srgbClr val="FFFFFF"/></a:gs>
+                    <a:gs pos="100000"><a:srgbClr val="A6A6A6"/></a:gs>
+                  </a:gsLst>
+                  <a:lin ang="5400000" scaled="1"/>
+                </a:gradFill>
+              </a:rPr>
+              <a:t>成功案例</a:t>
+            </a:r>
+          </a:p>
+        </p:txBody>
+      </p:sp>
+      <p:cxnSp>
+        <p:nvCxnSpPr><p:cNvPr id="152" name="渐变虚线"/><p:cNvCxnSpPr/><p:nvPr/></p:nvCxnSpPr>
+        <p:spPr>
+          <a:xfrm><a:off x="0" y="0"/><a:ext cx="914400" cy="1"/></a:xfrm>
+          <a:prstGeom prst="line"><a:avLst/></a:prstGeom>
+          <a:ln>
+            <a:gradFill>
+              <a:gsLst>
+                <a:gs pos="100000"><a:schemeClr val="bg1"><a:alpha val="44000"/></a:schemeClr></a:gs>
+                <a:gs pos="0"><a:schemeClr val="bg1"><a:alpha val="0"/></a:schemeClr></a:gs>
+              </a:gsLst>
+              <a:lin ang="10800000" scaled="0"/>
+            </a:gradFill>
+            <a:prstDash val="dash"/>
+          </a:ln>
+        </p:spPr>
+      </p:cxnSp>`;
+    const { doc } = parseSample({ slide2Extra: colorXml });
+    const shape = findById(doc.pages[1], "151") as SlideShape;
+    const para = shape.text!.paragraphs[0];
+    expect(para.bullet).toBe(true);
+    expect(para.bulletChar).toBe("■");
+    expect(para.bulletColor).toBe("#C00000");
+    expect(para.runs[0].color).toBe("#FFFFFF");
+    const line = findById(doc.pages[1], "152") as SlideShape;
+    expect(line.line?.color).toBe("rgba(255, 255, 255, 0.44)");
+    expect(line.line?.dash).toBe("dash");
   });
 
   it("run 同时声明 latin 与 ea 字体（含主题引用）：run.font 取 latin、run.fontEa 取 ea", () => {

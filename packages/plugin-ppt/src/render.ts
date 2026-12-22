@@ -410,10 +410,11 @@ function layoutParagraph(para: SlideParagraph, innerW: number, wrap: boolean, sc
     spaceAfter: ptToPx(para.spaceAfterPt ?? 0) * scale
   };
   if (bulletOn) {
+    const baseSpec = firstTokenSpec ?? specOf({ text: "", sizePt: para.runs[0]?.sizePt ?? 18 }, scale);
     out.bullet = {
       char: para.bulletChar ?? "•",
       x: bulletX,
-      spec: firstTokenSpec ?? specOf({ text: "", sizePt: para.runs[0]?.sizePt ?? 18 }, scale)
+      spec: para.bulletColor ? { ...baseSpec, color: para.bulletColor } : baseSpec
     };
   }
   return out;
@@ -602,7 +603,8 @@ function layoutVertical(body: SlideTextBody, boxW: number, boxH: number, scale: 
       for (const ch of Array.from(run.text.replace(/\r\n?/g, "\n"))) {
         if (bulletChar && !bulletDone) {
           bulletDone = true;
-          const bspec = specOf({ text: "", sizePt: run.sizePt ?? 18 }, scale);
+          const bulletSpec = specOf({ text: "", sizePt: run.sizePt ?? 18 }, scale);
+          const bspec = para.bulletColor ? { ...bulletSpec, color: para.bulletColor } : bulletSpec;
           const bch = ensureCol(bspec.px * 1.05);
           push(bch, {
             text: bulletChar,
@@ -633,7 +635,8 @@ function layoutVertical(body: SlideTextBody, boxW: number, boxH: number, scale: 
     }
     // 仅含项目符号的空段落：仍绘制符号
     if (bulletChar && !bulletDone) {
-      const bspec = specOf({ text: "", sizePt: para.runs[0]?.sizePt ?? 18 }, scale);
+      const bulletSpec = specOf({ text: "", sizePt: para.runs[0]?.sizePt ?? 18 }, scale);
+      const bspec = para.bulletColor ? { ...bulletSpec, color: para.bulletColor } : bulletSpec;
       const c = ensureCol(bspec.px * 1.05);
       push(c, {
         text: bulletChar,
@@ -1352,9 +1355,7 @@ function drawTable(el: SlideTable, env: DrawEnv): void {
   const ys: number[] = [el.y];
   for (let r = 0; r < rowH.length; r++) ys.push(ys[r] + rowH[r]);
 
-  // 仅当整表没有任何显式/样式边框时才绘制缺省浅色网格
-  const hasExplicitBorders = el.rows.some(r => r.cells.some(c => !!c.borders && Object.values(c.borders).some(v => v != null)));
-  const defaultLine: SlideLine = { color: "#C9D1DE", widthPx: 1 };
+  // 仅绘制显式/表格样式声明的边框；无样式表格（如“无样式，无网格”）保持透明
   const defaultInsets: [number, number, number, number] = el.cellMargins ?? [7.2, 3.6, 7.2, 3.6];
 
   ctx.save();
@@ -1375,13 +1376,12 @@ function drawTable(el: SlideTable, env: DrawEnv): void {
         ctx.fillStyle = cell.fill;
         ctx.fillRect(cx, cy, cw, ch);
       }
-      // 边框：显式/样式边框优先；整表无任何边框信息时回退浅色网格
+      // 边框：显式/样式边框优先；未声明则不绘制
       const drawSide = (line: SlideLine | undefined | null, x1: number, y1: number, x2: number, y2: number) => {
-        const ln = line === null ? undefined : (line ?? (hasExplicitBorders ? undefined : defaultLine));
-        if (!ln) return;
-        ctx.strokeStyle = ln.color ?? "#000000";
-        ctx.lineWidth = ln.widthPx / gs;
-        applyLineDash(ctx, ln, gs);
+        if (!line) return;
+        ctx.strokeStyle = line.color ?? "#000000";
+        ctx.lineWidth = line.widthPx / gs;
+        applyLineDash(ctx, line, gs);
         ctx.beginPath();
         ctx.moveTo(x1, y1);
         ctx.lineTo(x2, y2);
