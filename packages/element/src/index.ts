@@ -172,6 +172,11 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
     load: () => import("@open-loom.com/fileviewer-plugin-dicom").then(m => m.dicomPlugin)
   },
   {
+    name: "visio",
+    formats: ["vsdx", "vsdm", "vssx", "vssm", "vstx", "vstm"],
+    load: () => import("@open-loom.com/fileviewer-plugin-visio").then(m => m.visioPlugin)
+  },
+  {
     name: "text",
     formats: [...TEXT_PLUGIN_FORMATS],
     load: () => Promise.resolve(textPlugin)
@@ -266,6 +271,8 @@ export function probeContainerFormats(buf: ArrayBuffer): string[] {
       if (names.includes("xl/workbook.xml")) return ["xlsx"];
       if (names.includes("xl/workbook.bin")) return ["xlsb"];
       if (names.includes("ppt/presentation.xml")) return ["pptx"];
+      if (names.includes("visio/document.xml")) return ["vsdx"];
+      if (names.some(n => n.startsWith("visio/"))) return ["vsdx"];
       if (names.some(n => n.startsWith("word/"))) return ["docx"];
       if (names.some(n => n.startsWith("xl/"))) return ["xlsx"];
       if (names.some(n => n.startsWith("ppt/"))) return ["pptx"];
@@ -282,6 +289,7 @@ export function probeContainerFormats(buf: ArrayBuffer): string[] {
       if (cfb.has("WordDocument")) return ["doc"];
       if (cfb.has("Workbook") || cfb.has("Book")) return ["xls"];
       if (cfb.has("PowerPoint Document")) return ["ppt"];
+      if (cfb.has("VisioDocument")) return ["vsd"];
     } catch {
       return [];
     }

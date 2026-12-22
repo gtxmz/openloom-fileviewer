@@ -1,6 +1,6 @@
 # OpenLoom FileViewer
 
-浏览器端多格式文件**只读预览**库：支持 Office 文档（xlsx / xlsb / xls / csv / pptx / ppt / docx / doc / rtf 及其宏/模板/放映变体）、OpenDocument（odt / ods / odp）、PDF / PDF 兼容 AI、OFD / XPS / EPUB、常见图片格式（含 PSD / TGA）、常见压缩包、邮件（eml）、笔记本（ipynb）、音视频、SQLite 数据库、可执行与字节码头信息、字体、图表/流程图与思维导图（含 BPMN）、3D 模型（obj / stl / gltf / glb）、DICOM 医疗影像（dcm / dicom），以及文本/配置/源码/日志文件的识别、高亮与预览，采用一个主库 + 若干格式插件的架构。解析在 Web Worker 中完成，渲染在主线程，支持主流现代浏览器。
+浏览器端多格式文件**只读预览**库：支持 Office 文档（xlsx / xlsb / xls / csv / pptx / ppt / docx / doc / rtf 及其宏/模板/放映变体）、OpenDocument（odt / ods / odp）、PDF / PDF 兼容 AI、OFD / XPS / EPUB、常见图片格式（含 PSD / TGA）、常见压缩包、邮件（eml）、笔记本（ipynb）、音视频、SQLite 数据库、可执行与字节码头信息、字体、图表/流程图与思维导图（含 BPMN）、3D 模型（obj / stl / gltf / glb）、DICOM 医疗影像（dcm / dicom）、Visio 绘图文档（vsdx / vsdm / vssx / vssm / vstx / vstm，旧版 vsd 仅识别并提示另存），以及文本/配置/源码/日志文件的识别、高亮与预览，采用一个主库 + 若干格式插件的架构。解析在 Web Worker 中完成，渲染在主线程，支持主流现代浏览器。
 
 在线文档：<https://fileviewer.open-loom.com/>
 
@@ -44,6 +44,7 @@
 | drawio / dio / xmind / excalidraw / bpmn | `@open-loom.com/fileviewer-plugin-diagram` | ✅ 已实现（drawio 含压缩与 base64、xmind（content.json / content.xml）、excalidraw 与 BPMN 2.0 解析 + Canvas 绘制，连续滚动多页与缩放；BPMN 基于 BPMNDI 坐标绘制池/泳道、事件/任务/网关/子流程/注释/数据对象/分组与连线，无 DI 坐标时告警跳过；单页 2000 元素截断，椭圆矩形近似并告警） |
 | obj / stl / gltf / glb | `@open-loom.com/fileviewer-plugin-mesh` | ✅ 已实现（OBJ / 二进制与 ASCII STL / glTF（data URI）/ GLB 几何解析 + WebGL1 交互渲染：拖拽旋转、缩放、双击复位；不支持外链缓冲与节点变换并告警，顶点超 65535 无 32 位索引扩展时降级提示） |
 | dcm / dicom | `@open-loom.com/fileviewer-plugin-dicom` | ✅ 已实现（DICOM 标签元数据与像素只读预览：Explicit/Implicit VR LE/BE、Deflated 解压、RLE Lossless 与封装 JPEG Baseline 8 位像素，Canvas 灰度/彩色渲染、帧切换与窗宽窗位调节；JPEG 2000 等未支持传输语法仅保留元数据并经 `dicom.transfer` 告警，最多 256 帧） |
+| vsdx / vsdm / vssx / vssm / vstx / vstm（旧版 vsd / vss / vst 仅识别并提示另存） | `@open-loom.com/fileviewer-plugin-visio` | ✅ 已实现（自研 VSDX 解析与 Canvas 渲染：ShapeSheet 公式求值与样式表继承、母版/实例继承与缩放、几何节全部行类型（直线/弧线/椭圆/椭圆弧/贝塞尔/Polyline/NURBS 求值/样条）、1D 连接线与 Connects glue、富文本排版与文本块背景色、主题色、渐变/虚线/箭头样式/阴影、嵌入图片（含 EMF/WMF/PICT/TIFF/BMP）与 OLE 预览图提取、背景页与图层可见性；旧版二进制 .vsd 族仅识别并提示另存为 .vsdx） |
 
 图片格式统一支持 PNG / JPEG / GIF / BMP / WebP / SVG / TIFF（core 内置基线解码）、EMF / WMF（core 内置 MS-EMF / MS-WMF 解析与 Canvas 光栅化，含路径/区域/渐变/位图记录，未识别记录跳过并经 `metafile.record` 告警一次）与 PICT（core 内置 QuickDraw v1/v2 解析与 Canvas 光栅化，未识别 opcode 安全停止并经 `pict.opcode` 告警一次）；独立图片文件预览（`plugin-image`）额外支持 ICO / CUR / AVIF 与插件内解码的 PSD / TGA；Office 内嵌图片与独立图片文件预览共用 core 的这套解码与光栅化能力。
 
@@ -87,8 +88,9 @@
 | `@open-loom.com/fileviewer-plugin-diagram` | 图表插件：drawio / xmind / excalidraw / bpmn 解析与 Canvas 渲染器 |
 | `@open-loom.com/fileviewer-plugin-mesh` | 3D 模型插件：OBJ / STL / glTF / GLB 几何解析与 WebGL 交互渲染器 |
 | `@open-loom.com/fileviewer-plugin-dicom` | 医疗影像插件：DICOM 标签元数据与像素解析 + Canvas 只读渲染器（帧切换、窗宽窗位、元数据面板） |
+| `@open-loom.com/fileviewer-plugin-visio` | Visio 插件：VSDX 族绘图文档（ShapeSheet / 几何 / 母版 / 文本 / 图片）解析 + Canvas 多页渲染器，旧版 VSD 仅识别并提示另存 |
 | `@open-loom.com/fileviewer-element` | 推荐入口：`<openloom-fileviewer>` Web Component，按格式懒加载对应插件包（文本预览使用 core 内置 `textPlugin`，无需额外插件包） |
-| `@open-loom.com/fileviewer-full` | 聚合包：一次安装即含 `core`、`element` 与全部 19 个格式插件包；主入口注册 `<openloom-fileviewer>`（保持按格式懒加载），`/all` 子入口导出全部插件对象与 `ALL_PLUGINS` |
+| `@open-loom.com/fileviewer-full` | 聚合包：一次安装即含 `core`、`element` 与全部 20 个格式插件包；主入口注册 `<openloom-fileviewer>`（保持按格式懒加载），`/all` 子入口导出全部插件对象与 `ALL_PLUGINS` |
 
 非发布目录：`playground/`（Vite 调试与演示站）、`scripts/`（打包、交付与样本生成脚本）、`test-utils/`（合成 zip/cfb 样本的测试辅助）、`docs/`。
 
@@ -98,7 +100,7 @@
 
 ### 只安装一个包（聚合包 `@open-loom.com/fileviewer-full`）
 
-不想逐个安装插件包时，安装聚合包即可一次带入 `core`、`element` 与全部 19 个格式插件包（`@open-loom.com/fileviewer-full` 依赖全部子包，本身是薄导出层）：
+不想逐个安装插件包时，安装聚合包即可一次带入 `core`、`element` 与全部 20 个格式插件包（`@open-loom.com/fileviewer-full` 依赖全部子包，本身是薄导出层）：
 
 ```ts
 import "@open-loom.com/fileviewer-full"; // 导入即注册 <openloom-fileviewer>，元素用法与 element 完全相同
@@ -276,7 +278,7 @@ await viewer.open(blob, { name: fileName ?? "attachment.pdf" });
 - 组件卸载时销毁实例：`<openloom-fileviewer>` 调用 `el.destroy()`，直接使用 core 时调用 `viewer.destroy()`；`open()` 重复调用会自动中止上一次未完成的操作，取消会产生 `ABORTED` 错误，示例中已忽略。
 - 本库依赖浏览器 DOM 与 Worker，仅能在客户端运行：Next.js 在组件顶部加 `"use client"`，Nuxt 使用 `<ClientOnly>` / `*.client.vue` 或在 `onMounted` 中动态加载。
 - 插件按需加载：推荐方式下 element 按格式动态导入命中的插件包，只需安装用到的插件包（如仅预览 PDF 与图片时安装 `plugin-pdf`、`plugin-image`）；直接使用 core 时则手动 `import` 所需插件。
-- 聚合包：不想手动挑选插件包时安装 `@open-loom.com/fileviewer-full` 即可（自动带入 core、element 与全部 19 个插件包），导入主入口即注册 `<openloom-fileviewer>`，用法与 element 完全相同；编程式全量插件从 `@open-loom.com/fileviewer-full/all` 导入 `ALL_PLUGINS`。
+- 聚合包：不想手动挑选插件包时安装 `@open-loom.com/fileviewer-full` 即可（自动带入 core、element 与全部 20 个插件包），导入主入口即注册 `<openloom-fileviewer>`，用法与 element 完全相同；编程式全量插件从 `@open-loom.com/fileviewer-full/all` 导入 `ALL_PLUGINS`。
 - Worker 无需额外配置：插件包内的 `dist/worker.js` 与 `dist/index.js` 同目录，打包时保留插件包完整 `dist` 即可；Worker 创建或加载失败会自动回退主线程解析，也可显式传 `useWorker: false`（core）或加 `no-worker` 属性（element）强制主线程解析。
 
 ### 推荐方式：按格式自动懒加载（`@open-loom.com/fileviewer-element`）

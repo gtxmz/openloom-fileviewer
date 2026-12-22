@@ -1,0 +1,271 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import type { RenderHost } from "@open-loom.com/fileviewer-core";
+import { createVisioRenderer } from "../render";
+import type { VisioDoc } from "../model";
+
+interface Rec {
+  fillTexts: string[];
+  fills: number;
+  strokes: number;
+  paths: number;
+  fillRects: string[];
+}
+
+function makeCtx(rec: Rec): CanvasRenderingContext2D {
+  const gradient = { addColorStop() {} };
+  let fillStyle = "";
+  const ctx: Record<string, unknown> = {
+    get fillStyle() {
+      return fillStyle;
+    },
+    set fillStyle(v: string) {
+      fillStyle = v;
+    },
+    save() {},
+    restore() {},
+    scale() {},
+    setTransform() {},
+    transform() {},
+    translate() {},
+    beginPath() {
+      rec.paths++;
+    },
+    closePath() {},
+    moveTo() {},
+    lineTo() {},
+    bezierCurveTo() {},
+    quadraticCurveTo() {},
+    rect() {},
+    clip() {},
+    fill() {
+      rec.fills++;
+    },
+    stroke() {
+      rec.strokes++;
+    },
+    fillRect() {
+      rec.fillRects.push(fillStyle);
+    },
+    clearRect() {},
+    setLineDash() {},
+    fillText(text: string) {
+      rec.fillTexts.push(text);
+    },
+    measureText(text: string) {
+      return { width: text.length * 8 };
+    },
+    createLinearGradient() {
+      return gradient;
+    },
+    createRadialGradient() {
+      return gradient;
+    },
+    drawImage() {}
+  };
+  return ctx as unknown as CanvasRenderingContext2D;
+}
+
+function makeHost(container: HTMLElement, warnings: string[] = []) {
+  const controller = new AbortController();
+  const host: RenderHost = {
+    container,
+    assets: {
+      resolve: () => null,
+      revokeAll: () => {}
+    },
+    warn: (code: string) => {
+      warnings.push(code);
+    },
+    signal: controller.signal
+  };
+  return { host, controller };
+}
+
+function makeDoc(overrides: Partial<VisioDoc> = {}): VisioDoc {
+  return {
+    format: "vsdx",
+    pageCount: 1,
+    pages: [
+      {
+        id: "0",
+        name: "Page-1",
+        width: 800,
+        height: 600,
+        background: "#FFFFFF",
+        commands: [
+          {
+            op: "path",
+            cmds: [
+              { c: "M", x: 10, y: 10 },
+              { c: "L", x: 200, y: 10 },
+              { c: "L", x: 200, y: 150 },
+              { c: "L", x: 10, y: 150 },
+              { c: "Z" }
+            ],
+            fill: { kind: "linear", stops: [{ pos: 0, color: "#FF0000" }, { pos: 1, color: "#0000FF" }], angle: 0 },
+            stroke: { color: "#000000", width: 2, dash: [4, 2], beginArrow: 1, endArrow: 5 },
+            shadow: { color: "rgba(0,0,0,0.3)", offsetX: 4, offsetY: 4, blur: 2 }
+          },
+          {
+            op: "text",
+            matrix: [1, 0, 0, 1, 0, 0],
+            width: 300,
+            height: 80,
+            verticalAlign: "top",
+            margins: { top: 4, right: 4, bottom: 4, left: 4 },
+            paragraphs: [
+              {
+                align: "center",
+                bullet: false,
+                indLeft: 0,
+                indFirst: 0,
+                indRight: 0,
+                spaceBefore: 0,
+                spaceAfter: 0,
+                lineHeight: 1,
+                runs: [
+                  {
+                    text: "Hello Visio",
+                    fontFamily: "Calibri, sans-serif",
+                    fontSize: 16,
+                    color: "#112233",
+                    bold: true,
+                    underline: true
+                  }
+                ]
+              }
+            ]
+          }
+        ]
+      }
+    ],
+    images: {},
+    ...overrides
+  };
+}
+
+describe("visio 渲染器", () => {
+  let container: HTMLDivElement;
+  let rec: Rec;
+
+  beforeEach(() => {
+    rec = { fillTexts: [], fills: 0, strokes: 0, paths: 0, fillRects: [] };
+    vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function () {
+      return makeCtx(rec) as unknown as CanvasRenderingContext2D;
+    } as never);
+    container = document.createElement("div");
+    document.body.appendChild(container);
+  });
+
+  afterEach(() => {
+    container.remove();
+    vi.restoreAllMocks();
+  });
+
+  it("渲染工具栏、页面画布与路径/文本指令", () => {
+    const doc = makeDoc();
+    const { host } = makeHost(container);
+    const renderer = createVisioRenderer(doc, host);
+    renderer.render();
+
+    expect(container.querySelectorAll(".openloom-fileviewer-visio")).toHaveLength(1);
+    expect(container.querySelector(".openloom-fileviewer-visio-page")?.textContent).toContain("1 / 1");
+    expect(container.querySelector(".openloom-fileviewer-visio-holder canvas")).toBeTruthy();
+    expect(container.querySelector(".openloom-fileviewer-visio-goto-input")).toBeTruthy();
+    expect(container.querySelector(".openloom-fileviewer-visio-toolbar select")).toBeTruthy();
+    expect(rec.fills).toBeGreaterThanOrEqual(1);
+    expect(rec.strokes).toBeGreaterThanOrEqual(1);
+    expect(rec.fillTexts).toContain("Hello Visio");
+  });
+
+  it("文本块背景色填充与多种箭头样式绘制", () => {
+    const doc = makeDoc();
+    doc.pages[0].commands = [
+      {
+        op: "path",
+        cmds: [
+          { c: "M", x: 10, y: 10 },
+          { c: "L", x: 100, y: 10 }
+        ],
+        stroke: {
+          color: "#000000",
+          width: 2,
+          beginArrow: 7,
+          beginArrowSize: 2,
+          endArrow: 5,
+          endArrowSize: 2
+        }
+      },
+      {
+        op: "text",
+        matrix: [1, 0, 0, 1, 0, 0],
+        width: 120,
+        height: 40,
+        verticalAlign: "top",
+        margins: { top: 2, right: 2, bottom: 2, left: 2 },
+        background: "rgba(255,255,0,0.5)",
+        paragraphs: [
+          {
+            align: "left",
+            bullet: false,
+            indLeft: 0,
+            indFirst: 0,
+            indRight: 0,
+            spaceBefore: 0,
+            spaceAfter: 0,
+            lineHeight: 1,
+            runs: [{ text: "Hi", fontFamily: "sans-serif", fontSize: 12, color: "#000000" }]
+          }
+        ]
+      }
+    ];
+    const { host } = makeHost(container);
+    const renderer = createVisioRenderer(doc, host);
+    renderer.render();
+    expect(rec.fillRects).toContain("rgba(255,255,0,0.5)");
+    // 端点箭头（5 stealth、7 空心菱形）会额外产生填充/描边
+    expect(rec.fills).toBeGreaterThanOrEqual(1);
+    expect(rec.strokes).toBeGreaterThanOrEqual(2);
+  });
+
+  it("旧版占位提示替代画布并展示 notice 文案", () => {
+    const doc: VisioDoc = {
+      format: "vsd",
+      pageCount: 0,
+      pages: [],
+      images: {},
+      notice: "暂不支持旧版 Visio 二进制格式，请另存为 .vsdx"
+    };
+    const { host } = makeHost(container);
+    const renderer = createVisioRenderer(doc, host);
+    renderer.render();
+
+    const notice = container.querySelector(".openloom-fileviewer-visio-notice");
+    expect(notice?.textContent).toContain(".vsdx");
+    expect(container.querySelector(".openloom-fileviewer-visio-toolbar")).toBeFalsy();
+    renderer.destroy?.();
+    expect(container.querySelector(".openloom-fileviewer-visio")).toBeFalsy();
+  });
+
+  it("空页面列表显示占位说明", () => {
+    const doc = makeDoc({ pageCount: 0, pages: [] });
+    const { host } = makeHost(container);
+    const renderer = createVisioRenderer(doc, host);
+    renderer.render();
+    expect(container.querySelector(".openloom-fileviewer-visio-empty")?.textContent).toContain("没有可显示的页面");
+    renderer.destroy?.();
+  });
+
+  it("destroy 清理挂载内容且幂等", () => {
+    const doc = makeDoc();
+    const { host } = makeHost(container);
+    const renderer = createVisioRenderer(doc, host);
+    renderer.render();
+    expect(container.querySelector(".openloom-fileviewer-visio")).toBeTruthy();
+    renderer.destroy?.();
+    expect(container.querySelector(".openloom-fileviewer-visio")).toBeFalsy();
+    expect(() => renderer.destroy?.()).not.toThrow();
+    expect(container.childNodes.length).toBe(0);
+  });
+});

@@ -13,7 +13,7 @@
 | 三级 | 占位 + warn | 无法还原的内容以占位框 / 占位图呈现，并通过 `warn` 事件输出对应告警码（见「容错告警码清单」），不中断其余内容渲染 |
 | — | 不适用 | 该行是渲染方式、非功能或容错边界说明，无保真度分级 |
 
-当前版本矩阵中，Office（xlsx / xlsb / xls / pptx / ppt / docx / doc / rtf / csv）、PDF、图片、压缩包与文本预览的功能条目均为**一级**（必须正确）：文字与段落样式、表格结构与线框、图片位置与格式、页面/网格/幻灯片尺寸、颜色与填充、数字格式与日期、图表 / SmartArt、EMF/WMF/PICT 图元文件、OLE 预览图、媒体静态外观等均按文档语义正确呈现。新增的 eml / ipynb / 音视频 / OFD / XPS / SQLite / OpenDocument / EPUB / 可执行与字节码 / 字体 / 图表（含 BPMN）/ 3D 模型 / 医疗影像插件按其实现能力在对应章节标注一级、二级（近似）与三级（占位 + warn）；其中结构解析与内容数据为一级，简化 DOM / Canvas 视觉还原为二级（近似）。未纳入一级范围、明确属于口径边界的内容统一列在文末「[不适用范围与口径边界](#不适用范围与口径边界)」一节，容错类告警码列在「[容错告警码清单](#容错告警码清单)」一节。
+当前版本矩阵中，Office（xlsx / xlsb / xls / pptx / ppt / docx / doc / rtf / csv）、PDF、图片、压缩包与文本预览的功能条目均为**一级**（必须正确）：文字与段落样式、表格结构与线框、图片位置与格式、页面/网格/幻灯片尺寸、颜色与填充、数字格式与日期、图表 / SmartArt、EMF/WMF/PICT 图元文件、OLE 预览图、媒体静态外观等均按文档语义正确呈现。新增的 eml / ipynb / 音视频 / OFD / XPS / SQLite / OpenDocument / EPUB / 可执行与字节码 / 字体 / 图表（含 BPMN）/ 3D 模型 / 医疗影像 / Visio 插件按其实现能力在对应章节标注一级、二级（近似）与三级（占位 + warn）；其中结构解析与内容数据为一级，简化 DOM / Canvas 视觉还原为二级（近似）。未纳入一级范围、明确属于口径边界的内容统一列在文末「[不适用范围与口径边界](#不适用范围与口径边界)」一节，容错类告警码列在「[容错告警码清单](#容错告警码清单)」一节。
 
 ## 总览
 
@@ -44,6 +44,7 @@
 | ttf / otf / woff | plugin-font | 字体表解析（name / head / maxp / OS/2 / cmap；WOFF 解压） | 元数据 + 预览文本 + 字符表（DOM + FontFace） | ✅ |
 | drawio / dio / xmind / excalidraw / bpmn | plugin-diagram | 各格式图表解析（drawio 压缩/base64、xmind、excalidraw、BPMN 2.0 语义元素 + BPMNDI 坐标） | Canvas 连续滚动多页渲染（缩放） | ✅ |
 | dcm / dicom | plugin-dicom | DICOM（128 字节前导 + `DICM`、Explicit/Implicit VR LE/BE、Deflated、RLE Lossless、封装 JPEG Baseline、标签元数据） | Canvas 像素只读渲染（帧切换、窗宽窗位、元数据面板） | ✅ |
+| vsdx / vsdm / vssx / vssm / vstx / vstm（旧版 vsd / vss / vst 仅识别并提示另存） | plugin-visio | VSDX 族 OPC 包解析（document / pages / 母版 / 主题 / ShapeSheet 与几何 / 1D 连接线与 glue / 富文本 / 嵌入图片与 OLE 预览图）；旧版 VSD 族 CFB 仅识别并返回另存提示 | Canvas 连续滚动多页渲染（缩放、Ctrl+滚轮、捏合） | ✅ |
 | obj / stl / gltf / glb | plugin-mesh | 几何解析（OBJ / STL / glTF data URI / GLB，三角化） | WebGL1 交互渲染（拖拽旋转、缩放、复位） | ✅ |
 
 ## xlsx（plugin-excel）
@@ -396,6 +397,23 @@
 | 交互 | — | 多帧图像提供帧下拉切换（最多 256 帧）；灰度原始像素提供窗位 / 窗宽滑块（范围按像素统计动态计算）与「重置窗位」按钮；元数据面板可展开查看标签表（标签号 / 名称 / VR / 值）；工具栏随窄屏收紧 |
 | 降级 | — | 不支持传输语法、缺少像素数据、位深非 8/16、像素数据长度不足或 RLE 解码失败告警 `dicom.transfer` / `dicom.pixel`；帧数、尺寸或体积超限截断告警 `dicom.limit`；数据元素长度越界告警 `dicom.corrupt`；JPEG 解码或画布创建失败告警 `dicom.render` |
 
+## Visio 绘图文档（plugin-visio）
+
+| 元素 | 支持度 | 说明 |
+|---|---|---|
+| 格式识别 | 一级 | ZIP 容器含 `visio/document.xml`（或 `visio/` 部件）权重 100；CFB 容器含 `VisioDocument` 流权重 100（旧版 VSD 族）；扩展名兜底权重 1；加密与损坏输入分别抛 `ENCRYPTED` / `CORRUPT` |
+| 旧版二进制 | 三级（占位 + 提示） | `.vsd` / `.vss` / `.vst` 族仅识别 CFB 结构并返回占位模型，渲染器展示「请在 Visio 中另存为 .vsdx」提示 |
+| 文档结构 | 一级 | 读取 `visio/document.xml`（Colors / StyleSheets / DocumentSettings / FaceNames / DocumentSheet）、`pages.xml` 与页面部件、母版（`masters.xml` 与 MasterContents）、主题（`theme*.xml` DrawingML 配色）、`docProps/core.xml` 标题与作者 |
+| ShapeSheet 与样式 | 一级 | 形状本地单元格 + 样式表继承链（LineStyle / FillStyle / TextStyle 及其父链）+ 文档默认样式；内置公式求值器覆盖数值单位、字符串、比较、逻辑、算术、数学 / 文本 / 类型判断 / 格式化（TEXT / FIXED）/ 颜色（RGB）/ 几何辅助（POLYLINE / NURBS）/ SETATREF · GETVAL 等函数与 THEMEVAL，未覆盖函数回退缓存值 V |
+| 几何 | 一级 | 支持 MoveTo / LineTo / RelMoveTo / RelLineTo / ArcTo / EllipticalArcTo / Ellipse / CubBezTo / QuadBezTo / RelCubBezTo / RelQuadBezTo；PolylineTo 按点列精确输出，NURBSTo 按节点 / 控制点 / 权重 de Boor 求值采样，SplineStart / SplineKnot / SplineEnd 按 Catmull-Rom 经过点生成贝塞尔段；1D 连接线按 Begin / End 端点与角度变换定位，支持页面 `Connects` glue（连接点 `Connections.Xn` 解算，两轮迭代处理级联粘附） |
+| 母版与分组 | 一级 | 实例形状合并母版根与子形状（按 MasterShape / ID 匹配），递归组合变换与翻转，实例缩放与局部坐标系重映射 |
+| 文本 | 一级 | 解析 `<Text>` 内 pp / cp 富文本标记：字体 / 字号 / 颜色与透明度 / 粗斜体 / 下划线 / 删除线 / 上下标、对齐、缩进、段前段后、行距、项目符号、文本块背景色与透明度（TextBkgnd / TextBkgndTrans）；Canvas 自动换行排版，支持文本框位置 / 角度与垂直对齐 |
+| 填充与描边 | 一级 | 标准色板 + 自定义 Colors + 主题色；纯色与线形 / 径向渐变、透明度；线宽 / 虚线 / 端点与连接样式 / 起止箭头（按箭头类别绘制实心三角、开放、内凹、菱形、椭圆、方块、双 V、竖线等）；形状阴影（偏移 / 模糊） |
+| 图片与 OLE | 一级 | ForeignData 相对关系统定位嵌入图片：PNG / JPEG / GIF / WebP / SVG 经浏览器解码，EMF / WMF / PICT / TIFF / BMP 经 core 解码与光栅化；图片位置 / 尺寸按 ImgWidth / ImgHeight / Offset 与形状变换矩阵绘制；OLE 嵌入对象解析 CFB 流，优先提取 EMF / WMF / 位图预览图渲染，无预览图时告警 `visio.ole` 并跳过 |
+| 背景页与图层 | 一级 | `Background="1"` 页面作为背景页不单独展示，前景页通过 `BackPage` 叠加背景页指令；`LayerMember` 结合 PageSheet Layer 节 Visible 判断图层可见性 |
+| 渲染与交互 | — | Canvas 连续滚动多页（按需懒渲染 + DPR 上限 2 + 画布像素总量上限），工具栏页码 / 跳转 / 缩放（适应窗口与 50%–300%）、Ctrl+滚轮 10% 步进、捏合缩放、键盘 ←/→/PageUp/PageDown/空格翻页、双击图片查看大图、移动端工具栏折叠与页码角标 |
+| 降级 | — | 主题解析失败 `visio.theme`；母版缺失 `visio.master`；几何中未支持行类型 / 损坏行回退 `visio.geometry`；图片缺失 / 解码失败 `visio.image`；OLE 对象缺少预览图 `visio.ole`；页面解析异常 `visio.page`；页面渲染异常 `visio.render` |
+
 ## 不适用范围与口径边界
 
 以下内容明确不在「一级」范围内，属于静态只读预览的口径边界：
@@ -433,6 +451,7 @@
 - **字体范围边界**：仅解析基础表（name / head / maxp / OS/2 / cmap），WOFF 表数据经 fflate 解压；码点上限 5000、字符表展示前 256 字符；预览字体依赖 FontFace API，不支持或加载失败时降级系统字体并告警。
 - **图表范围边界**：覆盖 drawio / XMind / Excalidraw 的矩形、椭圆、连线与文字等基础元素；椭圆按外接矩形近似、未识别的样式 / 图标 / 图片元素跳过；BPMN 2.0 仅按 BPMNDI 坐标还原，不自动布局（缺少 DI 坐标时跳过并告警 `diagram.layout`），不支持附件、消息、数据关联的图标样式与 BPMNLabel 的自动避让，仅解析常见事件 / 任务 / 网关 / 子流程 / 注释 / 数据对象 / 分组 / 池与泳道；单页 2000 元素、XMind 主题 1500 节点上限。
 - **DICOM 范围边界**：仅只读预览标签元数据与单帧/多帧图像，不解析序列嵌套（SQ）、私有标签、结构化报告（SR）、波形（ECG）与 DICOMDIR 目录；JPEG Extended / JPEG Lossless / JPEG-LS / JPEG 2000 / HTJ2K / MPEG 等压缩像素不渲染，仅展示元数据并告警 `dicom.transfer`；不支持多窗口预设切换（仅取首个 WindowCenter/WindowWidth）、测量标注、缩放平移与三维重建；图像尺寸单边 16384、像素总量 4096×4096、帧数 256 与像素数据 256MB 上限。
+- **Visio 范围边界**：仅支持 VSDX 族（vsdx / vsdm / vssx / vssm / vstx / vstm）的只读预览，旧版二进制（vsd / vss / vst 等）仅识别并提示另存为 .vsdx；ShapeSheet 公式覆盖常用数学 / 文本 / 类型判断 / 格式化 / 几何辅助函数，未覆盖的罕用函数回退缓存值 V；NURBS 按 de Boor 求值、Spline 按 Catmull-Rom 经过点生成，椭圆弧按三次贝塞尔近似（标准几何表示）；1D 连接线支持端点与 Connects glue（连接点 `Connections.Xn`），未粘附连接点或连接点缺失时回退形状中心；箭头按 BeginArrow / EndArrow 编号近似归类绘制（微软未公开逐编号完整形状表）；文本按系统字体排版，不内嵌字体，且不做复杂双向文本与竖排；OLE 嵌入对象仅提取 CFB 流内 EMF / WMF / 位图预览图渲染，无预览图时告警 `visio.ole` 并跳过，不渲染 OLE 活跃内容；外部链接图片不渲染；图片解码失败或缺失跳过并告警 `visio.image`；渲染使用 Canvas 连续滚动多页，单画布像素总量 2400 万上限（超限按比例降低 DPR），母版嵌套与形状组合深度超限递归中止并告警；不还原 Visio 的交互式控件、超链接热区与数据绑定；容器按整包读取（不支持 ZIP64）。
 - **3D 模型范围边界**：glTF 仅支持 data URI 或 GLB 内嵌二进制缓冲，不加载外部资源；仅渲染 `TRIANGLES` 图元，不应用节点变换、不解析材质 / 贴图 / 动画；WebGL1 不可用时降级占位提示；顶点 50 万 / 三角面 100 万上限。
 - **大文件按需读取边界**：超过 `rangeThresholdBytes`（默认 10MB，传 `0` 关闭）的 Blob/File 与 GET URL 输入，在插件声明 `sparseContainers: ["zip"]` 时仅读取 ZIP 中央目录与元数据 XML，媒体等大条目在渲染或交互时再按需拉取（pptx / docx / xlsx / odf / ofd / xps / epub / 图表压缩包、压缩包插件按点击条目按需解压）；CFB 容器（ppt / doc / xls）、PDF、`Request` 对象、非 GET 请求、ArrayBuffer/Uint8Array 输入及服务端不支持 `Range`（返回 200）时回退整包读取；稀疏模式不改变各格式本身的尺寸与数量限额，按需拉取的延迟条目仍受单条目与总量限额约束。
 
@@ -560,3 +579,10 @@ playground 在 ≤820px 下改为纵向布局、查看区固定视口高度，�
 | `dicom.limit` | 标签超过 300 条、帧数超过 256、图像尺寸或像素数据体积超限被截断 |
 | `dicom.corrupt` | 数据元素长度越界或结构异常，截断解析保留可读部分 |
 | `dicom.render` | 主线程渲染失败（JPEG 解码失败、画布创建失败或像素格式不支持） |
+| `visio.theme` | 主题配色解析失败，已使用默认配色 |
+| `visio.master` | 母版定义或母版内容缺失 / 解析失败 |
+| `visio.geometry` | 几何行类型未支持或损坏时按折线 / 直线回退（未知行） |
+| `visio.image` | 嵌入图片缺失、类型不支持或解码失败被跳过 |
+| `visio.ole` | OLE 嵌入对象缺少可渲染的预览图 |
+| `visio.page` | 页面部件缺失或解析失败被跳过 |
+| `visio.render` | 主线程页面渲染失败，显示空白页 |
