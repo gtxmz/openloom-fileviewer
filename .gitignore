@@ -11,3 +11,4 @@ coverage/
 pnpm-lock.yaml
 static-preview/
 .qoder/
+index.html

@@ -13,24 +13,37 @@
 | 三级 | 占位 + warn | 无法还原的内容以占位框 / 占位图呈现，并通过 `warn` 事件输出对应告警码（见「容错告警码清单」），不中断其余内容渲染 |
 | — | 不适用 | 该行是渲染方式、非功能或容错边界说明，无保真度分级 |
 
-当前版本矩阵中所有功能条目均为**一级**（必须正确）：文字与段落样式、表格结构与线框、图片位置与格式、页面/网格/幻灯片尺寸、颜色与填充、数字格式与日期、图表 / SmartArt、EMF/WMF/PICT 图元文件、OLE 预览图、媒体静态外观等均按文档语义正确呈现。二级、三级为保留等级，当前没有功能条目列入；未纳入一级范围、明确属于口径边界的内容统一列在文末「[不适用范围与口径边界](#不适用范围与口径边界)」一节，容错类告警码列在「[容错告警码清单](#容错告警码清单)」一节。
+当前版本矩阵中，Office（xlsx / xls / pptx / ppt / docx / doc / rtf / csv）、PDF、图片、压缩包与文本预览的功能条目均为**一级**（必须正确）：文字与段落样式、表格结构与线框、图片位置与格式、页面/网格/幻灯片尺寸、颜色与填充、数字格式与日期、图表 / SmartArt、EMF/WMF/PICT 图元文件、OLE 预览图、媒体静态外观等均按文档语义正确呈现。新增的 eml / ipynb / 音视频 / OFD / XPS / SQLite / OpenDocument / EPUB / 可执行与字节码 / 字体 / 图表 / 3D 模型插件按其实现能力在对应章节标注一级、二级（近似）与三级（占位 + warn）；其中结构解析与内容数据为一级，简化 DOM / Canvas 视觉还原为二级（近似）。未纳入一级范围、明确属于口径边界的内容统一列在文末「[不适用范围与口径边界](#不适用范围与口径边界)」一节，容错类告警码列在「[容错告警码清单](#容错告警码清单)」一节。
 
 ## 总览
 
 | 格式 | 插件 | 解析 | 渲染 | 状态 |
 |---|---|---|---|---|
-| xlsx | plugin-excel | OOXML（workbook / rels / sharedStrings / styles / theme / sheetN） | DOM 虚拟滚动网格 | ✅ |
+| xlsx / xlsm / xltx / xltm | plugin-excel | OOXML（workbook / rels / sharedStrings / styles / theme / sheetN）；宏与模板变体与 xlsx 同法解析 | DOM 虚拟滚动网格 | ✅ |
+| xlsb | plugin-archive | 二进制工作簿（ZIP 容器）：不解析二进制工作簿结构，按 ZIP 压缩包浏览与内嵌预览条目；直接调用 excel 插件解析时抛 `UNSUPPORTED_FORMAT` 提示 | 同压缩包（左侧目录树 + 右侧内嵌预览） | 部分支持（按压缩包浏览） |
 | xls | plugin-excel | BIFF8 / BIFF5（CFB `Workbook` / `Book` 流） | DOM 虚拟滚动网格 | ✅ |
 | csv | plugin-excel | 纯文本 CSV（自动识别 `,` / `\t` / `;` / `|` 分隔符，RFC 4180 引号字段，按编码判定解码） | DOM 虚拟滚动网格 | ✅ |
-| pptx | plugin-ppt | PresentationML（presentation / rels / 母版 / 版式 / 主题 / slideN） | Canvas（虚拟分页 + DPR 适配） | ✅ |
-| ppt | plugin-ppt | PowerPoint 97 记录流（CFB `PowerPoint Document` 流） | Canvas（虚拟分页 + DPR 适配） | ✅ |
-| docx | plugin-word | WordprocessingML（document / styles / numbering / rels / settings / header / footer / footnotes / endnotes / theme） | 分页 DOM（虚拟页 + 文字可选中） | ✅ |
+| pptx / pptm / potm / potx / ppsx | plugin-ppt | PresentationML（presentation / rels / 母版 / 版式 / 主题 / slideN）；宏与模板/放映变体同 pptx 解析 | Canvas（虚拟分页 + DPR 适配） | ✅ |
+| ppt / pps | plugin-ppt | PowerPoint 97 记录流（CFB `PowerPoint Document` 流） | Canvas（虚拟分页 + DPR 适配） | ✅ |
+| docx / docm / dotx / dotm | plugin-word | WordprocessingML（document / styles / numbering / rels / settings / header / footer / footnotes / endnotes / theme）；宏与模板变体同 docx 解析 | 分页 DOM（虚拟页 + 文字可选中） | ✅ |
 | doc | plugin-word | Word 97 二进制（FIB → 0Table/1Table 表流 → CHPX/PAPX FKP、STSH、PlfLst/PlfLfo、PlcfFtn/Edn、PlcfSed/SEPX、PlcfHdd、Data 流） | 分页 DOM（虚拟页 + 文字可选中） | ✅ |
 | rtf | plugin-word | 纯文本 RTF 控制字解析（字体表 / 颜色表 / 段落与页面设置 / 字符格式 / Unicode 与字节转义 / 基础表格） | 分页 DOM（复用 docx/doc 排版引擎，文字可选中） | ✅ |
-| pdf | plugin-pdf | PDF（交叉引用表与对象流、损坏后扫描重建、Flate 等流过滤器、页面树、内容流、字体/图像/着色资源） | Canvas 分页（虚拟页 + DPR 适配、旋转页面） | ✅ |
-| 图片（png/jpg/gif/bmp/webp/svg/ico/cur/tiff/emf/wmf/pict/avif） | plugin-image | 魔数与扩展名识别；PNG/JPEG/GIF/BMP/WebP/SVG/ICO/CUR/AVIF 读取尺寸头，TIFF 由 core 解码，EMF/WMF/PICT 由 core 图元引擎解析 | DOM + `<img>`（原生解码）/ `<canvas>`（core 解码与光栅化），缩放与旋转 | ✅ |
+| pdf / ai | plugin-pdf | PDF（交叉引用表与对象流、损坏后扫描重建、Flate 等流过滤器、页面树、内容流、字体/图像/着色资源）；PDF 兼容的 `.ai` 按 PDF 解析，非 PDF 兼容的老版 AI 按扩展名兜底进入后报解析失败 | Canvas 分页（虚拟页 + DPR 适配、旋转页面） | ✅ |
+| 图片（png/jpg/gif/bmp/webp/svg/ico/cur/tiff/emf/wmf/pict/avif/psd/tga） | plugin-image | 魔数与扩展名识别；PNG/JPEG/GIF/BMP/WebP/SVG/ICO/CUR/AVIF 读取尺寸头，TIFF 由 core 解码，EMF/WMF/PICT 由 core 图元引擎解析；PSD / TGA 读取尺寸头并由插件内解码器解码 | DOM + `<img>`（原生解码）/ `<canvas>`（core 解码与光栅化 / 插件内 PSD、TGA 解码），缩放与旋转 | ✅ |
 | 压缩包（zip/rar/tar/gz/tgz） | plugin-archive | ZIP 中央目录（core `ZipArchive`）、RAR（node-unrar-js 内联 WASM）、TAR 自研解析、GZIP 解压与 TGZ 识别 | 左侧目录树 + 右侧预览区（按条目按需解压后交给宿主内嵌预览，懒加载对应格式插件） | ✅ |
 | 文本 / 配置 / 源码 / 日志 | core 内置 `textPlugin` | 内容嗅探与编码判定（魔数 / BOM / 控制字节 / UTF-8 / GBK）、特殊文件名与扩展名映射、内容嗅探语言识别、JSON 美化、日志头级别识别、Markdown 默认渲染与原文切换 | DOM 虚拟滚动行视图 + 按行语法高亮 + 日志 WARN / ERROR 整行分级高亮 + Markdown 安全 DOM 渲染视图 | ✅ |
+| eml | plugin-email | MIME 邮件解析（头部解码、multipart、正文、cid 图片、附件） | 只读邮件视图（头部卡片 + 正文 + 附件列表） | ✅ |
+| ipynb | plugin-notebook | JSON 笔记本解析（单元格、语言、输出） | 单元格流式只读渲染（Markdown / 高亮代码 / 输出） | ✅ |
+| 音视频（mp3/wav/ogg/oga/opus/flac/m4a/aac/weba/mp4/m4v/webm/mov/ogv） | plugin-media | 魔数与扩展名识别（ADTS / MPEG 帧、RIFF、OggS、fLaC、ftyp 等） | 浏览器原生 `<audio>` / `<video>` 播放器（不自动播放） | ✅ |
+| ofd | plugin-ofd | OFD 包解析（OFD.xml / Document.xml / 资源 / 页面坐标与路径） | Canvas 单页渲染（翻页、缩放、Ctrl+滚轮） | ✅ |
+| xps / oxps | plugin-xps | XPS / OpenXPS OPC 包解析（fdseq / fdoc / fpage、WPF 路径、矩阵变换） | Canvas 单页渲染（翻页、缩放 30%–400%） | ✅ |
+| sqlite / sqlite3 / db / s3db | plugin-sqlite | 纯 JS 只读 B-tree 解析（表、记录、溢出页、编码） | 表切换 + 粘性表头表格视图 | ✅ |
+| odt / ods / odp | plugin-odf | OpenDocument 包解析（mimetype / content.xml / meta.xml） | 文字纸质排版 / 表格网格 / 幻灯片卡片（DOM） | ✅ |
+| epub | plugin-epub | ZIP / OPF / 白名单章节 XHTML 与内嵌图片解析 | 工具栏 + 纸面阅读视图（DOM） | ✅ |
+| exe / dll / so / dylib / wasm / class / sys / ocx / node | plugin-binary | 文件头解析（PE / ELF / Mach-O / WASM 段 / Java Class） | 信息卡片 + 可选节表/段清单（DOM） | ✅ |
+| ttf / otf / woff | plugin-font | 字体表解析（name / head / maxp / OS/2 / cmap；WOFF 解压） | 元数据 + 预览文本 + 字符表（DOM + FontFace） | ✅ |
+| drawio / dio / xmind / excalidraw | plugin-diagram | 各格式图表解析（drawio 压缩/base64、xmind、excalidraw） | Canvas 多页渲染（翻页、缩放） | ✅ |
+| obj / stl / gltf / glb | plugin-mesh | 几何解析（OBJ / STL / glTF data URI / GLB，三角化） | WebGL1 交互渲染（拖拽旋转、缩放、复位） | ✅ |
 
 ## xlsx（plugin-excel）
 
@@ -189,7 +202,7 @@
 | 表格 | 一级 | 基础表格 `\trowd` / `\cellx` / `\cell` / `\row` / `\trrh`：列宽边界、合并列宽、行高、单元格内段落；缺省 `\row` 时按新 `\trowd` 隐式收尾上一行 |
 | 渲染 | — | 复用 docx / doc 共用排版引擎与分页 DOM 渲染器；空文档至少生成一个空段落；非 RTF 输入抛 `UNSUPPORTED_FORMAT` |
 
-## pdf（plugin-pdf）
+## pdf / ai（plugin-pdf）
 
 | 元素 | 支持度 | 说明 |
 |---|---|---|
@@ -203,15 +216,18 @@
 | 表单 XObject | 一级 | `Do` 调用 Form XObject：Matrix、BBox 裁剪、Resources 继承，最多 12 层嵌套（超限 `pdf.truncated`） |
 | 字体与文本 | 一级 | Type1 / TrueType / Type3 / MMType1 简单字体经系统字体近似（Type3 提示 `pdf.font`）；WinAnsi / MacRoman / Standard 编码与 Differences、ToUnicode；Type0 支持 Identity、UCS2、UTF16、嵌入 CMap、GBK、Big5、Shift_JIS、EUC-KR；`Tc/Tw/Tz/TL/Ts/Tr/Tf/Td/TD/Tm/T*/Tj/'/"/TJ`；文字渲染模式 3 与 7 不绘制，4–7 不做文字裁剪；不解析嵌入字形轮廓 |
 | 渲染与交互 | — | Canvas 单页显示（DPR ≤ 2、画布 ≤ 2400 万像素，ResizeObserver 适配）；工具栏按钮、页码输入跳转（回车或点击跳转，越界夹取）、←/→、PageUp/PageDown、空格、滚轮在滚动边缘翻页、触屏横滑翻页；缩放默认动态判定（移动端或 PC 下页面宽或高超渲染区域 1.5 倍时默认适应窗口，否则 100%，PDF pt 按 96dpi 换算 CSS 像素），可选「适应窗口」与 50%–300% 预设；页面旋转；当前页图片异步加载期间悬浮加载提示；页面解析失败按空白页或提示呈现；`destroy` 释放监听与待处理图像 |
+| AI 兼容说明 | — | `.ai` 仅在底层为 PDF 兼容格式（带 PDF 头与结构）时正常预览；老版非 PDF 兼容 AI（PostScript 等）因无对应图像内容而报解析失败 |
 | 加密 | — | 容错：存在 `/Encrypt` 直接抛 `ENCRYPTED` |
 
 ## 图片（plugin-image）
 
 | 元素 | 支持度 | 说明 |
 |---|---|---|
-| 格式识别 | 一级 | 魔数优先（core `sniffImageMime` 覆盖 PNG/JPEG/GIF/BMP/WebP/TIFF/SVG/EMF/WMF/PICT，插件补充 ICO/CUR 的 ICONDIR 与 AVIF 的 `ftyp`），扩展名兜底（魔数命中权重 100、扩展名 1） |
-| 尺寸解析 | 一级 | PNG 读 IHDR；GIF 读逻辑屏幕；JPEG 读 SOF；BMP 读文件头；WebP 支持 VP8 / VP8L / VP8X；TIFF / BigTIFF 读首个 IFD；SVG 读 width/height（含单位换算）或 viewBox，默认 300×150；ICO / CUR 取首个目录项（0 表示 256）；AVIF 读 `ispe` box；EMF / WMF / PICT 经 core 解析 |
-| 渲染路径 | 一级 | PNG / JPEG / GIF / BMP / WebP / SVG / ICO / CUR / AVIF 经浏览器原生 `<img>` 解码；TIFF 经 core `decodeTiff` + `rasterToCanvas`；EMF / WMF 经 core `renderMetafileToCanvas`；PICT 经 core `renderPictToCanvas`（未识别记录沿用 `metafile.record` / `pict.opcode` 告警） |
+| 格式识别 | 一级 | 魔数优先（core `sniffImageMime` 覆盖 PNG/JPEG/GIF/BMP/WebP/TIFF/SVG/EMF/WMF/PICT，插件补充 ICO/CUR 的 ICONDIR、AVIF 的 `ftyp` 与 PSD 的 `8BPS` 魔数），扩展名兜底（魔数命中权重 100、扩展名 1） |
+| 尺寸解析 | 一级 | PNG 读 IHDR；GIF 读逻辑屏幕；JPEG 读 SOF；BMP 读文件头；WebP 支持 VP8 / VP8L / VP8X；TIFF / BigTIFF 读首个 IFD；SVG 读 width/height（含单位换算）或 viewBox，默认 300×150；ICO / CUR 取首个目录项（0 表示 256）；AVIF 读 `ispe` box；PSD 读 26 字节文件头；TGA 读 18 字节文件头；EMF / WMF / PICT 经 core 解析 |
+| 渲染路径 | 一级 | PNG / JPEG / GIF / BMP / WebP / SVG / ICO / CUR / AVIF 经浏览器原生 `<img>` 解码；TIFF 经 core `decodeTiff` + `rasterToCanvas`；PSD / TGA 经插件内解码器 + `rasterToCanvas`；EMF / WMF 经 core `renderMetafileToCanvas`；PICT 经 core `renderPictToCanvas`（未识别记录沿用 `metafile.record` / `pict.opcode` 告警） |
+| PSD 解码 | 二级（近似） | 仅解码合成图（合并图层），不解析图层与图层效果；支持 8/16 位（16 位取高字节）、RGB / 灰度 / CMYK（CMYK 按 `(255-c)*(255-k)/255` 近似转 RGB）、无压缩与 RLE（PackBits）；ZIP 压缩的合成图（压缩方式 2/3）不支持，显示错误文案并告警 `image.decode`；像素总量上限 64×1024×1024 |
+| TGA 解码 | 一级 | 支持未压缩与 RLE 的真彩（15/16/24/32 位）、灰度（8/16 位）、颜色表（8 位索引，15/16/24/32 位表项）图像；按文件头 descriptor 处理上下 / 左右原点翻转；像素总量上限 64×1024×1024；损坏或截断数据返回失败并告警 `image.decode` |
 | 交互与信息栏 | — | 信息栏显示「格式 · 宽 × 高」；默认缩放动态判定（移动端或 PC 下图片宽或高超渲染区域 1.5 倍时默认适应窗口，否则 100%）；缩放「适应窗口」与 25%–400% 预设；旋转 90°；双击切换适应 / 100%；键盘 `+`/`-`/`0`/`1`/`R`；ResizeObserver 适配；`destroy` 清理 DOM 与监听 |
 | 解码失败 | — | 原生解码失败、无可用地址或 core 解码/光栅化失败时显示错误文案并提示 `image.decode` |
 
@@ -219,7 +235,7 @@
 
 | 元素 | 支持度 | 说明 |
 |---|---|---|
-| 格式识别 | 一级 | 魔数优先（ZIP `PK\x03\x04`、RAR `Rar!\x1a\x07`、GZIP `1f 8b`、TAR ustar 魔数或首块校验和；7z 魔数权重 100 但仅返回不支持占位，原因见「7z」行），含 OOXML 条目的 ZIP 返回 0 交由 Office 插件；扩展名兜底（zip / rar / tar / gz / tgz 权重 1） |
+| 格式识别 | 一级 | 魔数优先（ZIP `PK\x03\x04`、RAR `Rar!\x1a\x07`、GZIP `1f 8b`、TAR ustar 魔数或首块校验和；7z 魔数权重 100 但仅返回不支持占位，原因见「7z」行），含 OOXML 条目的 ZIP 返回 0 交由 Office 插件（含 `xl/workbook.bin` 的 xlsb 不视为可解析的 OOXML，仍按 ZIP 归档浏览）；ZIP 魔数权重 90（低于 epub / ofd / odf / xps / xmind 等 ZIP 容器专用格式的 100，确保专用插件按内部结构优先胜出）；扩展名兜底（zip / rar / tar / gz / tgz 权重 1） |
 | ZIP | 一级 | core `ZipArchive` 读取中央目录，按条目按需解压 stored / deflate（method 0/8）；文件名支持 UTF-8，未设置 UTF-8 标志位时先严格 UTF-8 再回退 GBK；加密条目在树中标记“加密”且点击提示不支持；ZIP64、其他压缩算法与加密 ZIP 解压不支持 |
 | RAR | 一级（解压） | `node-unrar-js`（MIT，内联由官方 unRAR 6.1.7 编译的 WASM，仅用于解压）列出条目并按名称抽取；RAR4 / RAR5 常规压缩包；分卷 RAR 抛 `UNSUPPORTED_FORMAT`，头部加密抛 `ENCRYPTED`，条目加密标记并在点击时提示不支持 |
 | TAR | 一级 | 自研解析：支持 ustar prefix（155 字节前缀）、GNU longname（`L`）与 PAX path（`x`）长路径；校验每块 checksum（有符号/无符号两种口径）；链接/设备等特殊条目仅列名不持有数据；校验失败抛 `CORRUPT` |
@@ -235,8 +251,8 @@
 | 元素 | 支持度 | 说明 |
 |---|---|---|
 | 内容识别与编码 | 一级 | 先按文件头魔数排除二进制（PNG / JPEG / GIF / ZIP / RAR / GZIP / 7z / XZ / OLE2 / ELF / PDF / SQLite / 音频视频等），再按 BOM 识别 UTF-8 / UTF-16LE / UTF-16BE，检查前 1KB 是否含 NUL 或异常控制字节，随后严格 UTF-8 解码、失败回退 GBK；空文件按 UTF-8 文本处理；确认不是文本时抛 `UNSUPPORTED_FORMAT` |
-| 语言识别 | 一级 | 特殊文件名（Dockerfile* / Makefile / GNUmakefile / `.bashrc` / `.zshrc` / `.profile` / `.env*` / `.editorconfig` / `.npmrc` / `.gitconfig` / Rakefile / Gemfile / Vagrantfile / Jenkinsfile* 等）优先；其次扩展名映射（ini / cfg / conf / properties / toml、json / jsonc / json5 / geojson、sql、log、txt / tsv 等纯文本，以及常见编程语言、脚本、样式与标记后缀）；未知后缀或纯文本后缀按内容嗅探 shebang、XML/HTML、JSON、日志头与 INI 形态 |
-| 语法高亮 | 一级 | 按行分词且 token 不重叠：JavaScript / TypeScript / Java / Kotlin / Groovy / Python / Go / Rust / C / C++ / C# / PHP / Ruby / Shell / PowerShell / Batch / VB / Swift / Dart / Scala / Lua / R / Perl、SQL（大小写不敏感）、INI（节 / 键 / 值 / 行内注释）、JSON（键与字符串值区分）、日志（级别词与时间戳）、CSS、HTML/XML、YAML、Markdown、Dockerfile、Makefile；所有文本以 `textContent` / 文本节点写入 DOM，不解析 HTML；样式通过 `<style id="openloom-fileviewer-text-style">` 幂等注入 |
+| 语言识别 | 一级 | 特殊文件名（Dockerfile* / Makefile / GNUmakefile / CMakeLists.txt / `.gitignore` / `.dockerignore` / `.npmignore` / `.eslintignore` / `.prettierignore` / `.bashrc` / `.zshrc` / `.profile` / `.env*` / `.editorconfig` / `.npmrc` / `.gitconfig` / Rakefile / Gemfile / Vagrantfile / Jenkinsfile* 等）优先；其次扩展名映射（ini / cfg / conf / properties / toml / reg、json / jsonc / json5 / geojson、sql、log、txt / tsv 等纯文本，以及常见编程语言、脚本、样式与标记后缀，含 cmake / terraform(tf/tfvars/hcl) / protobuf(proto) / graphql(graphql/gql) / nix / zig / solidity(sol) / asm(asm/s/nasm) / bzl）；未知后缀或纯文本后缀按内容嗅探 shebang、XML/HTML、JSON、日志头与 INI 形态 |
+| 语法高亮 | 一级 | 按行分词且 token 不重叠：JavaScript / TypeScript / Java / Kotlin / Groovy / Python / Go / Rust / C / C++ / C# / PHP / Ruby / Shell / PowerShell / Batch / VB / Swift / Dart / Scala / Lua / R / Perl / CMake / Terraform (HCL) / Protobuf / GraphQL / Nix / Zig / Solidity / Assembly、SQL（大小写不敏感）、INI（节 / 键 / 值 / 行内注释）、JSON（键与字符串值区分）、日志（级别词与时间戳）、CSS、HTML/XML、YAML、Markdown、Dockerfile、Makefile；所有文本以 `textContent` / 文本节点写入 DOM，不解析 HTML；样式通过 `<style id="openloom-fileviewer-text-style">` 幂等注入 |
 | JSON 美化 | 一级 | 合法 JSON 在未截断且长度不超过 `TEXT_JSON_PRETTY_MAX_CHARS`（4MB）时以 2 空格缩进美化后高亮展示，工具栏标注“已美化”；超过 4MB、被截断或解析失败时保留原文并触发 `text.json` 告警，解析失败显示“JSON 解析失败”降级横幅；空 JSON 不报错也不美化 |
 | 日志级别高亮 | 一级 | 兼容 openloom 日志格式（头行 `LEVEL  YYYY-MM-DD HH:mm:ss.SSS #pid ...`，消息在下一行，ERROR 后接异常堆栈续行）、`[时间戳] [LEVEL]`、`时间戳 LEVEL` 与行首 `LEVEL:` / `LEVEL `；逐行预计算级别，续行与堆栈继承最近一条日志头级别；WARN 行橙色、ERROR 行红色，整行底色 + 左边框 + 文字色与级别词多重区分；内容嗅探要求级别词大写，避免把普通英文句子误判为日志 |
 | 大文本渲染 | 一级 | 解析阶段按 `Limits.maxTextBytes`（默认 16MB）截断，UTF-16 保持偶数字节并去末尾不完整字符、尽量对齐行尾，触发 `text.truncated` 告警，工具栏显示语言 / 编码 / 行数 / 已截断与实际、总大小；行偏移用 `Uint32Array`、日志行级别用 `Uint8Array`；行数 > 2000 或字符数 > 200000 时启用虚拟滚动，仅渲染可视区及上下 8 行缓冲，滚动经 rAF / setTimeout 节流，超过最大滚动高度时按比例压缩映射；单行超过 2000 字符时截断渲染并提示总字符数 |
@@ -244,6 +260,111 @@
 | 渲染与状态 | — | 工具栏显示语言徽标、编码、行数、大小与“已美化 / 已截断”标记，Markdown 额外提供“原文 / 渲染”切换按钮（图标 + 文字与 `aria-label`，窄屏高度 34px、粗指针 ≥38px）；截断、Markdown 渲染裁剪与 JSON 失败显示横幅；空文件显示“空文件”；`destroy` 清理滚动监听、定时器、`ResizeObserver` 与根节点并幂等 |
 | 内嵌回退 | — | 压缩包等内嵌预览在插件未命中且内容判定为文本（`isProbablyText`）时自动以 `textPlugin` 创建子预览；已由专用插件声明但未命中的非文本后缀不抢占（如 `.svg`）；core 顶层 `OpenLoomFileViewer.open` 对未注册格式仍按既有契约抛 `UNSUPPORTED_FORMAT`，element 与 playground 已注册 `textPlugin` 可直接打开文本文件 |
 | 权限与安全 | — | 解析产物为纯字符串与 TypedArray（可结构化克隆，Worker 中执行）；渲染全程不拼接 HTML，不创建脚本或外部资源节点（Markdown 图片只渲染占位，不创建 `img`，不自动请求远程资源） |
+
+## 邮件（plugin-email）
+
+| 元素 | 支持度 | 说明 |
+|---|---|---|
+| 格式识别 | 一级 | 头部特征嗅探（`From:` / `To:` / `Subject:` / `MIME-Version:` / `Content-Type:` 等）权重 80，`eml` 扩展名兜底权重 1 |
+| MIME 解析 | 一级 | 头部折行展开与 RFC 2047 编码字解码；multipart 递归（嵌套超限提示 `email.mime_depth`，缺少 boundary 或结束分隔符等异常提示 `email.mime`）；base64 / quoted-printable 传输编码解码（异常提示 `email.transfer_encoding`）；字符集解码依赖 `TextDecoder` |
+| 信头与正文 | 一级 | 信头卡片展示实际存在的发件人 / 收件人 / 抄送 / 密送 / 主题 / 日期；HTML 正文放入禁用脚本与外部资源的沙箱 iframe（`default-src 'none'; img-src data:; style-src 'unsafe-inline'`）展示，纯文本正文按文本渲染；`cid:` 内嵌图片转为 data URL（单图 ≤ 2MB）；正文超限提示 `email.body_limit` |
+| 附件 | 一级 | 附件列表展示文件名、类型与大小并提供下载入口；单附件 ≤ 20MB、合计 ≤ 50MB，超限提示 `email.attachment_limit`；内嵌 `cid:` 图片引用缺失或无法转换时提示 `email.asset` |
+| 交互与状态 | — | 只读邮件视图，无回复 / 编辑；解析产物为纯数据模型（Worker 可执行）；`destroy` 清理 DOM 与监听 |
+
+## 笔记本（plugin-notebook）
+
+| 元素 | 支持度 | 说明 |
+|---|---|---|
+| 格式识别 | 一级 | JSON 内容校验为 notebook 结构（`cells` 数组等）权重 100，`ipynb` 扩展名兜底权重 1 |
+| 单元格 | 一级 | 按顺序展示 Markdown / 代码 / 原始单元格；Markdown 复用 core `renderMarkdownToElement`；代码按语言标签复用 core 按行高亮（未支持的语言回退纯文本）；非对象单元格跳过、未知类型按原始内容展示，提示 `notebook.cell` |
+| 输出 | 一级 | 支持 stream / execute_result / display_data / error 输出：文本输出按纯文本展示，`image/png` / `image/jpeg` 经 `host.assets` 懒加载，`text/html` 降级为纯文本；单输出与总输出 20MB 上限，单输出文本最多 20 万字符、最多 5000 行、单行最多 2000 字符，超限提示 `notebook.output`；单元格 / 输出总数超限提示 `notebook.limit` |
+| 资源与交互 | — | 图片输出缺少数据或无法生成地址时显示占位并提示 `notebook.asset`；只读展示，不支持编辑与执行；`destroy` 清理 DOM 与监听 |
+
+## 音视频（plugin-media）
+
+| 元素 | 支持度 | 说明 |
+|---|---|---|
+| 格式识别 | 一级 | 魔数与容器嗅探（MPEG 帧同步、ADTS、RIFF、OggS、fLaC、`ftyp`、EBML 等）权重 100，扩展名兜底权重 1 |
+| 播放 | — | 浏览器原生 `<audio>` / `<video>` 播放器（带原生控件，设置 `controlslist="nodownload"` 隐藏下载按钮，不自动播放）；容器与编码的解码能力取决于浏览器与系统；无法解码或加载失败时显示可读提示并告警 `media.decode`（不提供下载入口）；对象 URL 经 `host.assets` 管理并在销毁时释放 |
+
+## OFD（plugin-ofd）
+
+| 元素 | 支持度 | 说明 |
+|---|---|---|
+| 格式识别 | 一级 | ZIP 容器内存在 `OFD.xml`（含子目录）权重 100，`ofd` 扩展名兜底权重 1 |
+| 包结构解析 | 一级 | OFD.xml / Document.xml / 资源（字体、多介质、颜色空间）/ 页面区域与对象（Path / Text / Image）解析；页面尺寸、坐标、线宽、字号以毫米为单位按 96dpi（1mm = 96 / 25.4 px）换算；结构异常提示 `ofd.structure` |
+| 路径与变换 | 二级（近似） | CTM / 边界矩阵变换近似（无法解析提示 `ofd.transform`）；无法解析的路径数据跳过并提示 `ofd.path`；嵌入字体不还原、按系统字体近似（`ofd.font`）；模板页不展开（`ofd.template`） |
+| 图片 | 一级 | 内嵌图片按 MIME 解码后以 Canvas 绘制；缺失 / 损坏 / 超过 20MB 上限跳过并提示 `ofd.image` |
+| 分页与限额 | — | 最多 500 页、每页最多 5000 个对象，超出截断并提示 `ofd.limit`；Canvas 单页物理像素超 2400 万时降低绘制精度（`ofd.canvas`）；单页渲染异常显示空白页并提示 `ofd.page`；工具栏翻页与缩放（25%–400%、Ctrl+滚轮） |
+
+## XPS / OpenXPS（plugin-xps）
+
+| 元素 | 支持度 | 说明 |
+|---|---|---|
+| 格式识别 | 一级 | OPC 签名（`_rels/.rels` 且有 `.fdseq` / `.fpage`，或存在 `FixedDocumentSequence.fdseq` / `.fpage`）权重 100，`xps` / `oxps` 扩展名兜底权重 1 |
+| 包结构解析 | 一级 | FixedDocumentSequence → FixedDocument → FixedPage 导航，解析 WPF 路径、画刷颜色、矩阵变换与 Glyphs 文本；OPC / 文档结构异常提示 `xps.structure` |
+| 路径与文本 | 二级（近似） | Canvas 单页绘制路径与文本图元；文本按系统字体近似、不使用嵌入字形（提示 `xps.glyphs`）；无法解析的路径数据跳过（`xps.path`）；未支持的 XPS 特性（图像、资源引用、裁剪、复杂变换等）跳过并提示 `xps.unsupported` |
+| 限额与渲染 | — | 最多 500 页、每页最多 5000 个元素、嵌套深度受限，超出截断提示 `xps.limit`；画布像素超限降低渲染分辨率（`xps.canvas_limit`）；无法创建画布或渲染异常显示占位 / 空白页并提示 `xps.render_failed`；工具栏翻页、页码跳转与缩放 30%–400% |
+
+## SQLite（plugin-sqlite）
+
+| 元素 | 支持度 | 说明 |
+|---|---|---|
+| 格式识别 | 一级 | 文件头魔数 `SQLite format 3\0` 权重 100，`sqlite` / `sqlite3` / `db` / `s3db` 扩展名兜底权重 1 |
+| 结构解析 | 一级 | 纯 JS 只读解析：读取数据库头（页大小、文本编码）、`sqlite_master` 表结构（最多 100 张表、master 最多 5000 行），解析用户表 B-tree 记录与溢出页；UTF-8 / UTF-16 编码解码；列定义无法解析时按记录列数显示列名（`sqlite.schema`）；缺少有效根页（如虚拟表）跳过并提示 `sqlite.table` |
+| 表数据浏览 | 一级 | 表切换 + 粘性表头表格视图；每页 500 行分页浏览（上一页 / 下一页 / 页码，只渲染当前页，切换表回到第 1 页，单页表隐藏分页控件）；每表最多读取 5000 行（超出提示 `sqlite.truncated`）、单元格最多 2000 字符；全库最多 20000 行、累计读取页数与单条记录负载受限，超出提示 `sqlite.limit` 并停止 / 跳过；`WITHOUT ROWID` 表跳过 |
+| 边界 | — | 仅只读展示表数据，不展示视图 / 索引 / 触发器，不执行 SQL，不支持写操作；`destroy` 清理 DOM 与监听 |
+
+## OpenDocument（plugin-odf）
+
+| 元素 | 支持度 | 说明 |
+|---|---|---|
+| 格式识别 | 一级 | `mimetype` 条目前缀 `application/vnd.oasis.opendocument.` 权重 100（按子类型区分 ods / odp / odt），`odt` / `ods` / `odp` 扩展名兜底权重 1 |
+| 内容解析 | 一级 | 解析 `content.xml`：ODT 正文块（标题、段落、列表、表格、图片等基础结构）；ODS 工作表矩阵（多工作表、重复行列展开）；ODP 幻灯片页面文本与元素；结构异常提示 `odf.structure` |
+| 渲染 | 二级（近似） | ODT 纸张式 DOM 排版 / ODS 网格表格 / ODP 幻灯片卡片；复杂样式继承、页眉页脚、批注、嵌入对象等简化或跳过；渲染异常提示 `odf.render` |
+| 限额 | — | 文本段 20 万字符、文本块 5000、列表条目 1000、表格 1000×200、工作表 64 张 / 每表 2000×200 且总单元格 50 万、幻灯片 200 页等上限，超出截断并提示 `odf.limit` |
+
+## EPUB（plugin-epub）
+
+| 元素 | 支持度 | 说明 |
+|---|---|---|
+| 格式识别 | 一级 | `application/epub+zip` mimetype 或 OPF 结构（`META-INF/container.xml` + `.opf`）权重 100，`epub` 扩展名兜底权重 1 |
+| 元数据与目录 | 一级 | 读取 OPF metadata（标题 / 作者 / 语言等）、manifest 与 spine；章节下拉切换与“上一章 / 下一章”导航；spine 引用的 manifest 项缺失提示 `epub.spine`，章节文件不存在提示 `epub.chapter` |
+| 章节渲染 | 二级（近似） | XHTML 章节按标签白名单（标题 / 段落 / 列表 / 引用 / 代码块等）转为 DOM 节点，禁用脚本与事件属性；非严格 XHTML 解析失败时降级为纯文本并提示 `epub.parse`；章节解析失败跳过并提示 `epub.parse`；样式与复杂排版简化 |
+| 图片与限额 | — | 内嵌图片经 `host.assets` 懒加载；单张 ≤ 5MB、总量 ≤ 30MB，超出跳过并提示 `epub.image_limit`；图片缺失 / 损坏 / 解码失败提示 `epub.image`；章节节点数或文本长度超限截断并提示 `epub.limit` |
+
+## 可执行与字节码（plugin-binary）
+
+| 元素 | 支持度 | 说明 |
+|---|---|---|
+| 格式识别 | 一级 | 魔数嗅探（PE 的 `MZ` + `PE\0\0`、ELF、Mach-O、WASM 的 `\0asm`、Java Class 的 `CAFEBABE`）权重 100；`exe` / `dll` / `so` / `dylib` / `wasm` / `class` / `sys` / `ocx` / `node` 扩展名兜底权重 1 |
+| 头信息解析 | 一级 | 解析文件类型、架构、位数、大小、入口点等基本信息，PE / ELF / Mach-O 的段 / 节清单，PE 导入表（最多 50 个 DLL）、节表（最多 20 节）与版本信息，WASM 段统计与 Class 基础结构信息；PE / WASM 头或结构异常提示 `binary.pe` / `binary.wasm` 并降级展示可读部分 |
+| 渲染与边界 | — | 浅色卡片键值表格 + 可选节表 / 段清单；仅静态头信息解析，不执行文件内容、不反汇编；`destroy` 清理 DOM 与监听 |
+
+## 字体（plugin-font）
+
+| 元素 | 支持度 | 说明 |
+|---|---|---|
+| 格式识别 | 一级 | SFNT / WOFF 魔数与表目录嗅探（TTF `00010000` / `true`、OTF `OTTO`、WOFF `wOFF`）权重 100，`ttf` / `otf` / `woff` 扩展名兜底权重 1；解析也支持 TTC 首字体 |
+| 表解析 | 一级 | 读取 name / head / maxp / OS/2 / cmap 表；WOFF 表数据经 fflate 解压；提取字体名称、版本、字重、unitsPerEm、字形数与 Unicode 字符覆盖（最多 5000 码点）；`name` 表缺失或异常提示 `font.name`，`cmap` 解析异常或超限提示 `font.cmap` |
+| 渲染与降级 | — | 元数据卡片 + 可编辑预览文本 + 字符表网格（前 256 字符）；通过 FontFace API 加载预览字体，不支持或加载失败时降级为系统字体并提示 `font.load`；`destroy` 清理字体与监听 |
+
+## 图表（plugin-diagram）
+
+| 元素 | 支持度 | 说明 |
+|---|---|---|
+| 格式识别 | 一级 | XMind ZIP 容器（`content.json` / `content.xml`）权重 100；drawio XML（`mxfile` / `mxGraphModel`）与 Excalidraw JSON（`"excalidraw"`）权重 90；`drawio` / `dio` / `xmind` / `excalidraw` 扩展名兜底权重 1 |
+| 格式解析 | 一级 | drawio（支持压缩 / base64 内容解压）、XMind（节点树布局）、Excalidraw（元素 JSON）统一为页面模型（矩形、椭圆、连线、文字）；节点缺少坐标按网格自动布局（`diagram.layout`），连线缺少有效端点忽略（`diagram.edge`） |
+| 渲染 | 二级（近似） | Canvas 多页绘制；椭圆按外接矩形近似并提示 `diagram.ellipse`；工具栏页面切换、缩放（10%–800%，步进 1.25）与适应窗口；渲染异常提示 `diagram.render` |
+| 限额 | — | 单页最多 2000 个元素、XMind 主题最多 1500 个节点，超出截断并提示 `diagram.limit` |
+
+## 3D 模型（plugin-mesh）
+
+| 元素 | 支持度 | 说明 |
+|---|---|---|
+| 格式识别 | 一级 | GLB（glTF 魔数）权重 100；glTF JSON / 二进制 STL 权重 80；ASCII STL 权重 70；OBJ 权重 60；`obj` / `stl` / `gltf` / `glb` 扩展名兜底权重 1 |
+| 几何解析 | 一级 | OBJ（v / vt / vn / f，多边形三角化，异常语句提示 `mesh.obj`）；STL（二进制 / ASCII，尾部残留顶点提示 `mesh.stl`）；glTF / GLB 仅内嵌 data URI 或 GLB BIN 缓冲（外链资源跳过并提示 `mesh.external`），仅 `TRIANGLES` 图元（其他模式跳过提示 `mesh.mode`），节点变换不应用（提示 `mesh.transform`），图元 / accessor / 索引异常分别提示 `mesh.primitive` / `mesh.accessor` / `mesh.index` |
+| 限额与渲染 | — | 顶点上限 500000、三角面上限 1000000，超出截断并提示 `mesh.data`；主线程原生 WebGL1 交互预览（拖拽旋转、滚轮缩放、双击复位）；无 WebGL 或无法创建上下文时降级为占位提示并告警 `mesh.webgl` |
 
 ## 不适用范围与口径边界
 
@@ -266,7 +387,21 @@
 - **压缩包范围边界**：7z 暂不支持（浏览器端解压需内联体积较大的第三方 WASM 库，变体兼容与许可维护成本高，仅识别魔数并提示不支持）；不支持 ZIP64、非 stored/deflate 的 ZIP 压缩算法、分卷 RAR、加密 ZIP 解压与需密码的 RAR（仅提示不支持）；单文件 GZ 仅保留 GZIP 头部记录的文件名；`tar.gz`/`tgz` 依赖解压后 TAR 识别；包内未被插件认领的文本内容自动回退文本预览，其余不支持类型显示“不支持预览”；压缩包只读浏览，不支持编辑、解压导出或嵌套压缩包的递归展开（包内压缩包可作为普通文件继续预览其目录）。
 - **文本预览边界**：超过 `maxTextBytes`（默认 16MB）的文本被截断展示并告警 `text.truncated`，不提供全文分页加载；单行超过 2000 字符截断渲染并提示总字符数；语法高亮按行独立分词，不维护跨行状态（多行块注释 / 三引号字符串内部按普通文本或行内规则近似）；JSON 超过 4MB 或被截断时不美化，仅按原文高亮；GBK 仅在 UTF-8 失败后回退，其他编码（Big5 / Shift_JIS 等）不保证正确解码；日志级别识别依赖常见头行格式，不含级别的续行沿用上一条头行级别；Markdown 渲染覆盖常见 GFM 子集，不解析原始 HTML、不执行内嵌脚本、不自动加载图片，渲染视图超过 20 万字符时仅展示前部并提示切换原文查看完整内容；Markdown 代码块语言标签映射不到已知语言时按纯文本展示。
 - **CSV 范围边界**：CSV 仅按单个工作表 `Sheet1` 预览，不解析公式、样式与多表；分隔符自动识别范围为 `,` / `\t` / `;` / `|`，编码支持 UTF-8、UTF-16 BOM 与 GBK 回退；无法识别的二进制内容抛 `UNSUPPORTED_FORMAT`。
+- **xlsb 范围边界**：`.xlsb` 为 ZIP 容器内的二进制工作簿（`xl/workbook.bin`），本库不解析二进制单元格结构，仅按压缩包浏览与内嵌预览其他条目；直接交给 excel 插件会明确提示暂不支持。
+- **PSD / TGA 解码边界**：PSD 仅解码合并后的合成图，不解析图层、蒙版与图层效果；支持 8/16 位 RGB / 灰度 / CMYK（CMYK 近似转 RGB）的无压缩与 RLE 合成图，不支持 ZIP 压缩合成图；TGA 支持未压缩与 RLE 的真彩 / 灰度 / 颜色表图像，颜色表的首项索引偏移不参与索引换算，损坏或截断数据按解码失败处理。
 - **RTF 范围边界**：RTF 支持常用排版子集（字体 / 颜色 / 段落与页面设置 / 字符格式 / 基础表格），不支持内嵌图片、嵌入对象、自动编号列表、页眉页脚、脚注尾注、完整样式表继承与域计算；`\pict` 与 `\object` 跳过并分别告警 `rtf.image` / `rtf.object`，其余忽略目标（样式表 / 文档信息 / 页眉页脚等）静默跳过。
+- **邮件边界**：HTML 正文在沙箱 iframe 中展示（CSP `default-src 'none'; img-src data:; style-src 'unsafe-inline'`），禁用脚本、表单提交与外部资源加载，仅在 `cid:` 引用内嵌图片转为 data URL；字符集解码依赖浏览器 `TextDecoder`；MIME 嵌套、结构异常与正文 / 附件超限按告警码降级；附件仅提供下载入口，不内嵌预览。
+- **笔记本边界**：仅展示单元格 Markdown / 代码 / 输出，不执行代码、不支持编辑；只保留 stream / text / error / image 输出，`text/html` 降级为纯文本，其他输出类型忽略；单输出与总输出 20MB、20 万字符 / 5000 行 / 单行 2000 字符及总数限额；代码高亮按 core 已支持语言，未覆盖语言回退纯文本。
+- **音视频边界**：使用浏览器原生 `<audio>` / `<video>` 播放控件（`controlslist="nodownload"` 隐藏下载按钮），容器与编码是否可播取决于浏览器与系统编解码器；不提供转码、波形 / 缩略图、字幕解析或播放列表；不自动播放。
+- **OFD 范围边界**：CTM / 边界矩阵、嵌入字体、路径与模板页按近似或跳过处理（`ofd.transform` / `ofd.font` / `ofd.path` / `ofd.template`）；渐变、裁剪等复杂效果简化；最多 500 页、每页 5000 个对象、单图 20MB 上限。
+- **XPS 范围边界**：仅解析路径、文本与基础画刷，文本按系统字体近似（不还原嵌入字形）；图像、ResourceDictionary、裁剪与部分变换等未支持特性跳过并提示 `xps.unsupported`；不支持 ZIP64 与加密包；最多 500 页、每页 5000 个元素。
+- **SQLite 范围边界**：仅只读展示表数据，不展示视图 / 索引 / 触发器，不执行 SQL；`WITHOUT ROWID` 表跳过；每表最多读取 5000 行并按每页 500 行分页展示（只渲染当前页）、单元格 2000 字符、最多 100 张表、master 5000 行、全库 20000 行与累计读取页数限额；非 SQLite / 损坏文件按错误码抛出（`UNSUPPORTED_FORMAT` / `CORRUPT`）。
+- **OpenDocument 范围边界**：按 `mimetype` 识别文档类型、缺失时按扩展名兜底；仅解析 `content.xml` 的正文块 / 工作表矩阵 / 幻灯片文本与基础结构，不还原完整样式继承、页眉页脚、批注与嵌入对象；各项数量超限截断并告警。
+- **EPUB 范围边界**：仅渲染 spine 指向的白名单章节，XHTML 按标签白名单简化（不加载脚本、外部样式与远程资源）；内嵌图片单张 5MB / 总量 30MB 上限；不解析 DRM 加密书籍与复杂媒体叠层。
+- **可执行与字节码范围边界**：仅静态解析文件头、节 / 段、导入表与基础信息，不执行、不反汇编、不解析调试符号；节表最多 20 节、PE 导入 DLL 最多 50 个；PE / WASM 异常按告警码降级展示可读部分。
+- **字体范围边界**：仅解析基础表（name / head / maxp / OS/2 / cmap），WOFF 表数据经 fflate 解压；码点上限 5000、字符表展示前 256 字符；预览字体依赖 FontFace API，不支持或加载失败时降级系统字体并告警。
+- **图表范围边界**：覆盖 drawio / XMind / Excalidraw 的矩形、椭圆、连线与文字等基础元素；椭圆按外接矩形近似、未识别的样式 / 图标 / 图片元素跳过；单页 2000 元素、XMind 主题 1500 节点上限。
+- **3D 模型范围边界**：glTF 仅支持 data URI 或 GLB 内嵌二进制缓冲，不加载外部资源；仅渲染 `TRIANGLES` 图元，不应用节点变换、不解析材质 / 贴图 / 动画；WebGL1 不可用时降级占位提示；顶点 50 万 / 三角面 100 万上限。
 
 ## 浏览器兼容与移动端
 
@@ -284,7 +419,7 @@
 | 拦截横向滑动到边缘后的浏览器默认手势（避免 Android Chrome 右滑返回上一页） | ✅ | ✅ | ✅ | ✅ | ✅ | —（内嵌子预览继承对应插件能力） | — |
 | 缩放方式 | 原生双向滚动（暂无缩放手势/控件） | 默认动态（移动端或 PC 下内容超渲染区域 1.5 倍时适应窗口，否则 100%）+ 工具栏缩放（适应窗口 / 固定比例） | 默认动态（同上）+ 工具栏缩放（适应窗口 / 固定比例） | 默认动态（同上，96dpi 换算）+ 工具栏缩放（适应窗口 / 50%–300%） | 默认动态（移动端或 PC 下图片超渲染区域 1.5 倍时适应窗口，否则 100%）/ 预设缩放 + 工具栏缩放（25%–400%） | 目录树原生双向滚动（无缩放；内嵌子预览继承对应插件缩放能力） | 原生纵向滚动（行内过长截断，无缩放；Markdown 可在渲染视图与原文间切换） |
 
-playground 在 ≤820px 下改为纵向布局、查看区固定视口高度，≤480px 进一步收紧品牌区与按钮尺寸；playground 生产构建会把各插件已构建的 `dist/worker.js` 输出为 `assets/worker-<插件>.js` 并改写对应引用，因此需先完成 `pnpm build` 再 `pnpm --filter playground build`。已在桌面 Chrome 移动模拟视口（390×844，触控与 DPR 模拟）下实测上述行为，真机与其他内核未逐一实测。`@open-loom.com/fileviewer-element` 因动态 `import()` 懒加载插件，Firefox 最低 67+。压缩包插件窄屏（≤640px）下改为上下布局（左侧目录树占 38% 高度、右侧预览在下），触控粗指针下树节点最小高度 40px。未纳入一级范围：表格触控缩放（pinch-zoom）与缩放控件、移动端真机专项测试。
+playground 在 ≤820px 下改为纵向布局、查看区固定视口高度，≤480px 进一步收紧品牌区与按钮尺寸；playground 生产构建会把各插件已构建的 `dist/worker.js` 输出为 `assets/worker-<插件>.js` 并改写对应引用，因此需先完成 `pnpm build` 再 `pnpm --filter playground build`。已在桌面 Chrome 移动模拟视口（390×844，触控与 DPR 模拟）下实测上述行为，真机与其他内核未逐一实测。`@open-loom.com/fileviewer-element` 因动态 `import()` 懒加载插件，Firefox 最低 67+。压缩包插件窄屏（≤640px）下改为上下布局（左侧目录树占 38% 高度、右侧预览在下），触控粗指针下树节点最小高度 40px。新增的 12 个插件（email / notebook / media / ofd / xps / sqlite / odf / epub / binary / font / diagram / mesh）均提供窄屏（≤640px）样式收紧与面板惯性滚动（`-webkit-overflow-scrolling: touch`），多数带 `pointer: coarse` 触控热区放大规则（binary / mesh 除外）；ofd / xps 提供 Canvas 分页与缩放工具栏，diagram 提供多页切换与缩放工具栏，mesh 提供拖拽旋转、滚轮缩放与双击复位。未纳入一级范围：表格触控缩放（pinch-zoom）与缩放控件、移动端真机专项测试。
 
 ## 容错告警码清单
 
@@ -320,6 +455,66 @@ playground 在 ≤820px 下改为纵向布局、查看区固定视口高度，�
 | `pdf.xobject` | PDF 引用的 XObject 资源缺失被跳过 |
 | `pdf.shading` | PDF 渐变的着色类型或渐变函数类型不受支持被跳过 |
 | `pdf.image` | PDF 图像不支持位深 / 编码 / 颜色空间近似或跳过、尺寸过大或总量超限跳过、解码失败，以及渲染阶段页面图像数据不完整 / 解码失败 / 无法创建地址时跳过 |
-| `image.decode` | 独立图片解码失败（原生加载失败、无可用地址或 TIFF / EMF / WMF / PICT 解码失败）时显示错误文案 |
+| `image.decode` | 独立图片解码失败（原生加载失败、无可用地址或 TIFF / EMF / WMF / PICT / PSD / TGA 解码失败）时显示错误文案 |
 | `text.truncated` | 文本大小超过 `maxTextBytes`（默认 16MB）被截断展示（UTF-16 保持偶数字节并尽量对齐行边界），工具栏标注“已截断” |
 | `text.json` | JSON 解析失败（保留原文并显示降级横幅），或超过 4MB / 被截断而跳过美化 |
+| `email.mime_depth` | MIME multipart 嵌套超过深度上限，忽略后续内容 |
+| `email.mime` | multipart 缺少 boundary 或结束分隔符等结构异常，按纯文本 / 现有内容容错解析 |
+| `email.transfer_encoding` | base64 / quoted-printable 传输编码解码异常，按容错结果展示 |
+| `email.body_limit` | 邮件正文超过大小上限被截断 |
+| `email.attachment_limit` | 单个附件超过 20MB 或附件合计超过 50MB 被忽略 |
+| `email.asset` | 内嵌 `cid:` 图片引用缺失、超过单图 2MB 上限或无法转为 data URL |
+| `notebook.output` | 输出结构异常，或输出文本超过 20MB / 20 万字符 / 5000 行 / 单行 2000 字符被截断或跳过 |
+| `notebook.cell` | 非对象单元格被忽略，或未知单元格类型按原始内容展示 |
+| `notebook.limit` | 单元格 / 输出总数超过上限被截断 |
+| `notebook.asset` | 图片输出缺少数据或无法通过 `host.assets` 生成地址 |
+| `media.decode` | 浏览器无法解码或加载媒体文件，显示可读提示 |
+| `ofd.structure` | OFD 包 / XML 结构异常，跳过异常部分 |
+| `ofd.transform` | 对象变换矩阵无法解析，按默认变换近似处理 |
+| `ofd.path` | 路径数据无法解析，跳过该路径 |
+| `ofd.font` | 嵌入字体不可用，按系统字体近似 |
+| `ofd.template` | 模板页绘制不支持，忽略模板页引用 |
+| `ofd.image` | 图片缺失 / 损坏 / 超过 20MB 上限或解码失败，跳过并占位 |
+| `ofd.limit` | 超过 500 页或每页 5000 个对象上限被截断 |
+| `ofd.canvas` | Canvas 单页物理像素超过 2400 万上限，降低绘制精度 |
+| `ofd.page` | 某页渲染异常，显示空白页 |
+| `xps.unsupported` | 不支持的 XPS 元素 / 特性（图像、资源引用、裁剪、复杂变换等）被跳过 |
+| `xps.path` | WPF 路径数据无法解析，跳过该路径 |
+| `xps.glyphs` | Glyphs 文本按系统字体近似绘制，未使用嵌入字体字形 |
+| `xps.limit` | 超过 500 页、每页 5000 个元素或页面元素嵌套过深被截断 |
+| `xps.structure` | OPC / FixedDocument 结构异常 |
+| `xps.canvas_limit` | 页面尺寸较大导致画布像素超限，降低渲染分辨率 |
+| `xps.render_failed` | 当前环境无法创建画布或页面渲染异常，显示占位 / 空白页 |
+| `sqlite.limit` | 表数量（100 张）、master 行数（5000 行）、全库行数（20000 行）、累计读取页数超限，或单条记录负载过大跳过、单元格超过 2000 字符 |
+| `sqlite.truncated` | 单表超过 5000 行上限，仅显示前 5000 行（分页浏览每页 500 行） |
+| `sqlite.table` | 表缺少有效根页（如虚拟表）或表解析失败被跳过 |
+| `sqlite.schema` | 表列定义无法解析，按记录列数显示列名 |
+| `odf.limit` | 文本段 / 文本块 / 列表条目 / 表格行列 / 单元格总数 / 工作表数量 / 幻灯片页数等超过上限被截断 |
+| `odf.structure` | OpenDocument 包或 `content.xml` 结构异常 |
+| `odf.render` | 渲染阶段异常，降级展示 |
+| `epub.limit` | 章节节点数或文本长度超过上限被截断 |
+| `epub.image` | 内嵌图片缺失、损坏或解码失败 |
+| `epub.image_limit` | 内嵌图片单张超过 5MB 或总量超过 30MB 被跳过 |
+| `epub.parse` | 章节内容非严格 XHTML 降级纯文本，或章节解析失败被跳过 |
+| `epub.spine` | spine 引用的 manifest 项不存在被跳过 |
+| `epub.chapter` | 章节文件在压缩包中不存在被跳过 |
+| `binary.pe` | PE 头 / 节表 / 导入表等解析异常，降级展示可读部分 |
+| `binary.wasm` | WASM 段解析异常，降级展示可读部分 |
+| `font.name` | `name` 表缺失或解析异常 |
+| `font.cmap` | `cmap` 表解析异常，或码点数量超过 5000 上限被截断 |
+| `font.load` | FontFace API 不支持或预览字体加载失败，降级为系统字体 |
+| `diagram.limit` | 单页超过 2000 个元素或 XMind 主题超过 1500 个节点被截断 |
+| `diagram.layout` | 节点缺少坐标信息，按网格自动布局 |
+| `diagram.edge` | 部分连线缺少有效端点被忽略 |
+| `diagram.ellipse` | 椭圆按外接矩形近似绘制 |
+| `diagram.render` | 图表渲染异常或画布超限 |
+| `mesh.obj` | OBJ 顶点 / 面语句异常被跳过 |
+| `mesh.stl` | STL 存在顶点数不足 3 的三角面，忽略尾部残留顶点 |
+| `mesh.data` | 顶点 / 三角面超过上限被截断，或 buffer 的 data URI 无法解码 |
+| `mesh.external` | glTF 引用外部资源（非 data URI / GLB 内嵌 BIN）被跳过 |
+| `mesh.transform` | glTF 节点变换（平移 / 旋转 / 缩放 / 矩阵）被忽略，仅显示原始几何 |
+| `mesh.mode` | glTF 存在非 `TRIANGLES`（mode 非 4）图元被跳过 |
+| `mesh.primitive` | glTF 图元缺少 POSITION 属性被跳过，或索引 / 顶点数量不是 3 的倍数忽略尾部 |
+| `mesh.accessor` | glTF accessor / bufferView 解析异常被跳过 |
+| `mesh.index` | glTF 索引数据异常或越界被跳过 |
+| `mesh.webgl` | WebGL 不可用、无法创建上下文或顶点数超过上限，降级为占位提示 |
