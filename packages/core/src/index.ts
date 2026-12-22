@@ -221,19 +221,23 @@ export type {
   ImageQuad
 } from "./render/imagePreview";
 
-// 图表引擎（DrawingML ChartSpace 解析 + Canvas 绘制）
+// 图表引擎（DrawingML ChartSpace 解析 + Canvas/SVG 绘制）
 export { parseChartSpace, clearChartIssue, DEFAULT_THEME_COLORS } from "./chart/parse";
 export type {
   ChartKind,
   ChartIssue,
   ChartSeriesRef,
   ChartSeries,
+  ChartDataLabel,
+  ChartLabelStyle,
+  ChartLabelOptions,
   ChartAxisSpec,
   ChartLegendSpec,
   ChartSpec,
   ChartParseOptions
 } from "./chart/parse";
 export { paintChart, formatChartNumber, DEFAULT_CHART_PALETTE } from "./chart/paint";
+export { paintChartSvg } from "./chart/svg";
 
 // Worker 协议与运行时
 export { serveWorker } from "./worker/runtime";

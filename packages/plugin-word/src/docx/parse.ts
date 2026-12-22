@@ -245,6 +245,30 @@ function resolveThemeColor(name: string, theme: Record<string, string>): string 
   return theme[key];
 }
 
+/** 读取 DrawingML 颜色子元素的变换（lumMod/lumOff/tint/shade，均为十万分之一比例） */
+function parseColorTransforms(el: XmlElement): DrawingTransforms | undefined {
+  const out: DrawingTransforms = {};
+  let any = false;
+  for (const ch of el.children) {
+    const val = numOpt(ch.attrLocal("val"));
+    if (val === undefined) continue;
+    if (ch.local === "lumMod") {
+      out.lumMod = val / 100000;
+      any = true;
+    } else if (ch.local === "lumOff") {
+      out.lumOff = val / 100000;
+      any = true;
+    } else if (ch.local === "tint") {
+      out.tint = val / 100000;
+      any = true;
+    } else if (ch.local === "shade") {
+      out.shade = val / 100000;
+      any = true;
+    }
+  }
+  return any ? out : undefined;
+}
+
 /** 解析 Word 颜色元素（w:color 的 val/themeColor、w:shd 的 fill/themeFill、边框的 color/themeColor） */
 function parseWordColor(
   el: XmlElement,
@@ -1159,16 +1183,23 @@ class DocxParser {
     }
   }
 
-  /** 解析 DrawingML 色元素（srgbClr/schemeClr/sysClr 或其容器）→ #rrggbb */
+  /** 解析 DrawingML 色元素（srgbClr/schemeClr/sysClr 或其容器）→ #rrggbb（应用 lumMod/lumOff/tint/shade 变换） */
   private resolveChartColor(el: XmlElement | undefined): string | undefined {
     if (!el) return undefined;
-    if (el.local === "srgbClr" || el.local === "sysClr") {
-      const v = el.attrLocal("val") ?? el.attrLocal("lastClr");
-      return v && /^[0-9a-fA-F]{6}$/.test(v) ? "#" + v.toLowerCase() : undefined;
-    }
-    if (el.local === "schemeClr") {
-      const v = el.attrLocal("val");
-      return v ? resolveThemeColor(v, this.sc.theme) : undefined;
+    if (el.local === "srgbClr" || el.local === "sysClr" || el.local === "schemeClr") {
+      let base: string | undefined;
+      if (el.local === "schemeClr") {
+        const v = el.attrLocal("val");
+        base = v ? resolveThemeColor(v, this.sc.theme) : undefined;
+      } else {
+        const v = el.attrLocal("val") ?? el.attrLocal("lastClr");
+        base = v && /^[0-9a-fA-F]{6}$/.test(v) ? "#" + v.toLowerCase() : undefined;
+      }
+      if (!base) return undefined;
+      const transforms = parseColorTransforms(el);
+      const rgb = hexToRgb(base);
+      if (transforms && rgb) return "#" + rgbToHex(applyDrawingTransforms(rgb, transforms)).toLowerCase();
+      return base;
     }
     const child = el.find("srgbClr") ?? el.find("schemeClr") ?? el.find("sysClr");
     return child ? this.resolveChartColor(child) : undefined;
@@ -1201,7 +1232,14 @@ class DocxParser {
             if (css) colors.push(css.replace(/^#/, "").toUpperCase());
           }
         }
-        if (colors.length > 0) spec.palette = colors;
+        if (colors.length > 0) {
+          // 第二轮浅化变体（tint 0.35）：供扇区/数据点数量超过基础色数时循环取色
+          const lighter = colors.map(hex => {
+            const rgb = hexToRgb("#" + hex);
+            return rgb ? rgbToHex(applyTintShade(rgb, 0.35, null)) : hex;
+          });
+          spec.palette = [...colors, ...lighter];
+        }
       } else {
         const styleEl = findDeep(root, new Set(["chartStyle"])) ?? root;
         const area = styleEl.find("chartArea") ?? findDeep(styleEl, new Set(["chartArea"]));

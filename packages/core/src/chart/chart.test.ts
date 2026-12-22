@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 import { parseChartSpace } from "../chart/parse";
 import type { ChartSpec } from "../chart/parse";
 import { formatChartNumber, paintChart } from "../chart/paint";
+import { paintChartSvg } from "../chart/svg";
 
 const NS = `xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"`;
 
@@ -561,8 +562,8 @@ describe("paintChart 3D 图表", () => {
     };
     const recLine = recordingCtx();
     expect(() => paintChart(recLine.ctx, line3d, 380, 260)).not.toThrow();
-    // 每条折线 1 个深度带填充 + 每点 1 个标记填充
-    expect(countCalls(recLine.calls, "fill")).toBeGreaterThanOrEqual(8);
+    // 每条折线 1 个深度带填充；未显式指定 marker 时不绘制数据标记（与 2D 折线一致）
+    expect(countCalls(recLine.calls, "fill")).toBeGreaterThanOrEqual(2);
     expect(recLine.calls.some(c => c.name === "stroke")).toBe(true);
     expect(recLine.calls.some(c => c.name === "fillText" && c.args[0] === "Q1")).toBe(true);
 
@@ -623,5 +624,338 @@ describe("paintChart 3D 图表", () => {
       120
     );
     expect(recUnknown.calls.some(c => c.name === "fillText" && String(c.args[0]).includes("不支持"))).toBe(true);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 语义标签 / 图表区外框 / 矢量 SVG（阶段 H）
+// ---------------------------------------------------------------------------
+
+const PIE_RICH_XML = `<c:chartSpace ${NS}>
+  <c:spPr>
+    <a:solidFill><a:schemeClr val="bg1"/></a:solidFill>
+    <a:ln w="9525"><a:solidFill><a:schemeClr val="tx1"><a:lumMod val="15000"/><a:lumOff val="85000"/></a:schemeClr></a:solidFill></a:ln>
+  </c:spPr>
+  <c:chart>
+    <c:plotArea>
+      <c:layout><c:manualLayout><c:layoutTarget val="inner"/><c:x val="0.05"/><c:y val="0.08"/><c:w val="0.9"/><c:h val="0.9"/></c:manualLayout></c:layout>
+      <c:pieChart>
+        <c:firstSliceAng val="90"/>
+        <c:ser>
+          <c:dLbls>
+            <c:dLbl><c:idx val="0"/><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:rPr sz="600"/><a:t>甲, 3, 60%</a:t></a:r></a:p></c:rich></c:tx><c:dLblPos val="bestFit"/></c:dLbl>
+            <c:dLbl><c:idx val="1"/><c:tx><c:rich><a:bodyPr/><a:p><a:r><a:rPr sz="600" b="1"/><a:t>乙, 2, 40%</a:t></a:r></a:p></c:rich></c:tx></c:dLbl>
+            <c:showVal val="0"/><c:showCatName val="0"/><c:showPercent val="0"/><c:showLeaderLines val="true"/>
+            <c:dLblPos val="bestFit"/>
+            <c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="600"><a:solidFill><a:schemeClr val="tx1"><a:lumMod val="75000"/><a:lumOff val="25000"/></a:schemeClr></a:solidFill></a:defRPr></a:pPr></a:p></c:txPr>
+            <c:extLst><c:ext uri="leader"><c15:leaderLines xmlns:c15="http://schemas.microsoft.com/office/drawing/2012/chart"><c:spPr><a:ln w="9525"><a:solidFill><a:schemeClr val="tx1"><a:lumMod val="35000"/><a:lumOff val="65000"/></a:schemeClr></a:solidFill></a:ln></c:spPr></c15:leaderLines></c:ext></c:extLst>
+          </c:dLbls>
+          <c:cat><c:strLit><c:ptCount val="2"/><c:pt idx="0"><c:v>甲</c:v></c:pt><c:pt idx="1"><c:v>乙</c:v></c:pt></c:strLit></c:cat>
+          <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>3</c:v></c:pt><c:pt idx="1"><c:v>2</c:v></c:pt></c:numLit></c:val>
+        </c:ser>
+      </c:pieChart>
+    </c:plotArea>
+    <c:legend>
+      <c:legendPos val="t"/>
+      <c:txPr><a:bodyPr/><a:p><a:pPr><a:defRPr sz="600"><a:solidFill><a:schemeClr val="tx1"><a:lumMod val="65000"/><a:lumOff val="35000"/></a:schemeClr></a:solidFill></a:defRPr></a:pPr></a:p></c:txPr>
+    </c:legend>
+  </c:chart>
+</c:chartSpace>`;
+
+describe("parseChartSpace 语义标签与图表区样式", () => {
+  it("解析逐点富文本标签、标签样式/引导线色、图例样式、manualLayout、背景与边框", () => {
+    const spec = parseChartSpace(PIE_RICH_XML);
+    expect(spec.kind).toBe("pie");
+    expect(spec.firstSliceAng).toBe(90);
+    expect(spec.background).toBe("#ffffff");
+    expect(spec.border).toEqual({ color: "D9D9D9", widthPx: 1 });
+    expect(spec.plotLayout).toEqual({ x: 0.05, y: 0.08, w: 0.9, h: 0.9 });
+    expect(spec.legend).toEqual({ position: "t", visible: true, sizePt: 6, color: "595959" });
+
+    const ser = spec.series[0];
+    expect(ser.pointLabels?.[0]).toEqual({ text: "甲, 3, 60%", sizePt: 6, position: "bestFit" });
+    expect(ser.pointLabels?.[1]?.text).toBe("乙, 2, 40%");
+    expect(ser.pointLabels?.[1]?.bold).toBe(true);
+    expect(ser.labelOpts).toEqual({
+      showVal: false,
+      showCatName: false,
+      showPercent: false,
+      showLeaderLines: true,
+      position: "bestFit",
+      sizePt: 6,
+      color: "404040",
+      leaderLineColor: "A6A6A6"
+    });
+    expect(ser.dataLabels).toBe(true);
+  });
+
+  it("plotChart 绘制语义标签与引导线，SVG 输出矢量元素", () => {
+    const base = parseChartSpace(PIE_RICH_XML);
+    const ser = base.series[0];
+    // 加入极小扇区（2%）使其标签落到扇区外并绘制引导线
+    const spec = {
+      ...base,
+      series: [
+        {
+          ...ser,
+          cats: ["甲", "乙", "丙"],
+          values: [60, 38, 2],
+          pointLabels: { ...ser.pointLabels, 2: { text: "丙, 0.1, 2%", sizePt: 6 } }
+        }
+      ]
+    };
+    const rec = recordingCtx();
+    paintChart(rec.ctx, spec, 400, 300);
+    const texts = rec.calls.filter(c => c.name === "fillText").map(c => String(c.args[0])).join(" ");
+    expect(texts).toContain("甲");
+    expect(texts).toContain("乙");
+    expect(countCalls(rec.calls, "stroke")).toBeGreaterThanOrEqual(4);
+
+    const svg = paintChartSvg(spec, 400, 300);
+    expect(svg.startsWith("<svg ")).toBe(true);
+    expect(svg).toContain('width="400"');
+    expect(svg).toContain('height="300"');
+    expect(svg).toContain("<path ");
+    expect(svg).toMatch(/A[\d.]+ [\d.]+ /);
+    expect(svg).toContain('fill="#4472C4"');
+    expect(svg).toContain('stroke="#D9D9D9"');
+    expect(svg).toContain('stroke="#A6A6A6"');
+    expect(svg).toContain('fill="#595959"');
+    expect(svg).toContain('fill="#404040"');
+    expect(svg).toContain(">甲");
+  });
+
+  it("show* 开关合成语义标签文本（无逐点自定义文本时）", () => {
+    const rec = recordingCtx();
+    paintChart(
+      rec.ctx,
+      {
+        kind: "pie",
+        series: [
+          {
+            name: "P",
+            cats: ["甲", "乙"],
+            values: [3, 7],
+            labelOpts: { showCatName: true, showVal: true, showPercent: true, sizePt: 8 }
+          }
+        ]
+      },
+      360,
+      240
+    );
+    const texts = rec.calls.filter(c => c.name === "fillText").map(c => String(c.args[0])).join(" ");
+    expect(texts).toContain("乙");
+    expect(texts).toContain("70%");
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 折线图数据标记（c:marker）
+// ---------------------------------------------------------------------------
+
+const LINE_MARKER_XML = (marker: string): string => `<c:chartSpace ${NS}>
+  <c:chart>
+    <c:plotArea>
+      <c:lineChart>
+        <c:grouping val="standard"/>
+        <c:ser>
+          <c:idx val="0"/><c:order val="0"/>
+          <c:spPr><a:ln w="28575"><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:ln></c:spPr>
+          ${marker}
+          <c:cat><c:strLit><c:ptCount val="3"/><c:pt idx="0"><c:v>1号</c:v></c:pt><c:pt idx="1"><c:v>2号</c:v></c:pt><c:pt idx="2"><c:v>3号</c:v></c:pt></c:strLit></c:cat>
+          <c:val><c:numLit><c:ptCount val="3"/><c:pt idx="0"><c:v>1</c:v></c:pt><c:pt idx="1"><c:v>3</c:v></c:pt><c:pt idx="2"><c:v>2</c:v></c:pt></c:numLit></c:val>
+          <c:smooth val="0"/>
+        </c:ser>
+      </c:lineChart>
+      <c:catAx><c:axId val="1"/><c:axPos val="b"/><c:delete val="0"/></c:catAx>
+      <c:valAx><c:axId val="2"/><c:axPos val="l"/><c:delete val="0"/></c:valAx>
+    </c:plotArea>
+  </c:chart>
+</c:chartSpace>`;
+
+describe("折线图数据标记（c:marker）", () => {
+  it("symbol=none 或未指定 marker 时不绘制数据点，折线仍正常绘制", () => {
+    for (const markerXml of [`<c:marker><c:symbol val="none"/></c:marker>`, ""]) {
+      const spec = parseChartSpace(LINE_MARKER_XML(markerXml));
+      const rec = recordingCtx();
+      paintChart(rec.ctx, spec, 360, 240);
+      expect(countCalls(rec.calls, "arc")).toBe(0);
+      expect(countCalls(rec.calls, "lineTo")).toBeGreaterThan(0);
+    }
+    const noneSpec = parseChartSpace(LINE_MARKER_XML('<c:marker><c:symbol val="none"/></c:marker>'));
+    expect(noneSpec.series[0].marker).toBe("none");
+  });
+
+  it("显式 symbol 非 none 时按 c:size 绘制数据点", () => {
+    const spec = parseChartSpace(LINE_MARKER_XML('<c:marker><c:symbol val="circle"/><c:size val="8"/></c:marker>'));
+    expect(spec.series[0].marker).toBe("circle");
+    expect(spec.series[0].markerSize).toBe(8);
+    const rec = recordingCtx();
+    paintChart(rec.ctx, spec, 360, 240);
+    const arcs = rec.calls.filter(c => c.name === "arc");
+    expect(arcs).toHaveLength(3);
+    // c:size 为直径 pt → 半径 px = 8 * 96 / 72 / 2 ≈ 5.33
+    expect(Number(arcs[0].args[2])).toBeCloseTo((8 * 96) / 72 / 2, 1);
+  });
+});
+
+const LINE_STYLE_XML = `<c:chartSpace ${NS}>
+  <c:chart>
+    <c:plotArea>
+      <c:lineChart>
+        <c:grouping val="standard"/>
+        <c:ser>
+          <c:idx val="0"/><c:order val="0"/>
+          <c:tx><c:v>运行速度</c:v></c:tx>
+          <c:spPr><a:ln w="28575"><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:ln></c:spPr>
+          <c:cat><c:strLit><c:ptCount val="2"/><c:pt idx="0"><c:v>甲</c:v></c:pt><c:pt idx="1"><c:v>乙</c:v></c:pt></c:strLit></c:cat>
+          <c:val><c:numLit><c:ptCount val="2"/><c:pt idx="0"><c:v>1.5</c:v></c:pt><c:pt idx="1"><c:v>3.7</c:v></c:pt></c:numLit></c:val>
+          <c:dLbls><c:delete val="1"/></c:dLbls>
+          <c:smooth val="0"/>
+        </c:ser>
+        <c:dLbls><c:showVal val="0"/><c:showCatName val="0"/><c:showSerName val="0"/><c:showPercent val="0"/><c:showLegendKey val="0"/></c:dLbls>
+      </c:lineChart>
+      <c:catAx><c:axId val="1"/><c:axPos val="b"/><c:delete val="0"/></c:catAx>
+      <c:valAx><c:axId val="2"/><c:axPos val="l"/><c:delete val="0"/></c:valAx>
+    </c:plotArea>
+    <c:legend><c:legendPos val="b"/></c:legend>
+  </c:chart>
+</c:chartSpace>`;
+
+describe("折线图样式（数据标签开关 / 线宽 / 图例符号）", () => {
+  it("系列 dLbls delete=1 时不绘制数据标签，开启时正常绘制", () => {
+    const spec = parseChartSpace(LINE_STYLE_XML);
+    expect(spec.series[0].dataLabels).toBe(false);
+    expect(spec.dataLabels).toBe(false);
+    const rec = recordingCtx();
+    paintChart(rec.ctx, spec, 360, 240);
+    const texts = rec.calls.filter(c => c.name === "fillText").map(c => String(c.args[0]));
+    expect(texts).not.toContain("3.7");
+
+    const onSpec = parseChartSpace(
+      LINE_STYLE_XML.replace('<c:dLbls><c:delete val="1"/></c:dLbls>', "").replace(
+        '<c:showVal val="0"/>',
+        '<c:showVal val="1"/>'
+      )
+    );
+    const recOn = recordingCtx();
+    paintChart(recOn.ctx, onSpec, 360, 240);
+    const textsOn = recOn.calls.filter(c => c.name === "fillText").map(c => String(c.args[0]));
+    expect(textsOn).toContain("3.7");
+  });
+
+  it("解析 spPr/ln 线宽（EMU/9525）并用于折线描边", () => {
+    const spec = parseChartSpace(LINE_STYLE_XML);
+    expect(spec.series[0].lineWidthPx).toBe(3);
+    expect(paintChartSvg(spec, 360, 240)).toContain('stroke="#4472C4" stroke-width="3"');
+  });
+
+  it("折线图图例绘制线段，柱形图图例保持方块", () => {
+    const lineSpec = parseChartSpace(LINE_STYLE_XML);
+    const recLine = recordingCtx();
+    paintChart(recLine.ctx, lineSpec, 360, 240);
+    // 折线图图例不再使用 fillRect 方块
+    expect(countCalls(recLine.calls, "fillRect")).toBe(0);
+    const svg = paintChartSvg(lineSpec, 360, 240);
+    expect(svg).toContain('stroke="#4472C4" stroke-width="2.5"');
+
+    const barSpec = parseChartSpace(BAR_CHART);
+    const recBar = recordingCtx();
+    paintChart(recBar.ctx, barSpec, 360, 240);
+    expect(countCalls(recBar.calls, "fillRect")).toBeGreaterThan(0);
+  });
+});
+
+// ---------------------------------------------------------------------------
+// 折线图自动刻度 / 轴样式 / 类别标签折行（对照 1.docx chart2 的 Word 样式）
+// ---------------------------------------------------------------------------
+
+const LINE_WORD_AXIS_XML = ((): string => {
+  const catPts = Array.from({ length: 32 }, (_, i) =>
+    i % 2 === 0 ? `<c:pt idx="${i}"><c:v>${i + 1}号</c:v></c:pt>` : `<c:pt idx="${i}"/>`
+  ).join("");
+  const valPts = Array.from({ length: 32 }, (_, i) => `<c:pt idx="${i}"><c:v>${i === 13 ? "58" : "0"}</c:v></c:pt>`).join("");
+  const axisTxPr = `<c:txPr><a:bodyPr/><a:lstStyle/><a:p><a:pPr><a:defRPr sz="900" b="0"><a:solidFill><a:schemeClr val="tx1"><a:lumMod val="65000"/><a:lumOff val="35000"/></a:schemeClr></a:solidFill></a:defRPr></a:pPr></a:p></c:txPr>`;
+  return `<c:chartSpace ${NS}>
+    <c:spPr>
+      <a:solidFill><a:schemeClr val="bg1"/></a:solidFill>
+      <a:ln w="9525"><a:solidFill><a:schemeClr val="tx1"><a:lumMod val="15000"/><a:lumOff val="85000"/></a:schemeClr></a:solidFill></a:ln>
+    </c:spPr>
+    <c:chart>
+      <c:plotArea>
+        <c:lineChart>
+          <c:grouping val="standard"/>
+          <c:ser>
+            <c:idx val="0"/><c:order val="0"/>
+            <c:tx><c:v>交通运行速度（公里/小时）</c:v></c:tx>
+            <c:spPr><a:ln w="28575" cap="rnd"><a:solidFill><a:schemeClr val="accent1"/></a:solidFill></a:ln></c:spPr>
+            <c:marker><c:symbol val="none"/></c:marker>
+            <c:dLbls><c:delete val="1"/></c:dLbls>
+            <c:cat><c:strLit><c:ptCount val="32"/>${catPts}</c:strLit></c:cat>
+            <c:val><c:numLit><c:ptCount val="32"/>${valPts}</c:numLit></c:val>
+            <c:smooth val="0"/>
+          </c:ser>
+          <c:axId val="1"/><c:axId val="2"/>
+        </c:lineChart>
+        <c:catAx>
+          <c:axId val="1"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="b"/>
+          <c:spPr><a:noFill/><a:ln w="9525"><a:solidFill><a:schemeClr val="tx1"><a:lumMod val="15000"/><a:lumOff val="85000"/></a:schemeClr></a:solidFill></a:ln></c:spPr>
+          ${axisTxPr}
+          <c:crossAx val="2"/><c:auto val="true"/>
+        </c:catAx>
+        <c:valAx>
+          <c:axId val="2"/><c:scaling><c:orientation val="minMax"/></c:scaling><c:delete val="0"/><c:axPos val="l"/>
+          <c:majorGridlines><c:spPr><a:ln w="9525"><a:solidFill><a:schemeClr val="lt1"><a:lumMod val="90200"/></a:schemeClr></a:solidFill></a:ln></c:spPr></c:majorGridlines>
+          <c:numFmt formatCode="General" sourceLinked="1"/>
+          <c:spPr><a:noFill/><a:ln><a:noFill/></a:ln></c:spPr>
+          ${axisTxPr}
+          <c:crossAx val="1"/>
+        </c:valAx>
+      </c:plotArea>
+      <c:legend><c:legendPos val="b"/>${axisTxPr}</c:legend>
+    </c:chart>
+  </c:chartSpace>`;
+})();
+
+describe("折线图自动刻度与轴样式（Word/WPS chart2）", () => {
+  it("解析轴文字样式、valAx 隐藏轴线、catAx 轴线与网格线颜色、图例样式", () => {
+    const spec = parseChartSpace(LINE_WORD_AXIS_XML);
+    expect(spec.yAxis?.noLine).toBe(true);
+    expect(spec.yAxis?.lineColor).toBeUndefined();
+    expect(spec.xAxis?.noLine).toBeUndefined();
+    expect(spec.xAxis?.lineColor).toBe("D9D9D9");
+    expect(spec.xAxis?.style).toEqual({ sizePt: 9, color: "595959", bold: false });
+    expect(spec.yAxis?.style).toEqual({ sizePt: 9, color: "595959", bold: false });
+    expect(spec.yAxis?.gridColor).toBe("E6E6E6");
+    expect(spec.legend).toEqual({ position: "b", visible: true, sizePt: 9, color: "595959" });
+  });
+
+  it("自动 Y 轴 0..58 取上限 70、步长 10；X 轴标签两行并跳过空类目；数据标签关闭", () => {
+    const spec = parseChartSpace(LINE_WORD_AXIS_XML);
+    const rec = recordingCtx();
+    paintChart(rec.ctx, spec, 600, 360);
+    const texts = rec.calls.filter(c => c.name === "fillText").map(c => String(c.args[0]));
+    for (const t of ["0", "10", "20", "30", "40", "50", "60", "70"]) expect(texts).toContain(t);
+    expect(texts).not.toContain("80");
+    expect(texts).not.toContain("58");
+    // "1号" 在窄槽内折为两行（"1" / "号"），空类目不生成序号标签
+    expect(texts).toContain("1");
+    expect(texts).toContain("号");
+    expect(texts).toContain("31");
+    expect(texts).not.toContain("1号");
+    expect(texts).not.toContain("2号");
+    expect(texts).not.toContain("2");
+  });
+
+  it("SVG 输出应用 9pt 灰色文字、隐藏的 valAx 轴线与可见的 catAx/网格线颜色", () => {
+    const spec = parseChartSpace(LINE_WORD_AXIS_XML);
+    const svg = paintChartSvg(spec, 600, 360);
+    expect(svg).toContain('stroke="#4472C4" stroke-width="3"');
+    expect(svg).toContain('stroke="#D9D9D9"');
+    expect(svg).toContain('stroke="#E6E6E6"');
+    expect(svg).toContain('fill="#595959"');
+    expect(svg).toContain('fill="#ffffff"');
+    expect(svg).toContain('font-size="12"');
+    expect(svg).toContain(">交通运行速度（公里/小时）</text>");
   });
 });

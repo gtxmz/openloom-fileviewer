@@ -2,7 +2,7 @@
 
 import { measureText, wrapText, type TextMetricsStyle } from "../layout/text";
 import { hexToRgb, rgbToHex, rgbToCss } from "../layout/color";
-import type { ChartAxisSpec, ChartKind, ChartSeries, ChartSpec } from "./parse";
+import type { ChartAxisSpec, ChartKind, ChartLabelOptions, ChartSeries, ChartSpec } from "./parse";
 
 /** 默认系列色板（接近 Office 主题 accent1..6 及深浅变体） */
 export const DEFAULT_CHART_PALETTE: string[] = [
@@ -319,6 +319,16 @@ function fillCircle(ctx: CanvasRenderingContext2D, x: number, y: number, r: numb
   }
 }
 
+/** 折线数据标记：仅显式指定 symbol 且非 none 时显示（Word 折线图默认不带标记） */
+function lineHasMarker(s: { marker?: string }): boolean {
+  return !!s.marker && s.marker !== "none";
+}
+
+/** 折线数据标记半径（px）：c:marker/c:size 为直径 pt，缺省沿用旧半径 */
+function lineMarkerRadius(s: { markerSize?: number }, fallback: number): number {
+  return s.markerSize ? Math.max(1.5, Math.min(8, (s.markerSize * 96) / 72 / 2)) : fallback;
+}
+
 // ---------------------------------------------------------------------------
 // 取值范围与刻度
 // ---------------------------------------------------------------------------
@@ -330,16 +340,17 @@ interface ValueRange {
   ticks: number[];
 }
 
+/** 取最接近的 nice 刻度（1 / 2 / 2.5 / 5 / 10 × 10^n），与 Office 自动轴一致：如 11.6 → 10 而非 20 */
 function niceStep(rough: number): number {
   if (!(rough > 0) || !Number.isFinite(rough)) return 1;
   const exp = Math.floor(Math.log10(rough));
   const base = Math.pow(10, exp);
   const f = rough / base;
   let nf: number;
-  if (f <= 1) nf = 1;
-  else if (f <= 2) nf = 2;
-  else if (f <= 2.5) nf = 2.5;
-  else if (f <= 5) nf = 5;
+  if (f < 1.5) nf = 1;
+  else if (f < 2.25) nf = 2;
+  else if (f < 3.5) nf = 2.5;
+  else if (f < 7) nf = 5;
   else nf = 10;
   return nf * base;
 }
@@ -373,11 +384,19 @@ function computeRange(
     if (max < 0) max = 0;
   }
   if (max === min) max = min + 1;
+  const degenerate = max === min;
   const explicitMin = axis?.min;
   const explicitMax = axis?.max;
   let lo = explicitMin !== undefined ? explicitMin : min;
   let hi = explicitMax !== undefined ? explicitMax : max;
   if (hi === lo) hi = lo + 1;
+  // 自动轴在数据极值外侧留约 10% 余量（Office/WPS 行为：0..58 → 上限取到 70 而非 60）
+  const autoHead = explicitMin === undefined && explicitMax === undefined && !(opts.padRatio && opts.padRatio > 0) && !degenerate && max > min;
+  if (autoHead) {
+    const head = (hi - lo) * 0.1;
+    if (hi > 0) hi += head;
+    if (lo < 0) lo -= head;
+  }
   let step = axis?.majorUnit;
   if (!(step && step > 0)) step = niceStep((hi - lo) / 5);
   if (explicitMin === undefined) lo = Math.floor(lo / step + 1e-9) * step;
@@ -427,6 +446,8 @@ function collectValueExtent(spec: ChartSpec): { min: number; max: number } {
 interface LegendEntry {
   label: string;
   color: string;
+  /** 折线系列图例符号为线段（Word 行为），其余类型为方块 */
+  line?: boolean;
 }
 
 interface LegendLayout {
@@ -466,19 +487,52 @@ function legendEntries(spec: ChartSpec, palette: string[]): LegendEntry[] {
     }
     return out;
   }
-  return spec.series.map((s, i) => ({ label: s.name || `系列 ${i + 1}`, color: baseSeriesColor(s, i, palette) }));
+  return spec.series.map((s, i) => ({
+    label: s.name || `系列 ${i + 1}`,
+    color: baseSeriesColor(s, i, palette),
+    line: spec.kind === "line"
+  }));
 }
 
-function measureLegend(entries: LegendEntry[], pos: string, maxWidth: number, size: number): LegendLayout {
+interface LegendMetrics {
+  swatch: number;
+  gap: number;
+  itemGap: number;
+  rowH: number;
+}
+
+/** 图例排布尺寸；compact 用于小字号图例（如 6pt），色块与间距更紧凑 */
+function legendMetrics(size: number, compact: boolean): LegendMetrics {
+  if (compact) {
+    return {
+      swatch: Math.max(4, Math.round(size * 0.85 * 10) / 10),
+      gap: Math.max(2, size * 0.3),
+      itemGap: size * 0.75,
+      rowH: Math.max(size + 2, Math.round(size * 1.55 * 10) / 10)
+    };
+  }
+  return { swatch: size + 2, gap: size * 0.5, itemGap: size * 1.1, rowH: size + 6 };
+}
+
+/** 图例符号宽度：折线图例用较长线段（约 1.75 倍字号），其余用方块 */
+function legendKeyWidth(entry: { line?: boolean }, size: number, swatch: number): number {
+  return entry.line ? Math.max(swatch, size * 1.75) : swatch;
+}
+
+function measureLegend(
+  entries: LegendEntry[],
+  pos: string,
+  maxWidth: number,
+  size: number,
+  compact = false
+): LegendLayout {
   const style = textStyle(size);
-  const swatch = size + 2;
-  const gap = size * 0.5;
-  const itemGap = size * 1.1;
-  const rowH = size + 6;
+  const { swatch, gap, itemGap, rowH } = legendMetrics(size, compact);
   if (pos === "l" || pos === "r") {
     const lines: LegendLayout["lines"] = entries.map(e => {
+      const sw = legendKeyWidth(e, size, swatch);
       const textW = measureText(e.label, style);
-      return { items: [{ ...e, x: swatch + gap, textW }], width: swatch + gap + textW };
+      return { items: [{ ...e, x: sw + gap, textW }], width: sw + gap + textW };
     });
     let width = 0;
     for (const l of lines) if (l.width > width) width = l.width;
@@ -488,8 +542,9 @@ function measureLegend(entries: LegendEntry[], pos: string, maxWidth: number, si
   const lines: LegendLayout["lines"] = [];
   let cur: LegendLayout["lines"][number] = { items: [], width: 0 };
   for (const e of entries) {
+    const sw = legendKeyWidth(e, size, swatch);
     const textW = measureText(e.label, style);
-    const itemW = swatch + gap + textW;
+    const itemW = sw + gap + textW;
     if (cur.items.length > 0 && cur.width + itemGap + itemW > maxWidth) {
       lines.push(cur);
       cur = { items: [], width: 0 };
@@ -504,23 +559,59 @@ function measureLegend(entries: LegendEntry[], pos: string, maxWidth: number, si
   return { mode: "row", lines, width, height: lines.length * rowH };
 }
 
-function drawLegend(ctx: CanvasRenderingContext2D, layout: LegendLayout, ox: number, oy: number, size: number): void {
+function drawLegend(
+  ctx: CanvasRenderingContext2D,
+  layout: LegendLayout,
+  ox: number,
+  oy: number,
+  size: number,
+  opts?: { color?: string; compact?: boolean }
+): void {
   const style = textStyle(size);
-  const swatch = size + 2;
-  const gap = size * 0.5;
-  const rowH = size + 6;
+  const { swatch, gap, rowH } = legendMetrics(size, !!opts?.compact);
   let y = oy;
   for (const line of layout.lines) {
     for (const it of line.items) {
       const x = ox + it.x;
-      ctx.fillStyle = css(it.color);
-      ctx.fillRect(x, y + (rowH - swatch) / 2, swatch, swatch);
-      const maxW = layout.mode === "column" ? Math.max(4, layout.width - swatch - gap) : undefined;
+      const sw = legendKeyWidth(it, size, swatch);
+      if (it.line) {
+        ctx.strokeStyle = css(it.color);
+        ctx.lineWidth = 2.5;
+        ctx.beginPath();
+        ctx.moveTo(x, y + rowH / 2);
+        ctx.lineTo(x + sw, y + rowH / 2);
+        ctx.stroke();
+      } else {
+        ctx.fillStyle = css(it.color);
+        ctx.fillRect(x, y + (rowH - swatch) / 2, swatch, swatch);
+      }
+      const maxW = layout.mode === "column" ? Math.max(4, layout.width - sw - gap) : undefined;
       const label = maxW !== undefined ? truncateToWidth(it.label, maxW, style) : it.label;
-      drawText(ctx, label, x + swatch + gap, y + rowH / 2, size, { align: "left", baseline: "middle" });
+      drawText(ctx, label, x + sw + gap, y + rowH / 2, size, {
+        align: "left",
+        baseline: "middle",
+        color: opts?.color
+      });
     }
     y += rowH;
   }
+}
+
+function strokeAxisLine(
+  ctx: CanvasRenderingContext2D,
+  x1: number,
+  y1: number,
+  x2: number,
+  y2: number,
+  axis: ChartAxisSpec | undefined
+): void {
+  if (axis?.noLine === true) return;
+  ctx.strokeStyle = axis?.lineColor ? css(axis.lineColor) : AXIS_COLOR;
+  ctx.lineWidth = axis?.lineWidthPx ?? 1;
+  ctx.beginPath();
+  ctx.moveTo(x1, y1);
+  ctx.lineTo(x2, y2);
+  ctx.stroke();
 }
 
 function drawChartTitle(
@@ -562,10 +653,18 @@ export function paintChart(
   height: number
 ): void {
   if (!ctx || !spec || !(width > 8) || !(height > 8)) return;
-  if (spec.background) {
+  if (spec.background || spec.border) {
     ctx.save();
-    ctx.fillStyle = spec.background;
-    ctx.fillRect(0, 0, width, height);
+    if (spec.background) {
+      ctx.fillStyle = spec.background;
+      ctx.fillRect(0, 0, width, height);
+    }
+    if (spec.border && spec.border.widthPx > 0) {
+      const lw = spec.border.widthPx;
+      ctx.strokeStyle = css(spec.border.color);
+      ctx.lineWidth = lw;
+      ctx.strokeRect(lw / 2, lw / 2, Math.max(0, width - lw), Math.max(0, height - lw));
+    }
     ctx.restore();
   }
   const palette = spec.palette && spec.palette.length > 0 ? spec.palette : DEFAULT_CHART_PALETTE;
@@ -626,8 +725,25 @@ function paintCartesian(
   const percent = spec.grouping === "percentStacked";
   const stacked = percent || spec.grouping === "stacked";
   const base = Math.min(width, height);
+  const ptToPx = (pt: number): number => (pt * 96) / 72;
   const textSize = Math.max(9, Math.min(11, base * 0.05));
-  const legendSize = Math.max(9, Math.min(11, base * 0.048));
+  const legendSize =
+    spec.legend?.sizePt && spec.legend.sizePt > 0
+      ? Math.max(6, ptToPx(spec.legend.sizePt))
+      : Math.max(9, Math.min(11, base * 0.048));
+  const legendColor = spec.legend?.color ? css(spec.legend.color) : undefined;
+  const xStyle = spec.xAxis?.style;
+  const yStyle = spec.yAxis?.style;
+  const xTextSize = xStyle?.sizePt && xStyle.sizePt > 0 ? Math.max(6, ptToPx(xStyle.sizePt)) : textSize;
+  const yTextSize = yStyle?.sizePt && yStyle.sizePt > 0 ? Math.max(6, ptToPx(yStyle.sizePt)) : textSize;
+  const xTextColor = xStyle?.color ? css(xStyle.color) : undefined;
+  const yTextColor = yStyle?.color ? css(yStyle.color) : undefined;
+  const xTextBold = xStyle?.bold === true;
+  const yTextBold = yStyle?.bold === true;
+  const xAxisStyle = textStyle(xTextSize, xTextBold);
+  const yAxisStyle = textStyle(yTextSize, yTextBold);
+  const gridColor = spec.yAxis?.gridColor ? css(spec.yAxis.gridColor) : GRID_COLOR;
+  const gridWidth = spec.yAxis?.gridWidthPx ?? 1;
   const pad = Math.max(4, Math.min(10, base * 0.03));
 
   let top = pad;
@@ -669,15 +785,15 @@ function paintCartesian(
     return;
   }
   const catLabels: string[] = [];
+  const hasCatData = catsRaw.length > 0;
   for (let i = 0; i < catCount; i++) {
     const c = catsRaw[i];
-    catLabels.push(c == null || c === "" ? String(i + 1) : String(c));
+    catLabels.push(hasCatData ? (c == null ? "" : String(c)) : String(i + 1));
   }
 
   const ext = percent ? { min: 0, max: 1 } : collectValueExtent(spec);
   const yRange = computeRange(ext.min, ext.max, spec.yAxis, { includeZero: true });
   const valFmt = percent ? "0%" : spec.yAxis?.numFmt;
-  const axisStyle = textStyle(textSize);
   const nSeries = spec.series.length;
   const showYLabels = spec.yAxis?.visible !== false;
   const showXLabels = spec.xAxis?.visible !== false;
@@ -690,12 +806,38 @@ function paintCartesian(
   if (!horizontal) {
     const tickTexts = yRange.ticks.map(t => formatChartNumber(t, valFmt));
     let yLabelW = 0;
-    if (showYLabels) for (const t of tickTexts) yLabelW = Math.max(yLabelW, measureText(t, axisStyle));
+    if (showYLabels) for (const t of tickTexts) yLabelW = Math.max(yLabelW, measureText(t, yAxisStyle));
     const yPad = showYLabels ? yLabelW + 8 : 4;
-    const xLabelH = (showXLabels ? textSize + 6 : 2) + (xTitle ? textSize + 3 : 0);
     const plotLeft = area.x + yPad;
     const plotRight = area.x + area.w - 4;
-    const plotTop = area.y + (yTitle ? textSize + 4 : 0);
+    const plotTop = area.y + (yTitle ? yTextSize + 4 : 0);
+    const band0 = Math.max(1, (plotRight - plotLeft) / catCount);
+    // x 轴类别标签排版：单行放不下单槽宽度时隔项显示并在字符间断行（Word 行为："1号" → "1"/"号"）
+    let maxLabelW = 0;
+    for (const l of catLabels) maxLabelW = Math.max(maxLabelW, measureText(l, xAxisStyle));
+    let catStep = 1;
+    if (maxLabelW > band0 * 1.02) catStep = Math.max(1, Math.ceil(maxLabelW / band0));
+    const catWrapW = Math.max(6, band0 - 1);
+    const catItems: { i: number; lines: string[] }[] = [];
+    let xLineCount = 1;
+    if (showXLabels) {
+      for (let i = 0; i < catCount; i += catStep) {
+        const raw = catLabels[i];
+        if (!raw) continue;
+        let lines: string[];
+        if (maxLabelW <= band0 * 1.02) {
+          lines = [truncateToWidth(raw, Math.max(12, band0 * catStep - 2), xAxisStyle)];
+        } else {
+          const wrapped = wrapText(raw, catWrapW, xAxisStyle).map(w => w.text);
+          lines = wrapped.length <= 2 ? wrapped : [wrapped[0], truncateToWidth(wrapped.slice(1).join(""), catWrapW, xAxisStyle)];
+        }
+        if (lines.length === 0) continue;
+        catItems.push({ i, lines });
+        if (lines.length > xLineCount) xLineCount = lines.length;
+      }
+    }
+    const xLineH = Math.max(xTextSize * 1.2, xTextSize + 2);
+    const xLabelH = (showXLabels ? xLineCount * xLineH + 4 : 2) + (xTitle ? xTextSize + 3 : 0);
     const plotBottom = area.y + area.h - xLabelH;
     rect = {
       x: plotLeft,
@@ -716,50 +858,50 @@ function paintCartesian(
       const y = toY(tick);
       if (y < rect.y - 0.5 || y > rect.y + rect.h + 0.5) continue;
       if (showGrid) {
-        ctx.strokeStyle = GRID_COLOR;
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = gridColor;
+        ctx.lineWidth = gridWidth;
         ctx.beginPath();
         ctx.moveTo(rect.x, y);
         ctx.lineTo(rect.x + rect.w, y);
         ctx.stroke();
       }
       if (showYLabels) {
-        drawText(ctx, tickTexts[ti] ?? formatChartNumber(tick, valFmt), rect.x - 5, y, textSize, {
+        drawText(ctx, tickTexts[ti] ?? formatChartNumber(tick, valFmt), rect.x - 5, y, yTextSize, {
           align: "right",
-          baseline: "middle"
+          baseline: "middle",
+          color: yTextColor,
+          bold: yTextBold
         });
       }
     }
     // 轴线
-    ctx.strokeStyle = AXIS_COLOR;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(rect.x, rect.y);
-    ctx.lineTo(rect.x, rect.y + rect.h);
-    ctx.lineTo(rect.x + rect.w, rect.y + rect.h);
-    ctx.stroke();
+    strokeAxisLine(ctx, rect.x, rect.y, rect.x, rect.y + rect.h, spec.yAxis);
+    strokeAxisLine(ctx, rect.x, rect.y + rect.h, rect.x + rect.w, rect.y + rect.h, spec.xAxis);
 
     // x 轴类别标签
     if (showXLabels) {
-      let maxLabelW = 0;
-      for (const l of catLabels) maxLabelW = Math.max(maxLabelW, measureText(l, axisStyle));
-      let step = 1;
-      if (band > 0 && maxLabelW > band * 1.02) step = Math.max(1, Math.ceil(maxLabelW / band));
-      for (let i = 0; i < catCount; i += step) {
-        const maxW = Math.max(12, band * step - 2);
-        drawText(ctx, truncateToWidth(catLabels[i], maxW, axisStyle), catCenter(i), rect.y + rect.h + 5, textSize, {
-          align: "center",
-          baseline: "top"
-        });
+      const y0 = rect.y + rect.h + 4;
+      for (const it of catItems) {
+        const cx = catCenter(it.i);
+        for (let k = 0; k < it.lines.length; k++) {
+          drawText(ctx, it.lines[k], cx, y0 + k * xLineH, xTextSize, {
+            align: "center",
+            baseline: "top",
+            color: xTextColor,
+            bold: xTextBold
+          });
+        }
       }
       if (xTitle) {
-        drawText(ctx, xTitle, rect.x + rect.w / 2, rect.y + rect.h + textSize + 8, textSize, {
+        drawText(ctx, xTitle, rect.x + rect.w / 2, y0 + xLineCount * xLineH + 2, xTextSize, {
           align: "center",
-          baseline: "top"
+          baseline: "top",
+          color: xTextColor,
+          bold: xTextBold
         });
       }
     }
-    if (yTitle) drawText(ctx, yTitle, area.x, area.y + textSize / 2, textSize, { align: "left", baseline: "middle" });
+    if (yTitle) drawText(ctx, yTitle, area.x, area.y + yTextSize / 2, yTextSize, { align: "left", baseline: "middle" });
 
     // ---- 系列绘制
     if (kind === "bar") {
@@ -925,11 +1067,12 @@ function paintCartesian(
                 ctx.moveTo(seg[0].x, seg[0].y);
                 for (let k = 1; k < seg.length; k++) ctx.lineTo(seg[k].x, seg[k].y);
                 ctx.strokeStyle = css(color);
-                ctx.lineWidth = 2;
+                ctx.lineWidth = s.lineWidthPx ?? 2;
                 ctx.stroke();
               }
-              if (seg.length <= 300) {
-                for (const p of seg) fillCircle(ctx, p.x, p.y, 2.5, css(color));
+              if (seg.length <= 300 && lineHasMarker(s)) {
+                const mr = lineMarkerRadius(s, 2.5);
+                for (const p of seg) fillCircle(ctx, p.x, p.y, mr, css(color));
               }
             }
           }
@@ -951,9 +1094,9 @@ function paintCartesian(
     // 横向条形图：类别在左（Y），数值在底（X）
     const tickTexts = yRange.ticks.map(t => formatChartNumber(t, valFmt));
     let maxCatW = 0;
-    for (const l of catLabels) maxCatW = Math.max(maxCatW, measureText(l, axisStyle));
+    for (const l of catLabels) maxCatW = Math.max(maxCatW, measureText(l, xAxisStyle));
     const catW = showYLabels ? Math.min(Math.max(24, maxCatW + 8), Math.max(24, area.w * 0.32)) : 4;
-    const xLabelH = (showXLabels ? textSize + 6 : 2) + (xTitle ? textSize + 3 : 0);
+    const xLabelH = (showXLabels ? yTextSize + 6 : 2) + (xTitle ? yTextSize + 3 : 0);
     const plotLeft = area.x + catW;
     const plotRight = area.x + area.w - 6;
     const plotTop = area.y + (yTitle ? textSize + 4 : 0);
@@ -977,40 +1120,39 @@ function paintCartesian(
       const x = toXv(tick);
       if (x < rect.x - 0.5 || x > rect.x + rect.w + 0.5) continue;
       if (showGrid) {
-        ctx.strokeStyle = GRID_COLOR;
-        ctx.lineWidth = 1;
+        ctx.strokeStyle = gridColor;
+        ctx.lineWidth = gridWidth;
         ctx.beginPath();
         ctx.moveTo(x, rect.y);
         ctx.lineTo(x, rect.y + rect.h);
         ctx.stroke();
       }
       if (showXLabels) {
-        drawText(ctx, tickTexts[ti] ?? formatChartNumber(tick, valFmt), x, rect.y + rect.h + 5, textSize, {
+        drawText(ctx, tickTexts[ti] ?? formatChartNumber(tick, valFmt), x, rect.y + rect.h + 5, yTextSize, {
           align: "center",
-          baseline: "top"
+          baseline: "top",
+          color: yTextColor,
+          bold: yTextBold
         });
       }
     }
-    // 轴线
-    ctx.strokeStyle = AXIS_COLOR;
-    ctx.lineWidth = 1;
-    ctx.beginPath();
-    ctx.moveTo(rect.x, rect.y);
-    ctx.lineTo(rect.x, rect.y + rect.h);
-    ctx.lineTo(rect.x + rect.w, rect.y + rect.h);
-    ctx.stroke();
+    // 轴线（左：类别轴；底：数值轴）
+    strokeAxisLine(ctx, rect.x, rect.y, rect.x, rect.y + rect.h, spec.xAxis);
+    strokeAxisLine(ctx, rect.x, rect.y + rect.h, rect.x + rect.w, rect.y + rect.h, spec.yAxis);
 
     if (showYLabels) {
       const maxW = Math.max(8, catW - 8);
       for (let i = 0; i < catCount; i++) {
-        drawText(ctx, truncateToWidth(catLabels[i], maxW, axisStyle), rect.x - 5, catCenterY(i), textSize, {
+        drawText(ctx, truncateToWidth(catLabels[i], maxW, xAxisStyle), rect.x - 5, catCenterY(i), xTextSize, {
           align: "right",
-          baseline: "middle"
+          baseline: "middle",
+          color: xTextColor,
+          bold: xTextBold
         });
       }
     }
     if (xTitle) {
-      drawText(ctx, xTitle, rect.x + rect.w / 2, rect.y + rect.h + textSize + 8, textSize, {
+      drawText(ctx, xTitle, rect.x + rect.w / 2, rect.y + rect.h + yTextSize + 8, textSize, {
         align: "center",
         baseline: "top"
       });
@@ -1072,7 +1214,7 @@ function paintCartesian(
     }
   }
 
-  if (legendBox) drawLegend(ctx, legendBox.layout, legendBox.x, legendBox.y, legendSize);
+  if (legendBox) drawLegend(ctx, legendBox.layout, legendBox.x, legendBox.y, legendSize, { color: legendColor });
 }
 
 interface StackTotals {
@@ -1255,9 +1397,11 @@ function paintScatter(
       ctx.stroke();
     }
     const maxPts = Math.min(pts.length, 1000);
+    const scatterMarker = s.marker !== "none";
+    const scatterR = lineMarkerRadius(s, 3.5);
     for (let i = 0; i < maxPts; i++) {
       const [px, py] = pts[i];
-      fillCircle(ctx, px, py, 3.5, css(color));
+      if (scatterMarker) fillCircle(ctx, px, py, scatterR, css(color));
       if (labelOn || s.dataLabels) {
         drawText(ctx, formatChartNumber(pts[i][2], s.numFmt ?? spec.yAxis?.numFmt), px, py - 6, Math.max(8, textSize - 1), {
           align: "center",
@@ -1274,6 +1418,215 @@ function paintScatter(
 // 饼图 / 圆环图
 // ---------------------------------------------------------------------------
 
+interface PieSector {
+  index: number;
+  start: number;
+  end: number;
+  mid: number;
+  sweep: number;
+  value: number;
+  color: string;
+}
+
+interface PieLabel { text: string; fs: number; color: string; bold: boolean; lineH: number; lines: string[]; }
+
+interface PieExtLabel {
+  sector: PieSector;
+  lines: string[];
+  fs: number;
+  color: string;
+  bold: boolean;
+  lineH: number;
+  w: number;
+  h: number;
+  side: "left" | "right" | "top" | "bottom";
+  align: CanvasTextAlign;
+  x: number;
+  y: number;
+  dx: number;
+  dy: number;
+}
+
+/** 饼图数据标签：大扇区（≥7%）放扇区内部居中，小扇区放扇区外部并用折线引导线连接 */
+function paintPieLabels(
+  ctx: CanvasRenderingContext2D,
+  sectors: PieSector[],
+  labelOf: (i: number, w: number) => PieLabel | undefined,
+  geo: { cx: number; cy: number; radius: number; left: number; top: number; right: number; bottom: number; leader?: { on: boolean; color: string } }
+): void {
+  const { cx, cy, radius, left, top, right, bottom } = geo;
+  const lineSpacing = 1.25;
+  const extItems: PieExtLabel[] = [];
+
+  for (const sec of sectors) {
+    const lbl = labelOf(sec.index, sec.value);
+    if (!lbl) continue;
+    const { text, fs, color, bold } = lbl;
+    const style = textStyle(fs, bold);
+    const dx = Math.cos(sec.mid);
+    const dy = Math.sin(sec.mid);
+    const lineH = fs * lineSpacing;
+    const explicit = text.split(/\r?\n/).map(s => s.trim()).filter(Boolean);
+    const raw = explicit.length > 0 ? explicit : [text.trim()];
+
+    // 大扇区：扇区内部居中
+    if (sec.sweep >= 0.42) {
+      const maxW = Math.max(radius * sec.sweep, 1);
+      let lines: string[];
+      if (raw.length > 1) lines = raw;
+      else {
+        const single = raw[0];
+        if (measureText(single, style) <= maxW + 0.01) lines = [single];
+        else {
+          const cut = single.indexOf(", ");
+          if (cut > 0) lines = [single.slice(0, cut + 1), single.slice(cut + 2)];
+          else {
+            const wrapped = wrapText(single, maxW, style).slice(0, 3).map(l => l.text);
+            lines = wrapped.length > 0 ? wrapped : [single];
+          }
+        }
+      }
+      const rr = radius * 0.67;
+      const tx = cx + dx * rr;
+      const ty = cy + dy * rr;
+      const y0 = ty - ((lines.length - 1) * lineH) / 2;
+      for (let k = 0; k < lines.length; k++) {
+        drawText(ctx, lines[k], tx, y0 + k * lineH, fs, { align: "center", baseline: "middle", color, bold });
+      }
+      continue;
+    }
+
+    // 小扇区：外部标签
+    let w = 0;
+    for (const ln of raw) w = Math.max(w, measureText(ln, style));
+    const h = raw.length * lineH;
+    let side: PieExtLabel["side"];
+    if (Math.abs(dx) >= 0.35) side = dx > 0 ? "right" : "left";
+    else side = dy < 0 ? "top" : "bottom";
+    extItems.push({
+      sector: sec,
+      lines: raw,
+      fs,
+      color,
+      bold,
+      lineH,
+      w,
+      h,
+      side,
+      align: side === "right" ? "left" : side === "left" ? "right" : "center",
+      x: 0,
+      y: 0,
+      dx,
+      dy
+    });
+  }
+
+  const clampY = (y: number, h: number): number => clamp(y, top + h / 2, Math.max(top + h / 2, bottom - h / 2));
+  const clampX = (x: number, w: number): number => clamp(x, left + w / 2, Math.max(left + w / 2, right - w / 2));
+  const sidePad = Math.max(4, Math.min(10, radius * 0.06));
+  const avoidX = (group: PieExtLabel[], gap: number): void => {
+    group.sort((a, b) => a.x - b.x);
+    for (let k = 1; k < group.length; k++) {
+      const prev = group[k - 1];
+      const cur = group[k];
+      const minX = prev.x + prev.w / 2 + cur.w / 2 + gap;
+      if (cur.x < minX) cur.x = minX;
+    }
+    for (let k = group.length - 2; k >= 0; k--) {
+      const next = group[k + 1];
+      const cur = group[k];
+      const maxX = next.x - next.w / 2 - cur.w / 2 - gap;
+      if (cur.x > maxX) cur.x = maxX;
+    }
+    for (const it of group) it.x = clampX(it.x, it.w);
+  };
+
+  // 左右组：垂直避让
+  for (const side of ["left", "right"] as const) {
+    const group = extItems.filter(it => it.side === side);
+    if (group.length === 0) continue;
+    for (const it of group) {
+      it.x = side === "right" ? cx + radius + sidePad : cx - radius - sidePad;
+      it.y = clampY(cy + it.dy * radius * 0.95, it.h);
+    }
+    group.sort((a, b) => a.y - b.y);
+    for (let k = 1; k < group.length; k++) {
+      const prev = group[k - 1];
+      const cur = group[k];
+      const minY = prev.y + prev.h / 2 + cur.h / 2 + 2;
+      if (cur.y < minY) cur.y = minY;
+    }
+    for (let k = group.length - 2; k >= 0; k--) {
+      const next = group[k + 1];
+      const cur = group[k];
+      const maxY = next.y - next.h / 2 - cur.h / 2 - 2;
+      if (cur.y > maxY) cur.y = maxY;
+    }
+    for (const it of group) it.y = clampY(it.y, it.h);
+  }
+
+  // 顶部组：贴近饼顶上方，横向避让
+  const topGroup = extItems.filter(it => it.side === "top");
+  for (const it of topGroup) {
+    it.x = cx + it.dx * radius;
+    it.y = Math.max(top + it.h / 2 + 1, cy - radius - 4 - it.h / 2);
+  }
+  avoidX(topGroup, 4);
+
+  // 底部组：饼底下方并排
+  const bottomGroup = extItems.filter(it => it.side === "bottom");
+  for (const it of bottomGroup) {
+    it.x = cx + it.dx * radius * 1.2;
+    it.y = Math.min(Math.max(top + it.h / 2, bottom - it.h / 2), cy + radius + 8 + it.h / 2);
+  }
+  avoidX(bottomGroup, 4);
+
+  // 引导线
+  if (geo.leader?.on && extItems.length > 0) {
+    ctx.strokeStyle = geo.leader.color;
+    ctx.lineWidth = 1;
+    for (const it of extItems) {
+      const ex = cx + it.dx * radius;
+      const ey = cy + it.dy * radius;
+      const ox = cx + it.dx * (radius + 8);
+      const oy = cy + it.dy * (radius + 8);
+      let ax: number;
+      let ay: number;
+      if (it.side === "right") {
+        ax = it.x - 3;
+        ay = it.y;
+      } else if (it.side === "left") {
+        ax = it.x + 3;
+        ay = it.y;
+      } else if (it.side === "top") {
+        ax = it.x;
+        ay = it.y + it.h / 2 + 2;
+      } else {
+        ax = it.x;
+        ay = it.y - it.h / 2 - 2;
+      }
+      ctx.beginPath();
+      ctx.moveTo(ex, ey);
+      ctx.lineTo(ox, oy);
+      ctx.lineTo(ax, ay);
+      ctx.stroke();
+    }
+  }
+
+  // 标签文字
+  for (const it of extItems) {
+    const y0 = it.y - ((it.lines.length - 1) * it.lineH) / 2;
+    for (let k = 0; k < it.lines.length; k++) {
+      drawText(ctx, it.lines[k], it.x, y0 + k * it.lineH, it.fs, {
+        align: it.align,
+        baseline: "middle",
+        color: it.color,
+        bold: it.bold
+      });
+    }
+  }
+}
+
 function paintPie(
   ctx: CanvasRenderingContext2D,
   spec: ChartSpec,
@@ -1282,8 +1635,15 @@ function paintPie(
   palette: string[]
 ): void {
   const base = Math.min(width, height);
+  const ptToPx = (pt: number): number => (pt * 96) / 72;
+  const legendSpec = spec.legend;
   const textSize = Math.max(9, Math.min(11, base * 0.05));
-  const legendSize = Math.max(9, Math.min(11, base * 0.048));
+  const legendSize =
+    legendSpec?.sizePt && legendSpec.sizePt > 0
+      ? Math.max(6, ptToPx(legendSpec.sizePt))
+      : Math.max(9, Math.min(11, base * 0.048));
+  const legendCompact = !!(legendSpec?.sizePt && legendSpec.sizePt > 0 && legendSize < 9);
+  const legendColor = legendSpec?.color ? css(legendSpec.color) : undefined;
   const pad = Math.max(4, Math.min(10, base * 0.03));
 
   let top = pad;
@@ -1295,7 +1655,8 @@ function paintPie(
 
   const entries = spec.legend?.visible !== false ? legendEntries(spec, palette) : [];
   const legendPos = spec.legend?.position ?? "b";
-  const legend = entries.length > 0 ? measureLegend(entries, legendPos, width - pad * 2, legendSize) : undefined;
+  const legend =
+    entries.length > 0 ? measureLegend(entries, legendPos, width - pad * 2, legendSize, legendCompact) : undefined;
   let legendBox: { x: number; y: number; layout: LegendLayout } | undefined;
   if (legend) {
     if (legendPos === "t") {
@@ -1311,6 +1672,15 @@ function paintPie(
       legendBox = { x: right - legend.width, y: top, layout: legend };
       right -= legend.width + 6;
     }
+  }
+
+  // 手动绘图区布局（manualLayout）覆盖标题/图例占位后的可用区域
+  const pl = spec.plotLayout;
+  if (pl) {
+    left = pl.x * width;
+    top = pl.y * height;
+    right = (pl.x + pl.w) * width;
+    bottom = (pl.y + pl.h) * height;
   }
 
   const series = spec.series[0];
@@ -1332,11 +1702,57 @@ function paintPie(
   const cx = (left + right) / 2;
   const cy = (top + bottom) / 2;
   const avail = Math.max(8, Math.min(right - left, bottom - top));
-  const radius = avail * 0.42;
+  const radius = avail * (pl ? 0.445 : 0.42);
   const hole = spec.kind === "doughnut" ? clamp((spec.holeSize ?? 50) / 100, 0.1, 0.9) : 0;
   const labelOn = spec.dataLabels === true || series.dataLabels === true;
 
-  let angle = -Math.PI / 2;
+  // 语义标签：逐点自定义文本或显式 show* 开关（如 showCatName/showPercent）
+  const lblOpts: ChartLabelOptions | undefined = series.labelOpts ?? spec.labelOpts;
+  const pts = series.pointLabels;
+  const hasCustomLabels = !!(pts && Object.keys(pts).length > 0);
+  const showAny = !!(
+    lblOpts &&
+    (lblOpts.showVal || lblOpts.showCatName || lblOpts.showSerName || lblOpts.showPercent || lblOpts.showLegendKey)
+  );
+  const semantic = hole === 0 && (hasCustomLabels || showAny);
+
+  const labelOf = (i: number, w: number): PieLabel | undefined => {
+    const pt = pts?.[i];
+    let sizePt: number | undefined;
+    let colorHex: string | undefined;
+    let bold: boolean | undefined;
+    if (spec.dataLabelStyle?.sizePt !== undefined) sizePt = spec.dataLabelStyle.sizePt;
+    if (spec.dataLabelStyle?.color) colorHex = spec.dataLabelStyle.color;
+    if (spec.dataLabelStyle?.bold !== undefined) bold = spec.dataLabelStyle.bold;
+    if (lblOpts) {
+      if (lblOpts.sizePt !== undefined) sizePt = lblOpts.sizePt;
+      if (lblOpts.color) colorHex = lblOpts.color;
+      if (lblOpts.bold !== undefined) bold = lblOpts.bold;
+    }
+    if (pt) {
+      if (pt.sizePt !== undefined) sizePt = pt.sizePt;
+      if (pt.color) colorHex = pt.color;
+      if (pt.bold !== undefined) bold = pt.bold;
+    }
+    let text: string | undefined;
+    if (pt?.text !== undefined) text = pt.text;
+    else if (showAny && lblOpts) {
+      const parts: string[] = [];
+      const cat = (series.cats ?? spec.cats ?? [])[i];
+      if (lblOpts.showSerName && series.name) parts.push(series.name);
+      if (lblOpts.showCatName && cat != null) parts.push(String(cat));
+      if (lblOpts.showVal) parts.push(formatChartNumber(w, series.numFmt ?? spec.yAxis?.numFmt));
+      if (lblOpts.showPercent) parts.push(formatChartNumber(w / sum, "0%"));
+      if (parts.length > 0) text = parts.join(", ");
+    }
+    if (!text) return undefined;
+    const fs = sizePt && sizePt > 0 ? Math.max(6, ptToPx(sizePt)) : Math.max(8, textSize - 1);
+    const color = colorHex ? css(colorHex) : TEXT_COLOR;
+    return { text, fs, color, bold: bold === true, lineH: fs * 1.25, lines: [text] };
+  };
+
+  const sectors: PieSector[] = [];
+  let angle = -Math.PI / 2 + ((spec.firstSliceAng ?? 0) * Math.PI) / 180;
   for (let i = 0; i < nums.length; i++) {
     const w = nums[i];
     if (w <= 0) continue;
@@ -1354,18 +1770,34 @@ function paintPie(
       ctx.arc(cx, cy, radius, angle, endAngle, false);
       ctx.closePath();
     }
-    ctx.fillStyle = css(colors[i] ?? palette[i % palette.length]);
+    const col = colors[i] ?? palette[i % palette.length];
+    ctx.fillStyle = css(col);
     ctx.fill();
     ctx.strokeStyle = "#FFFFFF";
     ctx.lineWidth = 1;
     ctx.stroke();
+    sectors.push({ index: i, start: angle, end: endAngle, mid: angle + sweep / 2, sweep, value: w, color: col });
+    angle = endAngle;
+  }
 
-    if (labelOn && sweep >= 0.25) {
-      const mid = angle + sweep / 2;
+  if (semantic) {
+    paintPieLabels(ctx, sectors, labelOf, {
+      cx,
+      cy,
+      radius,
+      left,
+      top,
+      right,
+      bottom,
+      leader: { on: lblOpts?.showLeaderLines !== false, color: lblOpts?.leaderLineColor ? css(lblOpts.leaderLineColor) : "#A6A6A6" }
+    });
+  } else if (labelOn) {
+    for (const sec of sectors) {
+      if (sec.sweep < 0.25) continue;
       const rr = hole > 0 ? radius * ((1 + hole) / 2) : radius * 0.62;
-      const tx = cx + Math.cos(mid) * rr;
-      const ty = cy + Math.sin(mid) * rr;
-      const lbl = formatChartNumber(w, series.numFmt ?? spec.yAxis?.numFmt);
+      const tx = cx + Math.cos(sec.mid) * rr;
+      const ty = cy + Math.sin(sec.mid) * rr;
+      const lbl = formatChartNumber(sec.value, series.numFmt ?? spec.yAxis?.numFmt);
       drawText(ctx, lbl, tx, ty, Math.max(8, textSize - 1), {
         align: "center",
         baseline: "middle",
@@ -1373,10 +1805,11 @@ function paintPie(
         color: "#FFFFFF"
       });
     }
-    angle = endAngle;
   }
 
-  if (legendBox) drawLegend(ctx, legendBox.layout, legendBox.x, legendBox.y, legendSize);
+  if (legendBox) {
+    drawLegend(ctx, legendBox.layout, legendBox.x, legendBox.y, legendSize, { color: legendColor, compact: legendCompact });
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -2198,8 +2631,9 @@ function paintLineArea3D(
           ctx.lineWidth = 2;
           ctx.stroke();
         }
-        if (seg.length <= 300) {
-          for (const p of seg) fillCircle(ctx, p.fx, p.fy, 2.5, css(color));
+        if (seg.length <= 300 && lineHasMarker(s)) {
+          const mr = lineMarkerRadius(s, 2.5);
+          for (const p of seg) fillCircle(ctx, p.fx, p.fy, mr, css(color));
         }
         if (labelOn || s.dataLabels) {
           for (const p of seg) {

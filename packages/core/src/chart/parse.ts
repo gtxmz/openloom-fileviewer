@@ -37,12 +37,56 @@ export interface ChartSeries {
   pointColors?: Record<number, string>;
   /** 系列级数据标签开关（缺省沿用图表级） */
   dataLabels?: boolean;
+  /** 逐点自定义数据标签（c:dLbl，索引 → 标签） */
+  pointLabels?: Record<number, ChartDataLabel>;
+  /** 系列级 dLbls 的显示开关与文字样式 */
+  labelOpts?: ChartLabelOptions;
   /** 数值格式（numCache formatCode 或 c:numFmt） */
   numFmt?: string;
   /** 折线 / 散点是否连线（c:smooth） */
   smooth?: boolean;
+  /** 数据标记符号（c:marker/c:symbol，如 circle / none；缺省表示未指定） */
+  marker?: string;
+  /** 数据标记尺寸（pt，c:marker/c:size） */
+  markerSize?: number;
+  /** 折线线宽（px，来自 c:spPr/a:ln/@w，9525 EMU = 1px） */
+  lineWidthPx?: number;
   /** 引用公式（缓存缺失时供插件回填数据） */
   ref?: ChartSeriesRef;
+}
+
+/** 单个数据点的自定义标签（c:dLbl） */
+export interface ChartDataLabel {
+  /** 自定义文本（富文本按段落以 \n 连接） */
+  text?: string;
+  /** 字号（pt） */
+  sizePt?: number;
+  /** 字色（6 位十六进制 RGB） */
+  color?: string;
+  bold?: boolean;
+  /** c:dLblPos（如 bestFit / outEnd / ctr） */
+  position?: string;
+}
+
+/** 标签文字样式 */
+export interface ChartLabelStyle {
+  sizePt?: number;
+  color?: string;
+  bold?: boolean;
+}
+
+/** 数据标签显示开关与样式（c:dLbls 级） */
+export interface ChartLabelOptions extends ChartLabelStyle {
+  showVal?: boolean;
+  showCatName?: boolean;
+  showSerName?: boolean;
+  showPercent?: boolean;
+  showLegendKey?: boolean;
+  showLeaderLines?: boolean;
+  /** 引导线颜色（6 位十六进制 RGB） */
+  leaderLineColor?: string;
+  /** c:dLblPos（如 bestFit / outEnd / ctr） */
+  position?: string;
 }
 
 export interface ChartAxisSpec {
@@ -55,11 +99,27 @@ export interface ChartAxisSpec {
   visible?: boolean;
   gridlines?: boolean;
   reverse?: boolean;
+  /** 轴标签文字样式（txPr/defRPr：字号 pt / 颜色 / 粗体） */
+  style?: ChartLabelStyle;
+  /** 轴线颜色（spPr/ln 填充色，6 位十六进制 RGB） */
+  lineColor?: string;
+  /** 轴线宽度（px，spPr/ln/@w 按 9525 EMU = 1px 换算） */
+  lineWidthPx?: number;
+  /** 轴线不绘制（spPr/ln 为 noFill） */
+  noLine?: boolean;
+  /** 主网格线颜色（majorGridlines/spPr/ln） */
+  gridColor?: string;
+  /** 主网格线宽度（px） */
+  gridWidthPx?: number;
 }
 
 export interface ChartLegendSpec {
   position: "b" | "t" | "l" | "r" | "tr";
   visible: boolean;
+  /** 图例字号（pt，来自 legend/txPr） */
+  sizePt?: number;
+  /** 图例字色（6 位十六进制 RGB） */
+  color?: string;
 }
 
 export interface ChartSpec {
@@ -104,8 +164,16 @@ export interface ChartSpec {
   firstSliceAng?: number;
   /** 圆环内孔比例（10~90） */
   holeSize?: number;
-  /** 背景填充色（来自图表样式部件的 chartArea 填充） */
+  /** 背景填充色（来自图表样式部件的 chartArea 填充或 chartSpace/spPr） */
   background?: string;
+  /** 图表外框线（chartSpace/spPr/ln） */
+  border?: { color: string; widthPx: number };
+  /** 绘图区手动布局（plotArea/layout/manualLayout，edge 模式，相对图表宽高的 0~1） */
+  plotLayout?: { x: number; y: number; w: number; h: number };
+  /** 图表级 dLbls 的显示开关（系列级 labelOpts 优先） */
+  labelOpts?: ChartLabelOptions;
+  /** 图表级标签字体样式（来自 dLbls 的 txPr） */
+  dataLabelStyle?: ChartLabelStyle;
   /** 解析期间的降级提示（chart.type / chart.data），由调用插件转成 warn 事件 */
   issues?: ChartIssue[];
 }
@@ -380,14 +448,119 @@ function parseTitleText(el: XmlElement | undefined): string | undefined {
 function parseDataLabels(owner: XmlElement | undefined): boolean | undefined {
   const dl = owner?.find("dLbls");
   if (!dl) return undefined;
-  const showVal = dl.find("showVal")?.attr("val");
-  if (showVal === "0") {
-    const any = ["showCatName", "showPercent", "showSerName", "showLegendKey", "showBubbleSize"].some(
-      k => dl.find(k)?.attr("val") === "1"
-    );
-    return any ? true : false;
-  }
+  const del = dl.find("delete")?.attr("val");
+  if (del === "1" || del === "true") return false;
+  const on = (k: string): boolean => {
+    const v = dl.find(k)?.attr("val");
+    return v === "1" || v === "true";
+  };
+  const off = (k: string): boolean => {
+    const v = dl.find(k)?.attr("val");
+    return v === "0" || v === "false";
+  };
+  const anyOn = ["showVal", "showCatName", "showPercent", "showSerName", "showLegendKey", "showBubbleSize"].some(on);
+  if (anyOn) return true;
+  // 存在逐点自定义文本标签（c:dLbl/c:tx）时同样视为开启了数据标签
+  if (dl.findAll("dLbl").some(d => !!d.find("tx"))) return true;
+  if (off("showVal")) return false;
   return true;
+}
+
+/** 解析 txPr 内的默认文字样式（a:defRPr 的 sz / b / solidFill） */
+function parseTxPrStyle(txPr: XmlElement | undefined, theme: Record<string, string>): ChartLabelStyle | undefined {
+  if (!txPr) return undefined;
+  const defRPr =
+    txPr.find("p")?.find("pPr")?.find("defRPr") ??
+    txPr.find("defRPr") ??
+    findDeepLocal(txPr, "defRPr");
+  if (!defRPr) return undefined;
+  const out: ChartLabelStyle = {};
+  const sz = parseFloat(defRPr.attr("sz") ?? "");
+  if (Number.isFinite(sz) && sz > 0) out.sizePt = sz / 100;
+  const b = defRPr.attr("b");
+  if (b === "1" || b === "true") out.bold = true;
+  else if (b === "0" || b === "false") out.bold = false;
+  const col = parseFillColor(defRPr.find("solidFill"), theme);
+  if (col) out.color = col;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** 解析 c:dLbls 的显示开关、文字样式与引导线颜色 */
+function parseLabelOpts(dLbls: XmlElement, theme: Record<string, string>): ChartLabelOptions | undefined {
+  const out: ChartLabelOptions = {};
+  const flags: [string, "showVal" | "showCatName" | "showSerName" | "showPercent" | "showLegendKey" | "showLeaderLines"][] = [
+    ["showVal", "showVal"],
+    ["showCatName", "showCatName"],
+    ["showSerName", "showSerName"],
+    ["showPercent", "showPercent"],
+    ["showLegendKey", "showLegendKey"],
+    ["showLeaderLines", "showLeaderLines"]
+  ];
+  for (const [tag, key] of flags) {
+    const v = dLbls.find(tag)?.attr("val");
+    if (v === "1" || v === "true") out[key] = true;
+    else if (v === "0" || v === "false") out[key] = false;
+  }
+  const pos = dLbls.find("dLblPos")?.attr("val");
+  if (pos) out.position = pos;
+  const style = parseTxPrStyle(dLbls.find("txPr"), theme);
+  if (style) {
+    if (style.sizePt !== undefined) out.sizePt = style.sizePt;
+    if (style.color) out.color = style.color;
+    if (style.bold !== undefined) out.bold = style.bold;
+  }
+  const leader = findDeepLocal(dLbls, "leaderLines");
+  const leaderColor = parseSpPrColor(leader?.find("spPr"), theme, true);
+  if (leaderColor) out.leaderLineColor = leaderColor;
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+/** 解析 c:dLbls 下的逐个 c:dLbl 自定义文本与样式 */
+function parsePointLabels(dLbls: XmlElement, theme: Record<string, string>): Record<number, ChartDataLabel> | undefined {
+  let out: Record<number, ChartDataLabel> | undefined;
+  for (const dl of dLbls.findAll("dLbl")) {
+    const idx = parseInt(dl.find("idx")?.attr("val") ?? "", 10);
+    if (!Number.isFinite(idx) || idx < 0) continue;
+    const lbl: ChartDataLabel = {};
+    const tx = dl.find("tx");
+    if (tx) {
+      const rich = tx.find("rich");
+      if (rich) {
+        const paras: string[] = [];
+        for (const p of rich.findAll("p")) {
+          const buf: string[] = [];
+          collectDescText(p, "t", buf);
+          paras.push(buf.join(""));
+        }
+        const text = paras.filter(s => s.trim().length > 0).join("\n");
+        if (text) lbl.text = text;
+        const rPrEl = findDeepLocal(rich, "rPr");
+        const rsz = parseFloat(rPrEl?.attr("sz") ?? "");
+        if (Number.isFinite(rsz) && rsz > 0) lbl.sizePt = rsz / 100;
+        const rb = rPrEl?.attr("b");
+        if (rb === "1" || rb === "true") lbl.bold = true;
+        else if (rb === "0" || rb === "false") lbl.bold = false;
+      }
+      if (!lbl.text) {
+        const sref = readStrRef(tx);
+        const first = sref?.values.find(v => v != null && v !== "");
+        if (first) lbl.text = first;
+      }
+    }
+    const style = parseTxPrStyle(dl.find("txPr"), theme);
+    if (style) {
+      if (style.sizePt !== undefined) lbl.sizePt = style.sizePt;
+      if (style.color) lbl.color = style.color;
+      if (style.bold !== undefined) lbl.bold = style.bold;
+    }
+    const pos = dl.find("dLblPos")?.attr("val");
+    if (pos) lbl.position = pos;
+    if (Object.keys(lbl).length > 0) {
+      if (!out) out = {};
+      out[idx] = lbl;
+    }
+  }
+  return out;
 }
 
 function clampNum(v: number, lo: number, hi: number): number {
@@ -421,7 +594,7 @@ function parseView3D(chartEl: XmlElement, plotEl: XmlElement): NonNullable<Chart
   };
 }
 
-function parseAxis(el: XmlElement): ChartAxisSpec {
+function parseAxis(el: XmlElement, theme: Record<string, string>): ChartAxisSpec {
   const out: ChartAxisSpec = {};
   const title = parseTitleText(el.find("title"));
   if (title) out.title = title;
@@ -438,18 +611,47 @@ function parseAxis(el: XmlElement): ChartAxisSpec {
   }
   const majorUnit = parseFloat(el.find("majorUnit")?.attr("val") ?? "");
   if (Number.isFinite(majorUnit) && majorUnit > 0) out.majorUnit = majorUnit;
-  out.gridlines = !!el.find("majorGridlines");
+  const style = parseTxPrStyle(el.find("txPr"), theme);
+  if (style) out.style = style;
+  const axLn = el.find("spPr")?.find("ln");
+  if (axLn) {
+    if (axLn.find("noFill")) out.noLine = true;
+    else {
+      const axColor = parseFillColor(axLn.find("solidFill"), theme);
+      if (axColor) out.lineColor = axColor;
+      const axW = parseFloat(axLn.attr("w") ?? "");
+      if (Number.isFinite(axW) && axW > 0) out.lineWidthPx = Math.max(0.5, axW / 9525);
+    }
+  }
+  const majorGrid = el.find("majorGridlines");
+  out.gridlines = !!majorGrid;
+  if (majorGrid) {
+    const gridLn = majorGrid.find("spPr")?.find("ln");
+    if (gridLn) {
+      if (gridLn.find("noFill")) out.gridlines = false;
+      else {
+        const gridColor = parseFillColor(gridLn.find("solidFill"), theme);
+        if (gridColor) out.gridColor = gridColor;
+        const gridW = parseFloat(gridLn.attr("w") ?? "");
+        if (Number.isFinite(gridW) && gridW > 0) out.gridWidthPx = Math.max(0.5, gridW / 9525);
+      }
+    }
+  }
   return out;
 }
 
-function parseLegend(chartEl: XmlElement): ChartLegendSpec | undefined {
+function parseLegend(chartEl: XmlElement, theme: Record<string, string>): ChartLegendSpec | undefined {
   const legendEl = chartEl.find("legend");
   if (!legendEl) return undefined;
   const visible = legendEl.find("delete")?.attr("val") !== "1";
   const rawPos = legendEl.find("legendPos")?.attr("val");
   const position: ChartLegendSpec["position"] =
     rawPos === "b" || rawPos === "t" || rawPos === "l" || rawPos === "r" || rawPos === "tr" ? rawPos : "r";
-  return { position, visible };
+  const out: ChartLegendSpec = { position, visible };
+  const style = parseTxPrStyle(legendEl.find("txPr"), theme);
+  if (style?.sizePt !== undefined) out.sizePt = style.sizePt;
+  if (style?.color) out.color = style.color;
+  return out;
 }
 
 function parseSeries(
@@ -509,6 +711,8 @@ function parseSeries(
   const spPr = s.find("spPr");
   const col = parseSpPrColor(spPr, theme, preferLine);
   if (col) ser.color = col;
+  const lnW = parseFloat(spPr?.find("ln")?.attr("w") ?? "");
+  if (Number.isFinite(lnW) && lnW > 0) ser.lineWidthPx = Math.max(0.5, Math.min(12, lnW / 9525));
 
   // 逐点颜色
   for (const dp of s.findAll("dPt")) {
@@ -524,10 +728,26 @@ function parseSeries(
   // 数据标签（系列级）
   const dl = parseDataLabels(s);
   if (dl !== undefined) ser.dataLabels = dl;
+  const dLblsEl = s.find("dLbls");
+  if (dLblsEl) {
+    const opts = parseLabelOpts(dLblsEl, theme);
+    if (opts) ser.labelOpts = opts;
+    const pointLabels = parsePointLabels(dLblsEl, theme);
+    if (pointLabels) ser.pointLabels = pointLabels;
+  }
 
   // 平滑 / 连线标记（c:smooth）
   const smoothVal = s.find("smooth")?.attr("val");
   if (smoothVal === "1" || smoothVal === "true") ser.smooth = true;
+
+  // 数据标记（c:marker：symbol="none" 不显示标记，size 单位 pt）
+  const markerEl = s.find("marker");
+  if (markerEl) {
+    const sym = markerEl.find("symbol")?.attr("val");
+    if (sym) ser.marker = sym;
+    const msz = parseFloat(markerEl.find("size")?.attr("val") ?? "");
+    if (Number.isFinite(msz) && msz > 0) ser.markerSize = msz;
+  }
 
   if (ref.nameF || ref.catF || ref.valF || ref.xF) ser.ref = ref;
   return ser;
@@ -585,6 +805,43 @@ export function parseChartSpace(input: string | XmlElement, opts: ChartParseOpti
   }
   if (palette.length > 0) spec.palette = palette;
 
+  // chartSpace 外框：背景填充与边框线
+  const rootSpPr = root.local === "chartSpace" ? root.find("spPr") : undefined;
+  if (rootSpPr) {
+    const fill = parseFillColor(rootSpPr.find("solidFill"), theme);
+    if (fill) spec.background = "#" + fill.toLowerCase();
+    const ln = rootSpPr.find("ln");
+    if (ln) {
+      const lineCol = ln.find("noFill") ? undefined : parseFillColor(ln.find("solidFill"), theme);
+      if (lineCol) {
+        const wEmu = parseFloat(ln.attr("w") ?? "");
+        const widthPx = Number.isFinite(wEmu) && wEmu > 0 ? Math.max(0.5, wEmu / 9525) : 1;
+        spec.border = { color: lineCol, widthPx };
+      }
+    }
+  }
+
+  // 绘图区手动布局（layoutTarget=inner，edge 模式：x/y/w/h 为相对图表宽高的 0~1 比例）
+  const manual = plotArea.find("layout")?.find("manualLayout");
+  if (manual) {
+    const target = manual.find("layoutTarget")?.attr("val");
+    if (!target || target === "inner") {
+      const num = (k: string): number => parseFloat(manual.find(k)?.attr("val") ?? "");
+      const x = num("x");
+      const y = num("y");
+      const w = num("w");
+      const h = num("h");
+      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(w) && Number.isFinite(h) && w > 0 && h > 0) {
+        spec.plotLayout = {
+          x: clampNum(x, 0, 1),
+          y: clampNum(y, 0, 1),
+          w: clampNum(w, 0.05, 1),
+          h: clampNum(h, 0.05, 1)
+        };
+      }
+    }
+  }
+
   const title = parseTitleText(chartEl.find("title"));
   if (title) spec.title = title;
 
@@ -612,6 +869,22 @@ export function parseChartSpace(input: string | XmlElement, opts: ChartParseOpti
     const plotLabels = parseDataLabels(plotEl);
     if (plotLabels !== undefined) spec.dataLabels = plotLabels;
   }
+  // 图表级 / 绘图类型级 dLbls 的开关与文字样式（系列级 labelOpts 优先）
+  const chartDL = chartEl.find("dLbls");
+  const plotDL = plotEl.find("dLbls");
+  const chartLabelOpts = chartDL ? parseLabelOpts(chartDL, theme) : undefined;
+  const plotLabelOpts = plotDL ? parseLabelOpts(plotDL, theme) : undefined;
+  if (chartLabelOpts || plotLabelOpts) {
+    spec.labelOpts = { ...(plotLabelOpts ?? {}), ...(chartLabelOpts ?? {}) };
+  }
+  const styleSrc = chartLabelOpts ?? plotLabelOpts;
+  if (styleSrc && (styleSrc.sizePt !== undefined || styleSrc.color || styleSrc.bold !== undefined)) {
+    const st: ChartLabelStyle = {};
+    if (styleSrc.sizePt !== undefined) st.sizePt = styleSrc.sizePt;
+    if (styleSrc.color) st.color = styleSrc.color;
+    if (styleSrc.bold !== undefined) st.bold = styleSrc.bold;
+    spec.dataLabelStyle = st;
+  }
 
   // 系列
   const preferLine = kind === "line" || kind === "scatter";
@@ -630,7 +903,7 @@ export function parseChartSpace(input: string | XmlElement, opts: ChartParseOpti
   // 轴
   const axisNodes = plotArea.children.filter(c => c.local === "catAx" || c.local === "dateAx" || c.local === "serAx" || c.local === "valAx");
   for (const a of axisNodes) {
-    const parsed = parseAxis(a);
+    const parsed = parseAxis(a, theme);
     const pos = a.find("axPos")?.attr("val");
     if (pos === "l" || pos === "r") {
       if (!spec.yAxis) spec.yAxis = parsed;
@@ -644,7 +917,7 @@ export function parseChartSpace(input: string | XmlElement, opts: ChartParseOpti
     }
   }
 
-  const legend = parseLegend(chartEl);
+  const legend = parseLegend(chartEl, theme);
   if (legend) spec.legend = legend;
 
   // 降级提示

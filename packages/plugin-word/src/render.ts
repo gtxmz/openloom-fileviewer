@@ -18,7 +18,7 @@ import {
   isMobileViewport,
   openExternalLinkConfirm,
   openImageLightbox,
-  paintChart,
+  paintChartSvg,
   rasterToCanvas,
   renderMetafileToCanvas,
   safeExternalUrl,
@@ -93,6 +93,7 @@ function ensureStyle(): void {
 .openloom-fileviewer-word-image { position:absolute; }
 .openloom-fileviewer-word-image img { display:block; width:100%; height:100%; object-fit:contain; user-select:none; -webkit-user-drag:none; }
 .openloom-fileviewer-word-image canvas { display:block; width:100%; height:100%; object-fit:contain; }
+.openloom-fileviewer-word-image svg { display:block; width:100%; height:100%; }
 .openloom-fileviewer-word-placeholder { display:flex; align-items:center; justify-content:center; width:100%; height:100%; box-sizing:border-box; border:1px dashed #98a2b3; background:#f2f4f7; color:#667085; font-size:11px; text-align:center; overflow:hidden; word-break:break-all; padding:2px 4px; }
 .openloom-fileviewer-word-rect { position:absolute; pointer-events:none; }
 .openloom-fileviewer-word-line { position:absolute; transform-origin:0 50%; pointer-events:none; }
@@ -183,14 +184,18 @@ function makeCanvasElement(w: number, h: number): { canvas: HTMLCanvasElement; c
   return { canvas, ctx };
 }
 
-/** 内嵌图表：在 canvas 上用 core 的 paintChart 绘制 */
-function makeChartCanvas(chart: NonNullable<LayoutImageItem["chart"]>, w: number, h: number): HTMLCanvasElement | null {
-  const cw = Math.max(1, w);
-  const ch = Math.max(1, h);
-  const { canvas, ctx } = makeCanvasElement(cw, ch);
-  if (!ctx) return null;
-  paintChart(ctx, chart.spec, cw, ch);
-  return canvas;
+/** 内嵌图表：由 core 输出矢量 SVG（任意放大/缩放保持清晰） */
+function makeChartSvg(chart: NonNullable<LayoutImageItem["chart"]>, w: number, h: number): Element | null {
+  try {
+    const svg = paintChartSvg(chart.spec, Math.max(1, w), Math.max(1, h));
+    if (!svg || typeof DOMParser === "undefined") return null;
+    const parsed = new DOMParser().parseFromString(svg, "image/svg+xml");
+    const root = parsed.documentElement;
+    if (!root || root.nodeName.toLowerCase() !== "svg") return null;
+    return document.importNode(root, true);
+  } catch {
+    return null;
+  }
 }
 
 /** 内嵌 SmartArt：在 canvas 上绘制形状与居中文本 */
@@ -270,6 +275,99 @@ function attachImageZoom(wrap: HTMLElement, source: ImageLightboxSource): () => 
   };
 }
 
+/** 绘制图片项（wrap 已带定位样式）；稀疏延迟资产首次绘制时展示占位并异步加载后重绘该节点 */
+function renderImageNode(wrap: HTMLElement, it: LayoutImageItem, doc: DocDocument, host: RenderHost): void {
+  if (it.chart) {
+    const svg = makeChartSvg(it.chart, it.w, it.h);
+    if (svg) wrap.appendChild(svg);
+    else setChildren(wrap, makePlaceholder(it.chart.spec.title ? `[图表] ${it.chart.spec.title}` : "[图表]"));
+    return;
+  }
+  if (it.diagram) {
+    const cv = makeDiagramCanvas(it.diagram, it.w, it.h);
+    if (cv) wrap.appendChild(cv);
+    else setChildren(wrap, makePlaceholder(it.diagram.label ? `[SmartArt] ${it.diagram.label}` : "[SmartArt]"));
+    return;
+  }
+  const asset = it.asset ? doc.assets[it.asset] : undefined;
+  if (asset && !asset.data) {
+    if (asset.lazy && typeof host.assets.load === "function") {
+      const lazyRef = asset.lazy;
+      setChildren(wrap, makePlaceholder(it.label ?? "[图片加载中…]"));
+      host.assets
+        .load(lazyRef)
+        .then(bytes => {
+          if (host.signal.aborted) return;
+          asset.data = bytes;
+          if (!asset.mime) asset.mime = lazyRef.mime ?? "";
+          clearChildren(wrap);
+          wrap.style.cursor = "";
+          renderImageNode(wrap, it, doc, host);
+        })
+        .catch(() => {
+          setChildren(wrap, makePlaceholder("[图片加载失败]"));
+        });
+      return;
+    }
+    setChildren(wrap, makePlaceholder("[图片加载失败]"));
+    return;
+  }
+  const data = asset?.data;
+  const mime = (asset?.mime ?? "").toLowerCase();
+  if (asset && data && (mime === "image/x-emf" || mime === "image/x-wmf")) {
+    // EMF/WMF 元文件：core 元文件渲染器栅格化到 canvas
+    const cv = renderMetafileAsset(data, it, host);
+    if (cv) {
+      wrap.appendChild(fitCanvas(cv));
+      attachImageZoom(wrap, { data, mime: asset.mime });
+    } else {
+      setChildren(wrap, makePlaceholder("[图片加载失败]"));
+    }
+    return;
+  }
+  if (asset && data && mime === "image/tiff") {
+    // TIFF：浏览器不原生支持，解码光栅后画到 canvas
+    const cv = renderTiffAsset(data, it);
+    if (cv) {
+      wrap.appendChild(fitCanvas(cv));
+      attachImageZoom(wrap, { data, mime: asset.mime });
+    } else {
+      setChildren(wrap, makePlaceholder("[图片加载失败]"));
+    }
+    return;
+  }
+  const url = asset && data ? host.assets.resolve(data, asset.mime) : null;
+  if (url && asset && data) {
+    const img = document.createElement("img");
+    img.src = url;
+    img.alt = it.label ?? "";
+    img.draggable = false;
+    const detach = attachImageZoom(wrap, { data, mime: asset.mime });
+    img.addEventListener("error", () => {
+      detach();
+      setChildren(wrap, makePlaceholder("[图片加载失败]"));
+    });
+    wrap.appendChild(img);
+  } else if (it.externalSrc) {
+    const img = document.createElement("img");
+    img.src = it.externalSrc;
+    img.alt = it.label ?? "";
+    img.draggable = false;
+    const externalSrc = it.externalSrc;
+    const detach = attachImageZoom(wrap, externalSrc);
+    img.addEventListener("error", () => {
+      detach();
+      setChildren(wrap, makePlaceholder("[外链图片加载失败]"));
+      host.warn("word.image", "外链图片加载失败", { src: externalSrc });
+    });
+    wrap.appendChild(img);
+  } else if (it.asset) {
+    setChildren(wrap, makePlaceholder("[图片加载失败]"));
+  } else {
+    setChildren(wrap, makePlaceholder(it.label ?? "[图片暂不支持预览]"));
+  }
+}
+
 function renderItemsInto(surface: HTMLElement, items: LayoutItem[], doc: DocDocument, host: RenderHost): void {
   for (const it of items) {
     if (it.kind === "rect") {
@@ -322,76 +420,7 @@ function renderItemsInto(surface: HTMLElement, items: LayoutItem[], doc: DocDocu
       let css = `left:${cssPx(it.x)};top:${cssPx(it.y)};width:${cssPx(Math.max(1, it.w))};height:${cssPx(Math.max(1, it.h))};`;
       if (it.z !== undefined) css += `z-index:${it.z};`;
       wrap.style.cssText = css;
-      if (it.chart) {
-        const cv = makeChartCanvas(it.chart, it.w, it.h);
-        if (cv) wrap.appendChild(cv);
-        else setChildren(wrap, makePlaceholder(it.chart.spec.title ? `[图表] ${it.chart.spec.title}` : "[图表]"));
-        surface.appendChild(wrap);
-        continue;
-      }
-      if (it.diagram) {
-        const cv = makeDiagramCanvas(it.diagram, it.w, it.h);
-        if (cv) wrap.appendChild(cv);
-        else setChildren(wrap, makePlaceholder(it.diagram.label ? `[SmartArt] ${it.diagram.label}` : "[SmartArt]"));
-        surface.appendChild(wrap);
-        continue;
-      }
-      const asset = it.asset ? doc.assets[it.asset] : undefined;
-      const mime = (asset?.mime ?? "").toLowerCase();
-      if (asset && (mime === "image/x-emf" || mime === "image/x-wmf")) {
-        // EMF/WMF 元文件：core 元文件渲染器栅格化到 canvas
-        const cv = renderMetafileAsset(asset.data, it, host);
-        if (cv) {
-          wrap.appendChild(fitCanvas(cv));
-          attachImageZoom(wrap, { data: asset.data, mime: asset.mime });
-        } else {
-          setChildren(wrap, makePlaceholder("[图片加载失败]"));
-        }
-        surface.appendChild(wrap);
-        continue;
-      }
-      if (asset && mime === "image/tiff") {
-        // TIFF：浏览器不原生支持，解码光栅后画到 canvas
-        const cv = renderTiffAsset(asset.data, it);
-        if (cv) {
-          wrap.appendChild(fitCanvas(cv));
-          attachImageZoom(wrap, { data: asset.data, mime: asset.mime });
-        } else {
-          setChildren(wrap, makePlaceholder("[图片加载失败]"));
-        }
-        surface.appendChild(wrap);
-        continue;
-      }
-      const url = asset ? host.assets.resolve(asset.data, asset.mime) : null;
-      if (url) {
-        const img = document.createElement("img");
-        img.src = url;
-        img.alt = it.label ?? "";
-        img.draggable = false;
-        const detach = attachImageZoom(wrap, { data: asset!.data, mime: asset!.mime });
-        img.addEventListener("error", () => {
-          detach();
-          setChildren(wrap, makePlaceholder("[图片加载失败]"));
-        });
-        wrap.appendChild(img);
-      } else if (it.externalSrc) {
-        const img = document.createElement("img");
-        img.src = it.externalSrc;
-        img.alt = it.label ?? "";
-        img.draggable = false;
-        const externalSrc = it.externalSrc;
-        const detach = attachImageZoom(wrap, externalSrc);
-        img.addEventListener("error", () => {
-          detach();
-          setChildren(wrap, makePlaceholder("[外链图片加载失败]"));
-          host.warn("word.image", "外链图片加载失败", { src: externalSrc });
-        });
-        wrap.appendChild(img);
-      } else if (it.asset) {
-        setChildren(wrap, makePlaceholder("[图片加载失败]"));
-      } else {
-        setChildren(wrap, makePlaceholder(it.label ?? "[图片暂不支持预览]"));
-      }
+      renderImageNode(wrap, it, doc, host);
       surface.appendChild(wrap);
     }
   }

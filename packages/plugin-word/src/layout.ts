@@ -71,7 +71,7 @@ export interface LayoutImageItem {
   asset?: string;
   externalSrc?: string;
   label?: string;
-  /** 内嵌图表：渲染时在 canvas 上用 paintChart 绘制 */
+  /** 内嵌图表：渲染时由 paintChartSvg 生成矢量 SVG */
   chart?: DocChart;
   /** 内嵌 SmartArt：渲染时在 canvas 上绘制形状 */
   diagram?: DocDiagram;

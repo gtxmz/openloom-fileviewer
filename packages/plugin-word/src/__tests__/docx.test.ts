@@ -615,6 +615,8 @@ describe("parseDocx：图表与 SmartArt", () => {
     expect(chart?.spec.series[0].color).toBe("4472C4");
     // chartColorStyle 回填调色板；chartStyle 回填背景
     expect(chart?.spec.palette?.slice(0, 2)).toEqual(["4472C4", "FF8800"]);
+    // 第二轮浅化变体（tint 0.35）追加在基础色之后
+    expect(chart?.spec.palette).toEqual(["4472C4", "FF8800", "85A3D9", "FFB259"]);
     expect(chart?.spec.background).toBe("#fff7e6");
     expect(chart?.w).toBeCloseTo(300, 0);
     expect(chart?.h).toBeCloseTo(180, 0);
