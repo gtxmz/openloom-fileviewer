@@ -34,6 +34,11 @@ function makeCtx(rec: DrawRec): CanvasRenderingContext2D {
     beginPath() {},
     moveTo() {},
     lineTo() {},
+    quadraticCurveTo() {},
+    arc() {},
+    ellipse() {},
+    rect() {},
+    setLineDash() {},
     closePath() {},
     stroke() {},
     fill() {},
@@ -133,10 +138,10 @@ describe("diagram 渲染器", () => {
     expect(textsOf(rec)).toContain("第一页节点");
     expect(canvas?.getAttribute("title")).toBeNull();
 
-    renderer.destroy();
+    renderer.destroy?.();
   });
 
-  it("页面下拉切换后重绘为新页面内容", () => {
+  it("连续滚动：所有页面一次排布，下拉切换同步角标并定位", () => {
     const doc = makeDoc([
       page([{ kind: "rect", x: 0, y: 0, w: 100, h: 40, text: "第一页节点" }], "页面一"),
       page([{ kind: "text", x: 0, y: 0, w: 120, h: 24, text: "第二页文本", size: 16 }], "页面二")
@@ -144,17 +149,28 @@ describe("diagram 渲染器", () => {
     const { host } = makeHost(container);
     const renderer = createDiagramRenderer(doc, host);
     renderer.render();
+    // 连续滚动：两页内容一次渲染并排布
     expect(textsOf(rec)).toContain("第一页节点");
+    expect(textsOf(rec)).toContain("第二页文本");
+    expect(container.querySelectorAll(".openloom-fileviewer-diagram-stage canvas")).toHaveLength(2);
+    const badge = (): HTMLElement | null => container.querySelector(".openloom-fileviewer-page-badge");
+    expect(badge()?.textContent).toBe("1 / 2");
+    expect(badge()?.getAttribute("data-total")).toBe("2");
 
-    rec.texts.length = 0;
+    const before = rec.texts.length;
     const select = container.querySelector(".openloom-fileviewer-diagram-select") as HTMLSelectElement;
     select.value = "1";
     select.dispatchEvent(new Event("change"));
-    expect(textsOf(rec)).toContain("第二页文本");
-    expect(textsOf(rec)).not.toContain("第一页节点");
-    expect(container.querySelectorAll(".openloom-fileviewer-diagram-stage canvas")).toHaveLength(1);
+    // 已渲染页不重绘，仅同步当前页角标
+    expect(rec.texts.length).toBe(before);
+    expect(badge()?.textContent).toBe("2 / 2");
+    expect(container.querySelectorAll(".openloom-fileviewer-diagram-stage canvas")).toHaveLength(2);
 
-    renderer.destroy();
+    select.value = "0";
+    select.dispatchEvent(new Event("change"));
+    expect(badge()?.textContent).toBe("1 / 2");
+
+    renderer.destroy?.();
   });
 
   it("缩放按钮调整画布尺寸与百分比标签，100% 复位", () => {
@@ -196,7 +212,7 @@ describe("diagram 渲染器", () => {
     expect(zoomLabel()).toBe("100%");
     expect(container.querySelectorAll(".openloom-fileviewer-diagram-stage canvas")).toHaveLength(1);
 
-    renderer.destroy();
+    renderer.destroy?.();
   });
 
   it("空页显示占位提示，单页显示页面名且不渲染下拉", () => {
@@ -211,7 +227,7 @@ describe("diagram 渲染器", () => {
     expect(container.querySelector(".openloom-fileviewer-diagram-select")).toBeNull();
     expect(container.querySelector(".openloom-fileviewer-diagram-page-name")?.textContent).toBe("空白页");
 
-    renderer.destroy();
+    renderer.destroy?.();
   });
 
   it("超大图表降级缩放并只告警一次 diagram.render", () => {
@@ -232,7 +248,7 @@ describe("diagram 渲染器", () => {
     expect(parseFloat(canvas.style.width)).toBeLessThanOrEqual(8192);
     expect(parseFloat(canvas.style.height)).toBeLessThanOrEqual(8192);
 
-    renderer.destroy();
+    renderer.destroy?.();
   });
 
   it("destroy 与宿主 abort 幂等清理节点和监听器，样式的注入保持幂等", () => {
@@ -242,7 +258,7 @@ describe("diagram 渲染器", () => {
     renderer.render();
     const root = container.querySelector(".openloom-fileviewer-diagram");
     const zoomIn = container.querySelector(".openloom-fileviewer-diagram-zoom-in") as HTMLButtonElement;
-    renderer.destroy();
+    renderer.destroy?.();
     expect(container.querySelector(".openloom-fileviewer-diagram")).toBeNull();
     expect(root?.parentNode).toBeNull();
     expect(() => renderer.destroy()).not.toThrow();
@@ -270,6 +286,28 @@ describe("diagram 渲染器", () => {
     const renderer = createDiagramRenderer(doc, host);
     renderer.render();
     expect(container.querySelector(".openloom-fileviewer-diagram")).toBeNull();
-    renderer.destroy();
+    renderer.destroy?.();
+  });
+
+  it("绘制 BPMN 模型的椭圆、菱形、符号、虚线连线与居中换行文本", () => {
+    const items: DiagramItem[] = [
+      { kind: "rect", x: 0, y: 0, w: 400, h: 120, behind: true, dash: true, noFill: true, rx: 8 },
+      { kind: "ellipse", x: 20, y: 40, w: 36, h: 36, strokeWidth: 4 },
+      { kind: "diamond", x: 100, y: 30, w: 50, h: 50 },
+      { kind: "rect", x: 180, y: 20, w: 100, h: 80, rx: 8, strokeWidth: 3.2 },
+      { kind: "line", points: [56, 58, 100, 55], arrow: true, dash: true, arrowStyle: "open", width: 1.6 },
+      { kind: "line", points: [150, 55, 180, 58], arrow: true, arrowStyle: "filled" },
+      { kind: "symbol", symbol: "timer", cx: 38, cy: 58, size: 16 },
+      { kind: "symbol", symbol: "user", cx: 195, cy: 35, size: 12 },
+      { kind: "text", x: 170, y: 104, w: 120, h: 30, text: "用户任务", size: 12, align: "center", wrap: true }
+    ];
+    const doc = makeDoc([page(items)], "bpmn");
+    const { host } = makeHost(container);
+    const renderer = createDiagramRenderer(doc, host);
+    renderer.render();
+    expect(container.querySelector(".openloom-fileviewer-diagram-format")?.textContent).toBe("BPMN");
+    expect(container.querySelectorAll(".openloom-fileviewer-diagram-stage canvas")).toHaveLength(1);
+    expect(textsOf(rec)).toContain("用户任务");
+    renderer.destroy?.();
   });
 });

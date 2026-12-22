@@ -9,16 +9,19 @@ import {
   type XmlElement
 } from "@open-loom.com/fileviewer-core";
 import { inflateSync, unzlibSync } from "fflate";
+import { parseBpmnText } from "./bpmn";
 import type { DiagramDoc, DiagramItem, DiagramPage, LineItem, RectItem, TextItem } from "./model";
 
 const DRAWIO_EXTENSIONS = ["drawio", "dio"];
 const XMIND_EXTENSIONS = ["xmind"];
 const EXCALIDRAW_EXTENSIONS = ["excalidraw"];
+const BPMN_EXTENSIONS = ["bpmn"];
 
 export const PLUGIN_FORMATS: readonly string[] = [
   ...DRAWIO_EXTENSIONS,
   ...XMIND_EXTENSIONS,
-  ...EXCALIDRAW_EXTENSIONS
+  ...EXCALIDRAW_EXTENSIONS,
+  ...BPMN_EXTENSIONS
 ];
 
 /** 单页最多保留的元素数（顶点 + 边 / 主题 + 连线等） */
@@ -77,7 +80,7 @@ function numAttr(el: XmlElement, name: string, fallback: number): number {
 
 /**
  * 识别图表格式，返回匹配权重：100（ZIP 且含 content.json / content.xml 的 XMind）、
- * 90（文本特征匹配 drawio / excalidraw）、1（扩展名兜底）、0（不匹配）。
+ * 90（文本特征匹配 drawio / excalidraw / bpmn）、1（扩展名兜底）、0（不匹配）。
  * 容错：任何异常都返回 0，不向上抛出。
  */
 export function detectDiagram(buf: ArrayBuffer | Uint8Array, hint?: DetectHint): number {
@@ -96,13 +99,15 @@ export function detectDiagram(buf: ArrayBuffer | Uint8Array, hint?: DetectHint):
       const head = decodeText(data.subarray(0, Math.min(data.length, 4096)));
       if (/<mxfile[\s/>]/i.test(head) || /<mxGraphModel[\s/>]/i.test(head)) return 90;
       if (head.indexOf('"excalidraw"') >= 0) return 90;
+      if (looksLikeBpmn(head)) return 90;
     }
 
     const ext = (hint?.ext ?? "").toLowerCase();
     if (
       DRAWIO_EXTENSIONS.indexOf(ext) >= 0 ||
       XMIND_EXTENSIONS.indexOf(ext) >= 0 ||
-      EXCALIDRAW_EXTENSIONS.indexOf(ext) >= 0
+      EXCALIDRAW_EXTENSIONS.indexOf(ext) >= 0 ||
+      BPMN_EXTENSIONS.indexOf(ext) >= 0
     ) {
       return 1;
     }
@@ -110,6 +115,14 @@ export function detectDiagram(buf: ArrayBuffer | Uint8Array, hint?: DetectHint):
   } catch {
     return 0;
   }
+}
+
+/** 判断文本头部是否为 BPMN 2.0（BPMN 命名空间 + definitions 根元素） */
+function looksLikeBpmn(head: string): boolean {
+  return (
+    head.indexOf("http://www.omg.org/spec/BPMN/20100524/MODEL") >= 0 &&
+    /<(?:[A-Za-z0-9_]+:)?definitions[\s>]/.test(head)
+  );
 }
 
 // ---------------------------------------------------------------------------
@@ -894,6 +907,7 @@ export function parseDiagram(buf: ArrayBuffer | Uint8Array, ctx: ParseContext): 
   const head = decodeText(data.subarray(0, Math.min(data.length, 4096)));
   const looksDrawio = /<mxfile[\s/>]/i.test(head) || /<mxGraphModel[\s/>]/i.test(head);
   const looksExcalidraw = head.indexOf('"excalidraw"') >= 0;
+  const looksBpmn = looksLikeBpmn(head);
 
   let doc: DiagramDoc;
   if (looksDrawio || formatHint === "drawio" || formatHint === "dio") {
@@ -901,6 +915,11 @@ export function parseDiagram(buf: ArrayBuffer | Uint8Array, ctx: ParseContext): 
       throw new OpenLoomFileViewerError("LIMIT_EXCEEDED", "图表文件超过解析限额");
     }
     doc = parseDrawioText(decodeText(data), ctx, warn);
+  } else if (looksBpmn || formatHint === "bpmn") {
+    if (data.length > ctx.limits.maxXmlBytes) {
+      throw new OpenLoomFileViewerError("LIMIT_EXCEEDED", "工作流图文件超过解析限额");
+    }
+    doc = parseBpmnText(decodeText(data), ctx, warn);
   } else if (looksExcalidraw || formatHint === "excalidraw") {
     if (data.length > ctx.limits.maxTextBytes) {
       throw new OpenLoomFileViewerError("LIMIT_EXCEEDED", "图表文件超过解析限额");

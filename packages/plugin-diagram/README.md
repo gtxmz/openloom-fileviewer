@@ -2,7 +2,7 @@
 
 ## 作用
 
-OpenLoom FileViewer 的图表插件，导出 `diagramPlugin`：解析图表与思维导图文件（drawio / XMind / Excalidraw）为统一的纯数据页面模型，并在主线程用 Canvas 以只读方式绘制，提供页面切换、缩放与适应窗口等工具栏交互。解析在 Worker 中执行，无 Worker 环境自动回退主线程。
+OpenLoom FileViewer 的图表插件，导出 `diagramPlugin`：解析图表、思维导图与工作流图形文件（drawio / XMind / Excalidraw / BPMN）为统一的纯数据页面模型，并在主线程用 Canvas 以只读方式绘制，提供页面切换、缩放与适应窗口等工具栏交互。解析在 Worker 中执行，无 Worker 环境自动回退主线程。
 
 ## 用法与文档
 

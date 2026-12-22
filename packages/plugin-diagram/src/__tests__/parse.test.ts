@@ -71,7 +71,7 @@ function rectByText(items: DiagramItem[], text: string): RectItem {
 
 describe("diagram detect", () => {
   it("导出格式列表", () => {
-    expect(PLUGIN_FORMATS).toEqual(["drawio", "dio", "xmind", "excalidraw"]);
+    expect(PLUGIN_FORMATS).toEqual(["drawio", "dio", "xmind", "excalidraw", "bpmn"]);
   });
 
   it("按文本特征识别 drawio 与 excalidraw（90）", () => {
@@ -79,6 +79,13 @@ describe("diagram detect", () => {
     expect(detectDiagram(toBuf(strToU8('<mxGraphModel><root/></mxGraphModel>')))).toBe(90);
     expect(detectDiagram(toBuf(strToU8('<?xml version="1.0"?>\n<mxfile></mxfile>')))).toBe(90);
     expect(detectDiagram(toBuf(strToU8('{"type":"excalidraw","elements":[]}')))).toBe(90);
+  });
+
+  it("按文本特征识别 BPMN（90）", () => {
+    const bpmn =
+      '<?xml version="1.0"?><definitions xmlns="http://www.omg.org/spec/BPMN/20100524/MODEL" id="d"></definitions>';
+    expect(detectDiagram(toBuf(strToU8(bpmn)))).toBe(90);
+    expect(detectDiagram(toBuf(strToU8('<definitions id="d"></definitions>')))).toBe(0);
   });
 
   it("按 ZIP 内容识别 XMind（100），并兼容 content.xml", () => {
@@ -97,6 +104,7 @@ describe("diagram detect", () => {
     expect(detectDiagram(junk, { ext: "dio" })).toBe(1);
     expect(detectDiagram(junk, { ext: "xmind" })).toBe(1);
     expect(detectDiagram(junk, { ext: "excalidraw" })).toBe(1);
+    expect(detectDiagram(junk, { ext: "bpmn" })).toBe(1);
     expect(detectDiagram(junk, { ext: "txt" })).toBe(0);
     expect(detectDiagram(junk)).toBe(0);
     expect(detectDiagram(toBuf(new Uint8Array(0)), { ext: "drawio" })).toBe(0);
