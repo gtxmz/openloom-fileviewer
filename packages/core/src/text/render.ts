@@ -37,7 +37,7 @@ const TEXT_STYLE = [
   ".openloom-fileviewer-text-banner.is-warn{background:#fff8e6;color:#7a4a00;border-bottom-color:#f3d58a;}",
   ".openloom-fileviewer-text-banner.is-error{background:#fdecea;color:#912018;border-bottom-color:#f5c2c0;}",
   ".openloom-fileviewer-text-body{position:relative;flex:1 1 auto;min-height:0;display:flex;flex-direction:column;}",
-  ".openloom-fileviewer-text-scroll{position:relative;flex:1 1 auto;min-height:0;overflow:auto;outline:none;font-size:13px;line-height:21px;white-space:normal;}",
+  ".openloom-fileviewer-text-scroll{position:relative;flex:1 1 auto;min-height:0;overflow:auto;outline:none;font-size:13px;line-height:21px;white-space:normal;touch-action:pan-x pan-y;}",
   ".openloom-fileviewer-text-scroll:focus{outline:1px solid #9ec1ff;outline-offset:-1px;}",
   ".openloom-fileviewer-text-sizer{position:relative;width:100%;}",
   ".openloom-fileviewer-text-window{position:absolute;top:0;left:0;width:100%;will-change:transform;}",
@@ -69,7 +69,7 @@ const TEXT_STYLE = [
   ".openloom-fileviewer-text-token.tok-level-debug{color:#667085;}",
   ".openloom-fileviewer-text-truncated{color:#8c959f;font-style:italic;}",
   ".openloom-fileviewer-text-empty{flex:1 1 auto;display:flex;align-items:center;justify-content:center;color:#8c959f;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:13px;}",
-  ".openloom-fileviewer-md-scroll{position:relative;flex:1 1 auto;min-height:0;overflow:auto;background:#ffffff;}",
+  ".openloom-fileviewer-md-scroll{position:relative;flex:1 1 auto;min-height:0;overflow:auto;background:#ffffff;touch-action:pan-x pan-y;}",
   ".openloom-fileviewer-md{box-sizing:border-box;width:100%;max-width:960px;margin:0 auto;padding:20px 28px 36px;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:14px;line-height:1.7;color:#1f2328;word-wrap:break-word;overflow-wrap:break-word;}",
   ".openloom-fileviewer-md>*:first-child{margin-top:0;}",
   ".openloom-fileviewer-md h1,.openloom-fileviewer-md h2,.openloom-fileviewer-md h3,.openloom-fileviewer-md h4,.openloom-fileviewer-md h5,.openloom-fileviewer-md h6{margin:1.3em 0 .6em;font-weight:600;line-height:1.3;}",
@@ -109,8 +109,8 @@ const TEXT_STYLE = [
   ".openloom-fileviewer-md-image-alt{overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
   ".openloom-fileviewer-md-image a{color:#0969da;text-decoration:none;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;}",
   ".openloom-fileviewer-md-image a:hover{text-decoration:underline;}",
-  "@media (max-width:640px){.openloom-fileviewer-text-bar{padding:4px 8px;gap:4px 8px;}.openloom-fileviewer-text-code{padding:0 12px 0 8px;}.openloom-fileviewer-text-line-no{padding:0 8px 0 8px;}.openloom-fileviewer-text-toggle{height:34px;}.openloom-fileviewer-md{padding:14px 16px 28px;}.openloom-fileviewer-md pre{padding:10px 12px;}}",
-  "@media (pointer:coarse){.openloom-fileviewer-text-toggle{min-height:38px;}}"
+  "@media (max-width:640px){.openloom-fileviewer-text-bar{padding:4px 8px;gap:4px 8px;}.openloom-fileviewer-text-code{padding:0 12px 0 8px;}.openloom-fileviewer-text-line-no{padding:0 8px 0 8px;}.openloom-fileviewer-text-toggle{height:30px;}.openloom-fileviewer-md{padding:14px 16px 28px;}.openloom-fileviewer-md pre{padding:10px 12px;}}",
+  "@media (pointer:coarse){.openloom-fileviewer-text-toggle{min-height:32px;}}"
 ].join("");
 
 function ensureTextStyle(): void {

@@ -73,6 +73,8 @@ export interface RenderHost {
   readonly limits?: Limits;
   /** 文件名（打开时提供或从 URL 推断，渲染器可用于标题或扩展名推导） */
   readonly name?: string;
+  /** 移动端是否显示工具栏（默认 false：隐藏工具栏，多页文件在左下角显示页码） */
+  readonly mobileToolbar?: boolean;
 }
 
 export interface Renderer {

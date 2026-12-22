@@ -84,11 +84,11 @@ function ensureLightboxStyle(): void {
 .openloom-fileviewer-lightbox-status.is-error { color:#ffb4ab; }
 @media (max-width: 640px) {
   .openloom-fileviewer-lightbox-toolbar { padding:6px 8px; font-size:13px; }
-  .openloom-fileviewer-lightbox button { height:34px; padding:0 9px; font-size:13px; }
+  .openloom-fileviewer-lightbox button { height:30px; padding:0 9px; font-size:13px; }
   .openloom-fileviewer-lightbox-stage { padding:10px; }
 }
 @media (pointer: coarse) {
-  .openloom-fileviewer-lightbox button { min-height:38px; }
+  .openloom-fileviewer-lightbox button { min-height:32px; }
 }
 `;
   document.head.appendChild(style);

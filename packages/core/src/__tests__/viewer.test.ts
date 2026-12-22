@@ -287,4 +287,26 @@ describe("OpenLoom FileViewer 门面", () => {
       vi.unstubAllGlobals();
     }
   });
+
+  it("根容器默认标记移动端工具栏隐藏，mobileToolbar:true 时标记显示并透传给 RenderHost", async () => {
+    const { container, viewer } = setup();
+    await viewer.open(demoBuf(" a"), { name: "a.demo" });
+    expect(container.querySelector(".openloom-fileviewer-root")?.getAttribute("data-mobile-toolbar")).toBe("off");
+    viewer.destroy();
+
+    const seen: Array<boolean | undefined> = [];
+    const plugin = createDemoPlugin({
+      createRenderer(doc, host) {
+        seen.push(host.mobileToolbar);
+        return createDemoPlugin().createRenderer(doc, host);
+      }
+    });
+    const container2 = document.createElement("div");
+    document.body.appendChild(container2);
+    const viewer2 = new OpenLoomFileViewer({ container: container2, plugins: [plugin], useWorker: false, mobileToolbar: true });
+    await viewer2.open(demoBuf(" b"), { name: "b.demo" });
+    expect(container2.querySelector(".openloom-fileviewer-root")?.getAttribute("data-mobile-toolbar")).toBe("on");
+    expect(seen).toEqual([true]);
+    viewer2.destroy();
+  });
 });

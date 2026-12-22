@@ -6,6 +6,7 @@ import { runParse } from "./worker/host";
 import { createAssetStore, type AssetStore } from "./render/assets";
 import { clearElement, setStyles } from "./render/dom";
 import { createLoadingIndicator, type LoadingIndicator } from "./render/loading";
+import { ensureMobileChromeStyle, setMobileToolbarMode } from "./render/mobileChrome";
 import { createAbortController } from "./util/abort";
 import { OpenLoomFileViewerError, toOpenLoomFileViewerError } from "./errors";
 import { isProbablyText } from "./text/detect";
@@ -70,6 +71,8 @@ export interface OpenLoomFileViewerOptions {
   resolvePlugin?: PluginResolver;
   /** 打开文档期间是否在容器内显示加载遮罩（默认 true） */
   loading?: boolean;
+  /** 移动端是否显示工具栏（默认 false：隐藏工具栏，多页文件在左下角显示页码） */
+  mobileToolbar?: boolean;
 }
 
 type AnyHandler = (payload: any) => void;
@@ -98,6 +101,7 @@ export class OpenLoomFileViewer {
   private readonly container: HTMLElement;
   private readonly limits: Limits;
   private readonly useWorker: boolean;
+  private readonly mobileToolbar: boolean;
   private readonly resolvePlugin?: PluginResolver;
   private readonly handlers = new Map<keyof ViewerEvents, Set<AnyHandler>>();
   private root: HTMLElement | null = null;
@@ -120,6 +124,7 @@ export class OpenLoomFileViewer {
     this.container = container;
     this.limits = resolveLimits(options.limits);
     this.useWorker = options.useWorker !== false;
+    this.mobileToolbar = options.mobileToolbar === true;
     this.resolvePlugin = options.resolvePlugin;
     this.registry = new PluginRegistry(options.plugins ?? []);
     this.loadingEnabled = options.loading !== false;
@@ -254,6 +259,8 @@ export class OpenLoomFileViewer {
       const root = document.createElement("div");
       root.className = "openloom-fileviewer-root";
       setStyles(root, { position: "relative", width: "100%", height: "100%", minHeight: "0px", boxSizing: "border-box" });
+      ensureMobileChromeStyle();
+      setMobileToolbarMode(root, this.mobileToolbar);
       this.root = root;
       clearElement(this.container);
       this.container.appendChild(root);
@@ -272,7 +279,8 @@ export class OpenLoomFileViewer {
         source: new Uint8Array(buf),
         embedded: this.createEmbeddedService(),
         limits: this.limits,
-        name
+        name,
+        mobileToolbar: this.mobileToolbar
       };
       this.emit("progress", { phase: "render", ratio: 0 });
       const renderer = plugin.createRenderer(doc, host);
@@ -391,6 +399,7 @@ export class OpenLoomFileViewer {
         container: childContainer,
         plugins: textFallback ? [textPlugin] : [...this.registry.list()],
         useWorker: this.useWorker,
+        mobileToolbar: this.mobileToolbar,
         // 内嵌数据由宿主按已解压字节传入，不再受外层输入大小上限拦截
         limits: { ...this.limits, maxInputBytes: Math.max(this.limits.maxInputBytes, buf.byteLength) },
         resolvePlugin: textFallback ? undefined : this.resolvePlugin

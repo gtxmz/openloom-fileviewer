@@ -167,6 +167,15 @@ export { ensureLoadingStyle, createLoadingIndicator } from "./render/loading";
 export type { LoadingVariant, LoadingIndicatorOptions, LoadingIndicator } from "./render/loading";
 export { isMobileViewport, shouldDefaultFit, getScrollContentSize } from "./render/viewport";
 export type { Size2D } from "./render/viewport";
+export { attachPinchZoom, zoomAroundContent, syncZoomSelect } from "./render/pinchZoom";
+export type { PinchZoomInfo, PinchZoomOptions } from "./render/pinchZoom";
+export {
+  MOBILE_TOOLBAR_ATTR,
+  ensureMobileChromeStyle,
+  setMobileToolbarMode,
+  createPageBadge
+} from "./render/mobileChrome";
+export type { PageBadgeHandle } from "./render/mobileChrome";
 export type {
   ImageLightboxBytes,
   ImageLightboxSource,
