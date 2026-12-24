@@ -1,7 +1,7 @@
 /** EMF（Enhanced Metafile，MS-EMF）解析：把记录流转换为可序列化的 MetafileCommand 列表 */
 import type { MetafileCommand, MetafileInfo, MetafilePoint, MetafileRect } from "./types";
 import { ETO_CLIPPED, ETO_OPAQUE } from "./types";
-import { ByteReader, decodeAnsiBytes, decodeUtf16Le, encodeBase64, round2 } from "./util";
+import { ByteReader, decodeAnsiBytes, decodeUtf16Le, round2 } from "./util";
 
 /** EMR_HEADER.dSignature：" EMF"（小端 u32） */
 const EMF_SIGNATURE = 0x464d4520;
@@ -217,7 +217,7 @@ export function parseEmf(data: Uint8Array): MetafileInfo | null {
         y: dy,
         width: dw,
         height: dh,
-        dib: encodeBase64(combined),
+        dib: combined,
         src
       };
       if (extra && extra.alpha !== undefined) cmd.alpha = extra.alpha;
@@ -749,7 +749,7 @@ export function parseEmf(data: Uint8Array): MetafileInfo | null {
           y: yDest,
           width: tw,
           height: th,
-          dib: encodeBase64(combined),
+          dib: combined,
           src
         });
         break;

@@ -846,8 +846,8 @@ function makeFillStyle(ctx: CanvasRenderingContext2D, grad: SlideGradient, x: nu
   return g;
 }
 
-/** 已就绪的图片源：光栅/SVG 为 HTMLImageElement，EMF/WMF/TIFF/DIB 解码为离屏 canvas */
-type ImageSource = HTMLImageElement | HTMLCanvasElement;
+/** 已就绪的图片源：光栅/SVG 为 HTMLImageElement 或 ImageBitmap，EMF/WMF/TIFF/DIB 解码为离屏 canvas */
+type ImageSource = HTMLImageElement | HTMLCanvasElement | ImageBitmap;
 type ImageState = ImageSource | "failed" | "loading";
 
 /** 读取图片源的像素尺寸（canvas 用物理像素宽高，img 优先用 naturalWidth/Height） */
@@ -981,6 +981,50 @@ function pictAssetToState(data: Uint8Array, env: DrawEnv): ImageState {
   }
 }
 
+/** 图片源最大边长：超过后按比例降采样，避免超大位图长时间解码与占用过多内存 */
+const IMAGE_MAX_EDGE = 2560;
+
+/** 释放图片源持有的原生资源（仅 ImageBitmap 需要显式关闭） */
+function releaseImageSource(src: ImageState | undefined): void {
+  if (typeof ImageBitmap !== "undefined" && src instanceof ImageBitmap) src.close();
+}
+
+/**
+ * 异步解码图片元素：位图类 MIME 优先经 createImageBitmap 在工作线程解码并按需降采样，
+ * 避免超大 PNG 在 drawImage 时于主线程同步解码造成卡顿；不支持或失败时回退为 img.decode()/原图。
+ */
+function decodeImageElement(img: HTMLImageElement, mime: string): Promise<HTMLImageElement | ImageBitmap> {
+  const fallback = (): Promise<HTMLImageElement> => {
+    const decode = (img as HTMLImageElement & { decode?: () => Promise<void> }).decode;
+    if (typeof decode !== "function") return Promise.resolve(img);
+    try {
+      return decode.call(img).then(
+        () => img,
+        () => img
+      );
+    } catch {
+      return Promise.resolve(img);
+    }
+  };
+  if (mime === "image/gif" || mime === "image/svg+xml" || typeof createImageBitmap !== "function") return fallback();
+  const nw = img.naturalWidth || img.width || 0;
+  const nh = img.naturalHeight || img.height || 0;
+  const max = Math.max(nw, nh);
+  const opts: ImageBitmapOptions | undefined =
+    nw > 0 && nh > 0 && max > IMAGE_MAX_EDGE
+      ? {
+          resizeWidth: Math.max(1, Math.round((nw * IMAGE_MAX_EDGE) / max)),
+          resizeHeight: Math.max(1, Math.round((nh * IMAGE_MAX_EDGE) / max)),
+          resizeQuality: "high"
+        }
+      : undefined;
+  try {
+    return (opts ? createImageBitmap(img, opts) : createImageBitmap(img)).catch(fallback);
+  } catch {
+    return fallback();
+  }
+}
+
 /** 获取图片加载状态（缓存 + 解码/异步加载 + 完成后触发重绘）；同一资源键只解码一次 */
 function ensureImageLoaded(assetKey: string, env: DrawEnv): ImageState | undefined {
   const asset: SlideAsset | undefined = env.doc.assets[assetKey];
@@ -1040,8 +1084,21 @@ function ensureImageLoaded(assetKey: string, env: DrawEnv): ImageState | undefin
         env.images.set(assetKey, state);
         const img = new Image();
         img.onload = () => {
-          env.images.set(assetKey, img);
-          if (!env.destroyed()) env.onImageLoaded();
+          decodeImageElement(img, mime).then(
+            src => {
+              if (env.destroyed()) {
+                releaseImageSource(src);
+                return;
+              }
+              env.images.set(assetKey, src);
+              env.onImageLoaded();
+            },
+            () => {
+              if (env.destroyed()) return;
+              env.images.set(assetKey, img);
+              env.onImageLoaded();
+            }
+          );
         };
         img.onerror = () => {
           env.images.set(assetKey, "failed");
@@ -2517,6 +2574,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
       cancelAnimationFrame(frameHandle);
     }
     frameHandle = null;
+    for (const state of images.values()) releaseImageSource(state);
     images.clear();
     warnedPresets.clear();
     pendingPages.clear();

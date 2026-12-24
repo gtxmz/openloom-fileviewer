@@ -650,8 +650,9 @@ describe("EMF 路径 / 区域 / 渐变 / 位图记录（阶段 G）", () => {
     expect(first.height).toBe(1);
     expect(first.src).toBeUndefined();
     expect(first.alpha).toBeUndefined();
-    // DIB = 40 字节 BMI + 4 字节像素 → base64 长度 60
-    expect(first.dib.length).toBe(60);
+    // DIB = 40 字节 BMI + 4 字节像素，解析器直接产出原始字节（不再做 base64 编解码）
+    expect(first.dib).toBeInstanceOf(Uint8Array);
+    expect(first.dib.length).toBe(44);
     const second = dibs[1];
     expect(second.x).toBe(30);
     expect(second.y).toBe(40);

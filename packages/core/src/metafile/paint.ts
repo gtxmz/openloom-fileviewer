@@ -206,7 +206,7 @@ export function paintMetafile(
   let state = createState();
   const stateStack: PaintState[] = [];
   const objectTable = new Map<number, { kind: "pen" | "brush" | "font"; value: PenDef | BrushDef | FontDef }>();
-  const dibCache = new Map<string, RasterCanvasEntry | null>();
+  const dibCache = new Map<string | Uint8Array, RasterCanvasEntry | null>();
   let depth = 0;
   // 路径括号状态：BeginPath 后图形记录累积到 pendingPath，EndPath 后由 FillPath/StrokePath 一次性绘制
   let pathRecording = false;
@@ -845,11 +845,12 @@ export function paintMetafile(
 
   const drawDib = (cmd: DibCommand): void => {
     if (typeof ctx.drawImage !== "function") return;
-    let entry = dibCache.get(cmd.dib);
+    const dibKey = cmd.dib;
+    let entry = dibCache.get(dibKey);
     if (entry === undefined) {
       entry = null;
       try {
-        const bytes = decodeBase64(cmd.dib);
+        const bytes = typeof dibKey === "string" ? decodeBase64(dibKey) : dibKey;
         const raster = bytes ? decodeDib(bytes) : null;
         if (raster) {
           const canvas = rasterToCanvas(raster);
@@ -858,11 +859,11 @@ export function paintMetafile(
       } catch {
         entry = null;
       }
-      dibCache.set(cmd.dib, entry);
+      dibCache.set(dibKey, entry);
       // 简单容量控制：超出时淘汰最早插入的缓存
       if (dibCache.size > 32) {
         const firstKey = dibCache.keys().next().value;
-        if (firstKey !== undefined && firstKey !== cmd.dib) dibCache.delete(firstKey);
+        if (firstKey !== undefined && firstKey !== dibKey) dibCache.delete(firstKey);
       }
     }
     if (!entry) return; // 无 canvas 环境或 DIB 解码失败：跳过

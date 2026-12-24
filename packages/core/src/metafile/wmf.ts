@@ -7,7 +7,7 @@
  * META_MOVETO / META_LINETO / META_POLYLINE / META_POLYGON 组合表达。未知 function 仍计入 unknownRecords。
  */
 import type { MetafileCommand, MetafileInfo, MetafilePoint, MetafileRect } from "./types";
-import { ByteReader, decodeAnsiBytes, encodeBase64, round2 } from "./util";
+import { ByteReader, decodeAnsiBytes, round2 } from "./util";
 
 /** 可放置（placeable）WMF 的头部魔数 */
 const WMF_PLACEABLE_KEY = 0x9ac6cdd7;
@@ -222,7 +222,7 @@ export function parseWmf(data: Uint8Array): MetafileInfo | null {
       }
       touch(x, y);
       touch(x + w, y + h);
-      commands.push({ type: "dibBits", x, y, width: w, height: h, dib: encodeBase64(dib), src });
+      commands.push({ type: "dibBits", x, y, width: w, height: h, dib, src });
     };
 
     switch (fn) {

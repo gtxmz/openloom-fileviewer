@@ -419,6 +419,47 @@ describe("slide 渲染器", () => {
     renderer.destroy?.();
   });
 
+  it("超大图片经 createImageBitmap 后台解码并降采样，销毁时关闭位图", async () => {
+    class BigImage extends MockImage {
+      naturalWidth = 6000;
+      naturalHeight = 4000;
+    }
+    class FakeBitmap {
+      width: number;
+      height: number;
+      closed = false;
+      constructor(w: number, h: number) {
+        this.width = w;
+        this.height = h;
+      }
+      close() {
+        this.closed = true;
+      }
+    }
+    const calls: { opts?: ImageBitmapOptions }[] = [];
+    const bitmaps: FakeBitmap[] = [];
+    vi.stubGlobal("Image", BigImage);
+    vi.stubGlobal("ImageBitmap", FakeBitmap);
+    vi.stubGlobal("createImageBitmap", (_src: unknown, opts?: ImageBitmapOptions) => {
+      calls.push({ opts });
+      const bmp = new FakeBitmap(opts?.resizeWidth ?? 6000, opts?.resizeHeight ?? 4000);
+      bitmaps.push(bmp);
+      return Promise.resolve(bmp);
+    });
+    const renderer = mount(container);
+    renderer.render();
+    await flush();
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].opts).toMatchObject({ resizeWidth: 2560, resizeHeight: 1707, resizeQuality: "high" });
+    // drawImage 使用降采样后的位图，避免主线程同步解码原始大图
+    expect(rec.images).toHaveLength(1);
+    expect(rec.images[0][0]).toBe(bitmaps[0]);
+
+    renderer.destroy?.();
+    expect(bitmaps[0].closed).toBe(true);
+  });
+
   it("page.backgroundImage 图片背景铺满整页绘制", async () => {
     const doc: SlideDeckDoc = {
       format: "pptx",

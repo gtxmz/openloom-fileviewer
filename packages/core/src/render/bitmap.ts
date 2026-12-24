@@ -248,14 +248,18 @@ function decodeDibInternal(data: Uint8Array, dibStart: number, explicitBits?: nu
         out[o + 3] = 255;
       }
     } else if (bpp === 32) {
-      for (let x = 0; x < width; x++) {
-        const s = rowStart + x * 4;
-        const o = dstRow + x * 4;
-        const v = readU32(data, s);
-        if (rInfo && gInfo && bInfo) {
+      if (rInfo && gInfo && bInfo) {
+        for (let x = 0; x < width; x++) {
+          const s = rowStart + x * 4;
+          const o = dstRow + x * 4;
+          const v = readU32(data, s);
           const a = aInfo ? extractMask(v, aInfo) : 255;
           writePixel(out, o, extractMask(v, rInfo), extractMask(v, gInfo), extractMask(v, bInfo), a);
-        } else {
+        }
+      } else {
+        for (let x = 0; x < width; x++) {
+          const s = rowStart + x * 4;
+          const o = dstRow + x * 4;
           out[o] = data[s + 2];
           out[o + 1] = data[s + 1];
           out[o + 2] = data[s];

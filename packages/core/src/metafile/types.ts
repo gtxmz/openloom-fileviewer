@@ -100,7 +100,8 @@ export type MetafileBitmapCommand = {
   y: number;
   width: number;
   height: number;
-  dib: string;
+  /** DIB/BMP 字节（EMF/WMF 解析直接产出 Uint8Array；兼容旧的 Base64 字符串） */
+  dib: string | Uint8Array;
   src?: MetafileRect;
   /** 常量透明度（EMR_ALPHABLEND 的 SrcConstantAlpha，0..255；0 按不透明 255 处理） */
   alpha?: number;
