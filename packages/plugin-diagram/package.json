@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-diagram",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "OpenLoom FileViewer 图表插件：图表与思维导图只读预览",
   "type": "module",
   "license": "Apache-2.0",
