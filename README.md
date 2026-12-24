@@ -5,7 +5,9 @@
 在线文档：<https://fileviewer.open-loom.com/>
 
 - 许可证：Apache-2.0
-- 运行时依赖：仅 [`fflate`](https://github.com/101arrowz/fflate)（ZIP/GZIP 解压；图表与字体插件的压缩内容解压）与 [`node-unrar-js`](https://github.com/YuJianrong/node-unrar.js)（RAR 解压，仅压缩包插件使用，内联编译自官方 unRAR 6.1.7 的 WASM）；CFB（OLE2）读取、XML 解析、TAR 解析、各格式解析器、排版与渲染全部自研
+- **依赖极少、核心全自研**：运行时依赖仅 2 个解压库——[`fflate`](https://github.com/101arrowz/fflate)（ZIP/GZIP 解压；图表与字体插件的压缩内容解压）与 [`node-unrar-js`](https://github.com/YuJianrong/node-unrar.js)（RAR 解压，仅压缩包插件使用，内联编译自官方 unRAR 6.1.7 的 WASM）；未引入 pdf.js、SheetJS、JSZip、mammoth、sql.js 等第三方解析库。CFB（OLE2）读取、XML 解析、TAR 解析、PDF、Office（xlsx / xlsb / xls / pptx / ppt / docx / doc / rtf）、OFD / XPS / EPUB、Visio VSDX、CAD（DXF / DWG R13–R2018）、DICOM、SQLite、TIFF / EMF / WMF / PICT、PSD / TGA、字体、图表 / BPMN / 思维导图、3D 模型等解析器，以及排版、分页与各格式渲染器全部自研（PNG / JPEG / GIF / BMP / WebP / SVG / AVIF 等常见图片与音视频使用浏览器原生解码 / 播放）
+- **性能优势**：解析在 Web Worker 中完成、渲染在主线程，不阻塞页面；按格式动态导入插件包与对应 Worker；表格虚拟滚动并复用单元格节点，文本超过 2000 行或 20 万字符启用虚拟滚动（行偏移用 `Uint32Array` 紧凑存储），多页文档统一连续滚动并按视口按需创建 DOM / Canvas；CAD 采用单画布 WebGL 绘制，视口裁剪 + 按颜色 / 线宽 / 虚线合批；解析前先做魔数与限额校验，超大或异常文件快速失败；大文件容器文档自动启用稀疏模式（见下条）
+- **大文件按需区间读取（稀疏模式）**：默认对超过 10MB 的 GET URL 与本地 File / Blob 的 ZIP 容器文档，先读取 64KB 头部、ZIP 中央目录与 XML 元数据，图片 / 音视频等大媒体条目延迟到渲染时再按需拉取，不必等整包下载即可开始解析与渲染；本地大文件通过 Blob 分片读取，无需后端配合；远端接口只需支持标准 HTTP Range（`206` + `Content-Range` + 强 `ETag`），Spring Boot / Solon 后端示例见下文「[大文件按需区间读取（稀疏模式）](#大文件按需区间读取稀疏模式)」
 - 设计目标：只渲染不编辑；首屏快、大文件不卡顿；未覆盖/损坏元素占位并通过 `warn` 事件可观测
 - 加载与翻页：打开文件从读取数据开始显示旋转加载遮罩直至渲染完成（core `loading: false` 可关闭）；分页渲染时按需显示页面级加载提示；多页文档（Word / PDF / PPT / OFD / XPS / ODP / 多页图表）统一采用连续滚动视图，纵向原生滚动翻页；PDF / Word / PPT / OFD / XPS 工具栏支持输入页码跳转到指定页
 - Word 页间空白：鼠标移到两页之间双击（或聚焦间隙条后按 Enter / 空格）可隐藏 / 显示页面上下页边距空白，隐藏时每页只保留正文区并以 4px 细线分隔、随缩放同步裁剪；间隙处光标为上下相向双箭头（Word 隐藏空白光标样式）
@@ -146,7 +148,7 @@ el.addEventListener("openloom-fileviewer-error", e => console.log(e.detail.code,
 
 ### 配置安全限额（文件大小限制）
 
-默认输入文件大小上限由 `Limits.maxInputBytes` 控制（未设置时使用 `DEFAULT_LIMITS.maxInputBytes`，当前为 200MB），通过 `limits` 选项覆盖即可；只传需要修改的字段，其余限额保持默认，超过上限时抛出 `LIMIT_EXCEEDED`。所有安全限额（输入大小、ZIP 条目与解压大小、XML 深度、文本解码字节数、解析超时等）共用同一套 `Limits`。
+默认输入文件大小上限由 `Limits.maxInputBytes` 控制（未设置时使用 `DEFAULT_LIMITS.maxInputBytes`，当前为 500MB），通过 `limits` 选项覆盖即可；只传需要修改的字段，其余限额保持默认，超过上限时抛出 `LIMIT_EXCEEDED`。所有安全限额（输入大小、ZIP 条目与解压大小、XML 深度、文本解码字节数、解析超时等）共用同一套 `Limits`。
 
 Web Component 通过 JS 属性 `limits` 配置（需在打开前设置；修改后会重建底层查看器，需要重新调用 `open()`）：
 
@@ -246,14 +248,14 @@ await viewer.open(request, { name: "report.pdf" });
 - `request` 选项仅对 URL 字符串输入生效，字段与 `fetch` 的 `RequestInit` 一致，常用于 `method`、`headers`、`credentials`、`body`；`src` 属性始终为 `GET`。
 - `Request` 对象的 body 是一次性的（流），同一个 `Request` 实例需要重复打开时请先调用 `request.clone()`。
 - `fetch` 非 2xx 响应抛出 `PARSE_FAILED`（消息含 `HTTP <status>`），无内置重试与 token 刷新。
-- 大文件按需读取（稀疏模式）：默认对超过 10MB 的 GET URL 或 Blob/File 输入，在容器支持稀疏读取时启用 HTTP Range / Blob 分片按需读取——先读取 ZIP 中央目录与 XML 元数据，媒体等大条目在渲染或交互时按需拉取，不等待整包下载完成即可开始解析与渲染。当前覆盖声明 `sparseContainers: ["zip"]` 的插件（pptx / docx / xlsx / odf / ofd / xps / epub / zip 压缩包 / 图表等）；CFB 容器（ppt / doc / xls）、PDF 及其他非容器格式仍为整包读取。可通过 core 构造参数 `rangeThresholdBytes` 调整阈值（默认 10MB，传 `0` 关闭），`Request` 对象、非 GET 请求与不支持 Range 的服务端自动降级整包读取。
-- 默认输入上限 200MB（可通过 core 构造参数 `limits.maxInputBytes` 或 Web Component 的 `el.limits.maxInputBytes` 调整，未设置时使用默认值），超限抛出 `LIMIT_EXCEEDED`；配置示例见「配置安全限额」。
+- 大文件按需读取（稀疏模式）：默认对超过 10MB 的 GET URL 或 Blob/File 输入，在 ZIP 容器且插件声明支持时启用 HTTP Range / Blob 分片按需读取；完整流程、覆盖插件、配置方式与后端要求见下文「[大文件按需区间读取（稀疏模式）](#大文件按需区间读取稀疏模式)」。
+- 默认输入上限 500MB（可通过 core 构造参数 `limits.maxInputBytes` 或 Web Component 的 `el.limits.maxInputBytes` 调整，未设置时使用默认值），超限抛出 `LIMIT_EXCEEDED`；配置示例见「配置安全限额」。
 - 取消由 `opts.signal`、`request.signal` 与 `Request.signal` 合并控制（任一中止即取消）；重复调用 `open()` 也会取消进行中的请求（`ABORTED`）。
 
 对接口与部署的要求：
 
 - **跨域接口需支持 CORS**：浏览器需能读取响应（如返回 `Access-Control-Allow-Origin` 等响应头），否则 `fetch` 失败并报 `PARSE_FAILED`。同源接口不受影响；使用 `credentials: "include"` 时服务端还需返回 `Access-Control-Allow-Credentials` 且不能使用 `*` 源。
-- **大文件按需读取建议支持 HTTP Range**：服务端响应 `Range: bytes=start-end` 时返回 `206 Partial Content`、`Content-Range: bytes start-end/total`，并建议返回强 `ETag` 以支持 `If-Range` 校验；跨域时需通过 `Access-Control-Expose-Headers` 暴露 `Content-Range`、`ETag`、`Accept-Ranges`、`Content-Length`，并允许 `Range`、`If-Range` 请求头（含 `OPTIONS` 预检）。服务端忽略 Range 返回 `200` 时自动降级为整包读取。
+- **大文件按需读取建议支持 HTTP Range**：服务端响应 `Range: bytes=start-end` 时返回 `206 Partial Content`、`Content-Range: bytes start-end/total`，并建议返回强 `ETag` 以支持 `If-Range` 校验；跨域时需通过 `Access-Control-Expose-Headers` 暴露 `Content-Range`、`ETag`、`Accept-Ranges`、`Content-Length`，并允许 `Range`、`If-Range` 请求头（含 `OPTIONS` 预检）。服务端忽略 Range 返回 `200` 时自动降级为整包读取。完整要求与 Spring Boot / Solon 示例见下文「[大文件按需区间读取（稀疏模式）](#大文件按需区间读取稀疏模式)」。
 - **不要求** `Content-Disposition` 或特定 `Content-Type`：格式识别依据文件内容（魔数）与文件名扩展名，不使用响应头。
 - **文件名与扩展名**：默认取 URL 路径最后一段（去掉 `?` 与 `#` 后）作为文件名来推断扩展名；若接口 URL 没有扩展名，建议通过 `name`（或 `ext`）传入，Web Component 使用 `name` / `format` 属性。PDF 与图片可凭文件头识别，Office 格式建议始终提供文件名。
 - **页面 CSP**：若启用严格 CSP，需允许请求目标源；独立图片渲染会创建 blob URL，需允许 `img-src blob:`。
@@ -268,6 +270,324 @@ if (!res.ok) throw new Error(`HTTP ${res.status}`);
 const blob = await res.blob();
 
 await viewer.open(blob, { name: fileName ?? "attachment.pdf" });
+```
+
+## 大文件按需区间读取（稀疏模式）
+
+面向几十 MB 甚至上百 MB 的容器文档（pptx / docx / xlsx / odp / odf / ofd / xps / epub / zip / 图表等），查看器不会等整包下载完成后再解析，而是只读取需要的字节：先拿 ZIP 中央目录与 XML 元数据，图片 / 音视频等大媒体条目延迟到渲染或交互时再按需拉取，实现「边下边解析、首屏更快、内存占用更低」。
+
+### 工作方式
+
+1. **触发条件**：输入为 GET URL 或本地 `File` / `Blob`，文件大小超过阈值 `rangeThresholdBytes`（默认 10MB，传 `0` 关闭），且文件是 ZIP 容器、命中声明了 `sparseContainers: ["zip"]` 的插件。
+2. **探测**：首次请求携带 `Range: bytes=0-65535`（64KB），服务端返回 `206` 与 `Content-Range: bytes 0-65535/<total>`；拿到文件总大小后立即用 `limits.maxInputBytes`（默认 500MB）校验，超限直接抛 `LIMIT_EXCEEDED`，不会把整包下载下来。若服务端忽略 Range 返回 `200`，自动降级整包读取。
+3. **只取索引与元数据**：依据 ZIP 尾部 EOCD 与中央目录建立稀疏索引，仅预取 XML / rels / 关系文件等元数据条目；相邻读取区间会合并（间隔 ≤ 64KB、单次 ≤ 2MB），同一源最多 6 个并发 Range 请求。
+4. **媒体延迟加载**：图片、音视频、字体等媒体资源以及 ≥2MB 的非文本二进制条目不在解析阶段下载，渲染或交互时再按需 Range 拉取并缓存；压缩包插件只取条目索引（`sparsePrefetch: "none"`），点击包内文件时才读取对应条目。
+5. **校验与降级**：每次响应都会校验 `Content-Range` 的总大小、起点与返回长度；服务端返回强 `ETag` 时后续请求附带 `If-Range: <etag>`，文件被替换（ETag 或长度变化）会报 `CORRUPT` 并提示重新打开。`Request` 对象、非 GET 请求（如 `POST`）、`data:` / `blob:` URL、非 ZIP 容器（CFB 的 ppt / doc / xls、PDF 等）或不支持 Range 的服务端，均自动降级整包读取。
+6. **本地大文件同样受益**：`File` / `Blob` 超过阈值时通过 `Blob.slice` 分片按需读取，不把整包读入内存，无需任何后端配合。
+
+当前支持稀疏模式的插件（均为 ZIP 容器）：`plugin-word`（docx 等）、`plugin-excel`（xlsx 等）、`plugin-ppt`（pptx 等）、`plugin-odf`、`plugin-ofd`、`plugin-xps`、`plugin-epub`、`plugin-archive`（zip / tar / tgz / gz）、`plugin-diagram`（含 zip 的图表）；CFB 容器与 PDF 等非容器格式暂按整包读取。
+
+配置方式：
+
+```ts
+// 全局阈值（默认 10MB；传 0 关闭稀疏模式）
+const viewer = new OpenLoomFileViewer({ container, rangeThresholdBytes: 10 * 1024 * 1024 });
+
+// 单次打开覆盖阈值（传 0 关闭这一次的稀疏模式）
+await viewer.open("/api/files/report.docx", { name: "report.docx", rangeThresholdBytes: 0 });
+```
+
+```html
+<!-- Web Component 默认即启用（超过 10MB 的 GET URL 自动探测 Range），无需额外配置 -->
+<openloom-fileviewer src="/api/files/report.docx" name="report.docx" style="display: block; height: 600px"></openloom-fileviewer>
+```
+
+Web Component 使用默认阈值 10MB；需要调整阈值时使用 core 构造参数 `rangeThresholdBytes`（或 `open()` 单次选项）。
+
+### 对后端接口的要求
+
+下载接口只需满足以下条件即可启用稀疏模式；不满足也能正常预览，只是自动退回整包下载。
+
+- **支持单段 HTTP Range**：`GET` 请求携带 `Range: bytes=start-end` 时，返回 `206 Partial Content`，响应体精确为请求区间字节，并带 `Content-Range: bytes start-end/total`（`total` 必须是文件真实字节数，不能是 `*`，否则无法随机定位）与 `Content-Length`（区间长度）。
+- **首次探测需满足 64KB 区间**：查看器第一次请求为 `Range: bytes=0-65535`；文件小于 64KB 时按实际大小返回 `0-(total-1)`；空文件返回 `416` 且 `Content-Range: bytes */0`；非法或越界区间同样返回 `416` + `Content-Range: bytes */<total>`。
+- **返回强 ETag 并支持 If-Range（建议）**：`ETag` 不要带 `W/` 弱标记（可用 `"<长度十六进制>-<mtime 十六进制>"` 或内容版本号），并在 `If-Range` 与当前 ETag 不一致时忽略 `Range`、返回 `200` 整包；前端据此识别文件已变化并提示重新打开。
+- **不要压缩二进制响应**：下载接口不要启用 `gzip` / `br` 等内容编码，否则 Range 字节偏移与 `Content-Length` 会失效；建议返回 `Cache-Control: no-transform`，避免代理或 CDN 二次压缩。Nginx / CDN 需透传 `Range` 与 `206`（静态文件默认支持）。
+- **GET 幂等**：预览期间会发起多次 Range 请求（最多 6 个并发），同一 URL 应对应同一文件版本；`POST`、`Request` 对象与 `data:` / `blob:` URL 不会启用稀疏模式。
+- **跨域 CORS**：除 `Access-Control-Allow-Origin` 外（使用 `credentials: "include"` 时需 `Access-Control-Allow-Credentials: true` 且源不能为 `*`），还需：
+  - `Access-Control-Allow-Headers` 允许 `Range`、`If-Range` 及业务鉴权头（如 `Authorization`）；
+  - `Access-Control-Expose-Headers` 暴露 `Content-Range, ETag, Accept-Ranges, Content-Length`，否则前端读不到总大小与 ETag；
+  - `OPTIONS` 预检返回 `204`，允许 `GET` 方法并按 `Access-Control-Request-Headers` 回显允许的请求头。
+- **鉴权与限额**：Range 请求复用 `open()` 传入的 `headers` / `credentials`，token 有效期应覆盖整个预览交互；总大小仍受 `limits.maxInputBytes`（默认 500MB）限制，ZIP 解压总量默认 512MB、解析超时默认 120s。
+
+### Spring Boot 接口示例
+
+```java
+package com.example.file;
+
+import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.util.List;
+
+import org.springframework.core.io.FileSystemResource;
+import org.springframework.core.io.Resource;
+import org.springframework.core.io.support.ResourceRegion;
+import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpRange;
+import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.ResponseEntity;
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.PathVariable;
+import org.springframework.web.bind.annotation.RequestHeader;
+import org.springframework.web.bind.annotation.RequestMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+@RequestMapping("/api/files")
+public class FileRangeController {
+
+    private final Path root = Paths.get("/data/attachments").toAbsolutePath().normalize();
+
+    @GetMapping("/{name}")
+    public ResponseEntity<?> open(
+            @PathVariable String name,
+            @RequestHeader(value = HttpHeaders.RANGE, required = false) String rangeHeader,
+            @RequestHeader(value = HttpHeaders.IF_RANGE, required = false) String ifRange) throws IOException {
+
+        Path file = root.resolve(name).normalize();
+        if (!file.startsWith(root) || !Files.isRegularFile(file)) {
+            return ResponseEntity.notFound().build();
+        }
+
+        long total = Files.size(file);
+        // 强 ETag：文件替换或长度变化后必然变化（生产可改为内容哈希 / 文件版本号）
+        String etag = "\"" + Long.toHexString(total) + "-"
+                + Long.toHexString(Files.getLastModifiedTime(file).toMillis()) + "\"";
+
+        HttpHeaders headers = new HttpHeaders();
+        headers.setETag(etag);
+        headers.set(HttpHeaders.ACCEPT_RANGES, "bytes");
+        headers.setCacheControl("private, no-transform");
+        headers.setContentType(MediaType.APPLICATION_OCTET_STREAM);
+
+        // If-Range 与当前强 ETag 不一致：文件已变化，忽略 Range 返回 200 整包
+        if (ifRange != null && !ifRange.equals(etag)) {
+            rangeHeader = null;
+        }
+
+        Resource resource = new FileSystemResource(file);
+        if (rangeHeader == null || rangeHeader.isBlank()) {
+            return ResponseEntity.ok().headers(headers).body(resource);
+        }
+
+        List<HttpRange> ranges;
+        try {
+            ranges = HttpRange.parseRanges(rangeHeader);
+        } catch (IllegalArgumentException ex) {
+            ranges = List.of();
+        }
+        if (ranges.isEmpty()) {
+            return rangeNotSatisfiable(headers, total);
+        }
+
+        HttpRange range = ranges.get(0); // 查看器只发单段 Range
+        long start = range.getRangeStart(total);
+        long end = range.getRangeEnd(total);
+        if (start < 0 || start >= total || end < start) {
+            return rangeNotSatisfiable(headers, total);
+        }
+
+        // Spring 的 ResourceRegionHttpMessageConverter 会自动写入 Content-Range 与 Content-Length
+        ResourceRegion region = new ResourceRegion(resource, start, end - start + 1);
+        return ResponseEntity.status(HttpStatus.PARTIAL_CONTENT).headers(headers).body(region);
+    }
+
+    private static ResponseEntity<?> rangeNotSatisfiable(HttpHeaders headers, long total) {
+        return ResponseEntity.status(HttpStatus.REQUESTED_RANGE_NOT_SATISFIABLE)
+                .headers(headers)
+                .header(HttpHeaders.CONTENT_RANGE, "bytes */" + total)
+                .build();
+    }
+}
+```
+
+跨域时补充 CORS 配置（Spring Boot 2.4+ / 3.x）：
+
+```java
+import org.springframework.context.annotation.Configuration;
+import org.springframework.web.servlet.config.annotation.CorsRegistry;
+import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
+
+@Configuration
+public class CorsConfig implements WebMvcConfigurer {
+    @Override
+    public void addCorsMappings(CorsRegistry registry) {
+        registry.addMapping("/api/files/**")
+                .allowedOriginPatterns("https://your-frontend.example.com") // 仅同源访问可省略整个配置
+                .allowedMethods("GET", "HEAD", "OPTIONS")
+                .allowedHeaders("Range", "If-Range", "Authorization", "Content-Type")
+                .exposedHeaders("Content-Range", "ETag", "Accept-Ranges", "Content-Length")
+                .allowCredentials(true);
+    }
+}
+```
+
+### Solon 接口示例（4.x）
+
+```java
+package com.example.file;
+
+import org.noear.solon.annotation.Controller;
+import org.noear.solon.annotation.Mapping;
+import org.noear.solon.annotation.Path;
+import org.noear.solon.core.handle.Context;
+
+import java.io.IOException;
+import java.io.OutputStream;
+import java.nio.ByteBuffer;
+import java.nio.channels.FileChannel;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.nio.file.Paths;
+import java.nio.file.StandardOpenOption;
+
+@Controller
+public class FileRangeController {
+
+    private static final Path ROOT = Paths.get("/data/attachments").toAbsolutePath().normalize();
+
+    @Mapping("/api/files/{name}")
+    public void open(@Path("name") String name, Context ctx) throws IOException {
+        // 跨域时回显 Origin；生产环境请改为校验白名单，带凭据时不能使用 *
+        String origin = ctx.header("Origin");
+        if (origin != null && !origin.isBlank()) {
+            ctx.headerSet("Access-Control-Allow-Origin", origin);
+            ctx.headerSet("Access-Control-Allow-Credentials", "true");
+            ctx.headerAdd("Vary", "Origin");
+            ctx.headerSet("Access-Control-Expose-Headers",
+                    "Content-Range, Content-Length, Accept-Ranges, ETag");
+        }
+        if ("OPTIONS".equalsIgnoreCase(ctx.method())) {
+            ctx.headerSet("Access-Control-Allow-Methods", "GET, HEAD, OPTIONS");
+            ctx.headerSet("Access-Control-Allow-Headers",
+                    "Range, If-Range, Authorization, Content-Type");
+            ctx.status(204);
+            ctx.setHandled(true);
+            return;
+        }
+
+        Path file = ROOT.resolve(name).normalize();
+        if (!file.startsWith(ROOT) || !Files.isRegularFile(file)) {
+            ctx.status(404);
+            ctx.setHandled(true);
+            return;
+        }
+
+        long total = Files.size(file);
+        String etag = "\"" + Long.toHexString(total) + "-"
+                + Long.toHexString(Files.getLastModifiedTime(file).toMillis()) + "\"";
+        ctx.headerSet("Accept-Ranges", "bytes");
+        ctx.headerSet("ETag", etag);
+        ctx.headerSet("Cache-Control", "private, no-transform");
+        ctx.contentType("application/octet-stream");
+
+        boolean headOnly = "HEAD".equalsIgnoreCase(ctx.method());
+        String rangeHeader = ctx.header("Range");
+        String ifRange = ctx.header("If-Range");
+        // 只有未带 If-Range 或 If-Range 与当前强 ETag 一致时才应用 Range
+        boolean rangeAllowed = ifRange == null || ifRange.isBlank() || ifRange.equals(etag);
+
+        if (rangeHeader != null && !rangeHeader.isBlank() && rangeAllowed) {
+            long[] range = parseSingleRange(rangeHeader, total);
+            if (range == null) {
+                ctx.status(416);
+                ctx.headerSet("Content-Range", "bytes */" + total);
+                ctx.headerSet("Content-Length", "0");
+                ctx.setHandled(true);
+                return;
+            }
+            long start = range[0];
+            long length = range[1] - start + 1;
+            ctx.status(206);
+            ctx.headerSet("Content-Range", "bytes " + start + "-" + range[1] + "/" + total);
+            ctx.headerSet("Content-Length", String.valueOf(length));
+            if (!headOnly) writeRange(file, start, length, ctx.outputStream());
+            ctx.setHandled(true);
+            return;
+        }
+
+        // 无 Range、If-Range 失配或非 GET/HEAD：整包返回
+        ctx.status(200);
+        ctx.headerSet("Content-Length", String.valueOf(total));
+        if (!headOnly) writeRange(file, 0, total, ctx.outputStream());
+        ctx.setHandled(true);
+    }
+
+    /** 仅解析单段 Range：bytes=start-end / bytes=start- / bytes=-suffix；非法或越界返回 null */
+    private static long[] parseSingleRange(String header, long total) {
+        String h = header.trim();
+        if (!h.startsWith("bytes=")) return null;
+        String spec = h.substring("bytes=".length());
+        if (spec.indexOf(',') >= 0) return null; // 查看器只发单段
+        int dash = spec.indexOf('-');
+        if (dash < 0) return null;
+        String left = spec.substring(0, dash).trim();
+        String right = spec.substring(dash + 1).trim();
+        try {
+            long start;
+            long end;
+            if (left.isEmpty()) {
+                long suffix = Long.parseLong(right);
+                if (suffix <= 0) return null;
+                start = Math.max(0, total - suffix);
+                end = total - 1;
+            } else {
+                start = Long.parseLong(left);
+                end = right.isEmpty() ? total - 1 : Math.min(Long.parseLong(right), total - 1);
+            }
+            if (start < 0 || start >= total || end < start) return null;
+            return new long[]{start, end};
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static void writeRange(Path file, long start, long length, OutputStream out) throws IOException {
+        if (length <= 0) return;
+        try (FileChannel channel = FileChannel.open(file, StandardOpenOption.READ)) {
+            long position = start;
+            long remaining = length;
+            ByteBuffer buffer = ByteBuffer.allocate(64 * 1024);
+            while (remaining > 0) {
+                buffer.clear();
+                if (remaining < buffer.capacity()) buffer.limit((int) remaining);
+                int read = channel.read(buffer, position);
+                if (read <= 0) break;
+                out.write(buffer.array(), 0, read);
+                position += read;
+                remaining -= read;
+            }
+            out.flush();
+        }
+    }
+}
+```
+
+> 以上示例仅返回文件字节；业务系统可在此基础上接入鉴权与权限校验，并保持同一 URL 下的文件版本稳定（文件替换时 ETag 与长度变化，前端会提示重新打开）。
+
+### 前端调用
+
+后端支持 Range 后，前端无需额外代码，默认即可生效：
+
+```ts
+const viewer = new OpenLoomFileViewer({ container });
+await viewer.open("/api/files/report.docx", { name: "report.docx" });
+```
+
+```html
+<openloom-fileviewer src="/api/files/report.docx" name="report.docx" style="display: block; height: 600px"></openloom-fileviewer>
 ```
 
 ## 框架集成（Vue 3 / React）

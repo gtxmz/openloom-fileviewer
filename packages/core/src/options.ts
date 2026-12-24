@@ -25,7 +25,7 @@ export interface Limits {
 }
 
 export const DEFAULT_LIMITS: Limits = {
-  maxInputBytes: 200 * 1024 * 1024,
+  maxInputBytes: 500 * 1024 * 1024,
   maxZipEntries: 20_000,
   maxZipEntryBytes: 512 * 1024 * 1024,
   maxZipTotalBytes: 512 * 1024 * 1024,
