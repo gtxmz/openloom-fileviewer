@@ -211,6 +211,8 @@ export { ensureLoadingStyle, createLoadingIndicator } from "./render/loading";
 export type { LoadingVariant, LoadingIndicatorOptions, LoadingIndicator } from "./render/loading";
 export { isMobileViewport, shouldDefaultFit, getScrollContentSize } from "./render/viewport";
 export type { Size2D } from "./render/viewport";
+export { createPagePrewarm } from "./render/pagePrewarm";
+export type { PagePrewarm, PagePrewarmOptions } from "./render/pagePrewarm";
 export { attachPinchZoom, zoomAroundContent, syncZoomSelect } from "./render/pinchZoom";
 export type { PinchZoomInfo, PinchZoomOptions } from "./render/pinchZoom";
 export { attachCtrlWheelZoom, stepWheelZoom, WHEEL_ZOOM_STEP } from "./render/wheelZoom";

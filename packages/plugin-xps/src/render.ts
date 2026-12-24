@@ -4,6 +4,7 @@ import {
   attachPinchZoom,
   clearElement,
   createPageBadge,
+  createPagePrewarm,
   createScaledCanvas,
   cssFont,
   el,
@@ -12,6 +13,7 @@ import {
   rgbToCss,
   syncZoomSelect,
   zoomAroundContent,
+  type PagePrewarm,
   type RenderHost,
   type Renderer,
   type ScaledCanvas
@@ -218,6 +220,7 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
   let pinching = false;
   let ro: ResizeObserver | null = null;
   let io: IntersectionObserver | null = null;
+  let prewarm: PagePrewarm | null = null;
 
   const root = document.createElement("div");
   root.className = "openloom-fileviewer-xps";
@@ -425,6 +428,7 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
       scroll.scrollTop = Math.max(0, pe.holder.offsetTop - padTop);
       scroll.scrollLeft = 0;
     }
+    prewarm?.notify();
   }
 
   function updateCurrentPageFromScroll(): void {
@@ -447,6 +451,7 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
       current = found;
       updateToolbar();
     }
+    prewarm?.notify();
   }
 
   function commitGoto(): void {
@@ -472,6 +477,10 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
   }
 
   function build(): void {
+    if (prewarm) {
+      prewarm.destroy();
+      prewarm = null;
+    }
     if (io) {
       io.disconnect();
       io = null;
@@ -505,6 +514,7 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
             if (!pe.filled) renderPage(idx);
             else if (!pinching && Math.abs(pe.renderedZoom - currentZoom()) > 1e-6) renderPage(idx);
           }
+          prewarm?.notify();
         },
         { root: scroll, rootMargin: "600px 0px 600px 0px" }
       );
@@ -523,6 +533,15 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
     if (supportsIO && io) {
       for (const pe of pageEls) io.observe(pe.holder);
       renderPage(0);
+      prewarm = createPagePrewarm({
+        scroll,
+        count: () => pageEls.length,
+        elementAt: i => pageEls[i]?.holder,
+        isFilled: i => !!pageEls[i]?.filled,
+        render: i => renderPage(i),
+        paused: () => pinching
+      });
+      prewarm.notify();
     } else {
       for (let i = 0; i < pages.length; i++) renderPage(i);
     }
@@ -560,6 +579,7 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
     maxZoom: MAX_ZOOM,
     onStart: () => {
       pinching = true;
+      prewarm?.notify();
     },
     onZoom: (next, info) => {
       if (destroyed || pages.length === 0) return;
@@ -575,6 +595,7 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
       if (destroyed) return;
       applyZoom();
       repaintStale();
+      prewarm?.notify();
     }
   });
 
@@ -660,6 +681,10 @@ export function createXpsRenderer(doc: XpsDoc, host: RenderHost): Renderer {
   function cleanup(): void {
     if (cleaned) return;
     cleaned = true;
+    if (prewarm) {
+      prewarm.destroy();
+      prewarm = null;
+    }
     detachPinch();
     detachWheelZoom();
     gotoBtn.removeEventListener("click", onGotoClick);

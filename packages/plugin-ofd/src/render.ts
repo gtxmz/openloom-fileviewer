@@ -3,11 +3,13 @@ import {
   attachCtrlWheelZoom,
   attachPinchZoom,
   createPageBadge,
+  createPagePrewarm,
   createScaledCanvas,
   cssFontFamily,
   paintPath,
   syncZoomSelect,
   zoomAroundContent,
+  type PagePrewarm,
   type RenderHost,
   type Renderer
 } from "@open-loom.com/fileviewer-core";
@@ -186,6 +188,7 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
   let pinching = false;
   let io: IntersectionObserver | null = null;
   let ro: ResizeObserver | null = null;
+  let prewarm: PagePrewarm | null = null;
 
   const root = document.createElement("div");
   root.className = "openloom-fileviewer-ofd";
@@ -510,6 +513,7 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
       scroll.scrollTop = Math.max(0, pe.holder.offsetTop - padTop);
       scroll.scrollLeft = 0;
     }
+    prewarm?.notify();
   }
 
   function updateCurrentPageFromScroll(): void {
@@ -532,6 +536,7 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
       current = found;
       updateToolbar();
     }
+    prewarm?.notify();
   }
 
   function commitGoto(): void {
@@ -627,6 +632,7 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
     maxZoom: ZOOM_MAX,
     onStart: () => {
       pinching = true;
+      prewarm?.notify();
     },
     onZoom: (next, pinchInfo) => {
       if (destroyed || host.signal.aborted || pages.length === 0) return;
@@ -642,6 +648,7 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
       if (destroyed || host.signal.aborted) return;
       applyZoom();
       repaintStale();
+      prewarm?.notify();
     }
   });
   const detachWheelZoom = attachCtrlWheelZoom({
@@ -705,6 +712,10 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
   };
 
   function build(): void {
+    if (prewarm) {
+      prewarm.destroy();
+      prewarm = null;
+    }
     if (io) {
       io.disconnect();
       io = null;
@@ -750,6 +761,7 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
               if (Math.abs(pe.renderedZoom - zoom) > 1e-6 || pendingPages.has(idx)) renderPage(idx);
             }
           }
+          prewarm?.notify();
         },
         { root: scroll, rootMargin: "600px 0px 600px 0px" }
       );
@@ -768,6 +780,15 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
     if (supportsIO && io) {
       for (const pe of pageEls) io.observe(pe.holder);
       renderPage(0);
+      prewarm = createPagePrewarm({
+        scroll,
+        count: () => pageEls.length,
+        elementAt: i => pageEls[i]?.holder,
+        isFilled: i => !!pageEls[i]?.filled,
+        render: i => renderPage(i),
+        paused: () => pinching
+      });
+      prewarm.notify();
     } else {
       for (let i = 0; i < pages.length; i++) renderPage(i);
     }
@@ -793,6 +814,10 @@ export function createOfdRenderer(doc: OfdDoc, host: RenderHost): Renderer {
   }
 
   function cleanup(): void {
+    if (prewarm) {
+      prewarm.destroy();
+      prewarm = null;
+    }
     detachPinch();
     detachWheelZoom();
     gotoInput.removeEventListener("keydown", onGotoKey);

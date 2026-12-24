@@ -2,8 +2,10 @@ import {
   attachCtrlWheelZoom,
   attachPinchZoom,
   createPageBadge,
+  createPagePrewarm,
   createScaledCanvas,
   zoomAroundContent,
+  type PagePrewarm,
   type RenderHost,
   type Renderer
 } from "@open-loom.com/fileviewer-core";
@@ -678,6 +680,7 @@ export function createDiagramRenderer(doc: DiagramDoc, host: RenderHost): Render
   let renderWarned = false;
   let pinching = false;
   let io: IntersectionObserver | null = null;
+  let prewarm: PagePrewarm | null = null;
 
   const pages: DiagramPage[] =
     Array.isArray(doc.pages) && doc.pages.length > 0
@@ -978,6 +981,7 @@ export function createDiagramRenderer(doc: DiagramDoc, host: RenderHost): Render
       scroll.scrollTop = Math.max(0, pe.holder.offsetTop - padTop);
       scroll.scrollLeft = 0;
     }
+    prewarm?.notify();
   }
 
   function updateCurrentPageFromScroll(): void {
@@ -1000,6 +1004,7 @@ export function createDiagramRenderer(doc: DiagramDoc, host: RenderHost): Render
       currentPage = found;
       syncToolbar();
     }
+    prewarm?.notify();
   }
 
   function pageHolderAt(clientX: number, clientY: number): HTMLElement | null {
@@ -1105,6 +1110,7 @@ export function createDiagramRenderer(doc: DiagramDoc, host: RenderHost): Render
     maxZoom: ZOOM_MAX,
     onStart: () => {
       pinching = true;
+      prewarm?.notify();
     },
     onZoom: (next, info) => {
       if (destroyed) return;
@@ -1120,6 +1126,7 @@ export function createDiagramRenderer(doc: DiagramDoc, host: RenderHost): Render
       if (destroyed) return;
       applyZoom();
       repaintStale();
+      prewarm?.notify();
     }
   });
 
@@ -1155,6 +1162,10 @@ export function createDiagramRenderer(doc: DiagramDoc, host: RenderHost): Render
 
   function build(): void {
     if (destroyed) return;
+    if (prewarm) {
+      prewarm.destroy();
+      prewarm = null;
+    }
     if (io) {
       io.disconnect();
       io = null;
@@ -1176,6 +1187,7 @@ export function createDiagramRenderer(doc: DiagramDoc, host: RenderHost): Render
             if (!pe.filled) renderPage(idx);
             else if (!pinching && pageMetrics[idx] && Math.abs(pe.renderedZoom - zoom) > 1e-6) renderPage(idx);
           }
+          prewarm?.notify();
         },
         { root: scroll, rootMargin: "600px 0px 600px 0px" }
       );
@@ -1192,6 +1204,15 @@ export function createDiagramRenderer(doc: DiagramDoc, host: RenderHost): Render
     if (supportsIO && io) {
       for (const pe of pageEls) io.observe(pe.holder);
       renderPage(0);
+      prewarm = createPagePrewarm({
+        scroll,
+        count: () => pageEls.length,
+        elementAt: i => pageEls[i]?.holder,
+        isFilled: i => !!pageEls[i]?.filled,
+        render: i => renderPage(i),
+        paused: () => pinching
+      });
+      prewarm.notify();
     } else {
       for (let i = 0; i < pages.length; i++) renderPage(i);
     }
@@ -1204,6 +1225,10 @@ export function createDiagramRenderer(doc: DiagramDoc, host: RenderHost): Render
     cleaned = true;
     destroyed = true;
     pinching = false;
+    if (prewarm) {
+      prewarm.destroy();
+      prewarm = null;
+    }
     detachPinch();
     detachWheelZoom();
     host.signal.removeEventListener("abort", onHostAbort);

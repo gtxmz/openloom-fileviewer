@@ -6,6 +6,7 @@ import {
   ptToPx,
   createLoadingIndicator,
   createPageBadge,
+  createPagePrewarm,
   createScaledCanvas,
   decodeBmp,
   decodeTiff,
@@ -30,6 +31,7 @@ import {
   translateMatrix,
   zoomAroundContent,
   type ImageLightboxSource,
+  type PagePrewarm,
   type PathCmd,
   type RenderHost,
   type Renderer
@@ -1744,6 +1746,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
   let io: IntersectionObserver | null = null;
   let ro: ResizeObserver | null = null;
   let pinching = false;
+  let prewarm: PagePrewarm | null = null;
 
   interface PageEl {
     holder: HTMLDivElement;
@@ -2172,6 +2175,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
       typeof getComputedStyle === "function" ? parseFloat(getComputedStyle(scroll).paddingTop) || 0 : 0;
     scroll.scrollTop = Math.max(0, el.holder.offsetTop - paddingTop);
     if (!el.filled) renderPage(next);
+    prewarm?.notify();
   }
 
   function updateCurrentPageFromScroll(): void {
@@ -2194,6 +2198,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
       current = idx;
       updateToolbar();
     }
+    prewarm?.notify();
   }
 
   function commitGoto(): void {
@@ -2358,6 +2363,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
       pinching = false;
       if (destroyed) return;
       repaintStale();
+      prewarm?.notify();
     }
   });
 
@@ -2404,6 +2410,10 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
 
   function build(): void {
     if (destroyed) return;
+    if (prewarm) {
+      prewarm.destroy();
+      prewarm = null;
+    }
     if (io) {
       io.disconnect();
       io = null;
@@ -2450,6 +2460,7 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
               renderPage(idx);
             }
           }
+          prewarm?.notify();
         },
         { root: scroll, rootMargin: "600px 0px 600px 0px" }
       );
@@ -2464,12 +2475,26 @@ export function createSlideRenderer(doc: SlideDeckDoc, host: RenderHost): Render
     });
     initDefaultZoom();
     applyZoom();
-    if (supportsIO) renderPage(0);
-    else pageEls.forEach((_, i) => renderPage(i));
+    if (supportsIO) {
+      prewarm = createPagePrewarm({
+        scroll,
+        count: () => pageEls.length,
+        elementAt: i => pageEls[i]?.holder,
+        isFilled: i => !!pageEls[i]?.filled,
+        render: i => renderPage(i),
+        paused: () => pinching
+      });
+      renderPage(0);
+      prewarm.notify();
+    } else pageEls.forEach((_, i) => renderPage(i));
     refreshPageLoading();
   }
 
   function cleanup(): void {
+    if (prewarm) {
+      prewarm.destroy();
+      prewarm = null;
+    }
     if (io) {
       io.disconnect();
       io = null;

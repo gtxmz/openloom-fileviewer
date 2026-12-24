@@ -13,6 +13,7 @@ import {
   cssFontFamily,
   createLoadingIndicator,
   createPageBadge,
+  createPagePrewarm,
   decodeTiff,
   getScrollContentSize,
   isMobileViewport,
@@ -28,6 +29,7 @@ import {
   zoomAroundContent,
   type ImageLightboxSource,
   type LoadingIndicator,
+  type PagePrewarm,
   type RenderHost,
   type Renderer
 } from "@open-loom.com/fileviewer-core";
@@ -451,6 +453,8 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
   let currentPageIndex = 0;
   let io: IntersectionObserver | null = null;
   let ro: ResizeObserver | null = null;
+  let pinching = false;
+  let prewarm: PagePrewarm | null = null;
 
   const root = document.createElement("div");
   root.className = "openloom-fileviewer-word";
@@ -549,6 +553,10 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
     getZoom: () => currentZoom(),
     minZoom: PINCH_MIN_ZOOM,
     maxZoom: PINCH_MAX_ZOOM,
+    onStart: () => {
+      pinching = true;
+      prewarm?.notify();
+    },
     onZoom: (next, info) => {
       if (!layout || destroyed) return;
       const wrap = pageWrapAt(info.clientX, info.clientY);
@@ -558,6 +566,10 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
         applyZoom();
         syncZoomSelect(zoomSelect, zoomMode);
       });
+    },
+    onEnd: () => {
+      pinching = false;
+      prewarm?.notify();
     }
   });
 
@@ -739,6 +751,7 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
       currentPageIndex = idx;
       updateToolbar();
     }
+    prewarm?.notify();
   }
 
   function goToPage(index: number): void {
@@ -753,6 +766,7 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
         typeof getComputedStyle === "function" ? parseFloat(getComputedStyle(scroll).paddingTop) || 0 : 0;
       scroll.scrollTop = Math.max(0, wrap.offsetTop - paddingTop);
     }
+    prewarm?.notify();
   }
 
   function commitGoto(): void {
@@ -799,6 +813,10 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
 
   function build(): void {
     if (!layout || destroyed) return;
+    if (prewarm) {
+      prewarm.destroy();
+      prewarm = null;
+    }
     if (io) {
       io.disconnect();
       io = null;
@@ -828,6 +846,7 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
             showPageLoading(idx);
             schedulePageFill(idx);
           }
+          prewarm?.notify();
         },
         { root: scroll, rootMargin: "600px 0px 600px 0px" }
       );
@@ -855,6 +874,17 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
     applyZoom();
     // 首屏页面在 IO 回调前先填上（避免一帧空白）
     fillPage(0);
+    if (supportsIO) {
+      prewarm = createPagePrewarm({
+        scroll,
+        count: () => pageEls.length,
+        elementAt: i => pageEls[i]?.wrap,
+        isFilled: i => !!pageEls[i]?.filled,
+        render: i => fillPage(i),
+        paused: () => pinching
+      });
+      prewarm.notify();
+    }
   }
 
   zoomSelect.addEventListener("change", () => {
@@ -893,6 +923,10 @@ export function createWordRenderer(doc: DocDocument, host: RenderHost): Renderer
     destroy() {
       destroyed = true;
       clearAllPageLoadings();
+      if (prewarm) {
+        prewarm.destroy();
+        prewarm = null;
+      }
       if (io) {
         io.disconnect();
         io = null;
