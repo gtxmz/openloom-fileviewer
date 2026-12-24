@@ -195,6 +195,91 @@ describe("Markdown 安全渲染器", () => {
     root.remove();
   });
 
+  it("Vue 代码块按 template / script / style 块分别高亮", () => {
+    const md = [
+      "```vue",
+      "<template>",
+      '  <div class="box">{{ msg }}</div>',
+      "</template>",
+      '<script setup lang="ts">',
+      "const count = ref(1); // note",
+      "</script>",
+      "<style scoped>",
+      ".box { color: #fff; }",
+      "</style>",
+      "```"
+    ].join("\n");
+    const { root } = renderMarkdownToElement(md);
+    const pre = root.querySelector("pre") as HTMLElement;
+    expect(pre.querySelector(".openloom-fileviewer-md-code-lang")?.textContent).toBe("vue");
+    const spans = Array.from(pre.querySelectorAll("code span"));
+    const texts = (cls: string): (string | null)[] =>
+      spans.filter(s => s.classList.contains(cls)).map(s => s.textContent);
+    expect(texts("tok-tag")).toContain("div");
+    expect(texts("tok-attr")).toContain("class");
+    expect(texts("tok-keyword")).toContain("const");
+    expect(texts("tok-number")).toContain("1");
+    expect(texts("tok-comment")).toContain("// note");
+    expect(texts("tok-key")).toContain("color");
+  });
+
+  it("TSX 代码块高亮 JSX 标签、属性并支持跨行属性续行", () => {
+    const md = [
+      "```tsx",
+      "export function App() {",
+      "  return (",
+      "    <Button",
+      '      variant="primary"',
+      "      onClick={() => submit()}",
+      "    >",
+      "      Submit",
+      "    </Button>",
+      "  );",
+      "}",
+      "```"
+    ].join("\n");
+    const { root } = renderMarkdownToElement(md);
+    const pre = root.querySelector("pre") as HTMLElement;
+    expect(pre.querySelector(".openloom-fileviewer-md-code-lang")?.textContent).toBe("tsx");
+    const spans = Array.from(pre.querySelectorAll("code span"));
+    const texts = (cls: string): (string | null)[] =>
+      spans.filter(s => s.classList.contains(cls)).map(s => s.textContent);
+    expect(texts("tok-keyword")).toContain("export");
+    expect(texts("tok-tag")).toEqual(["Button", "Button"]);
+    expect(texts("tok-attr")).toEqual(["variant", "onClick"]);
+    expect(texts("tok-string")).toContain('"primary"');
+  });
+
+  it("代码块右上角提供复制按钮，点击写入剪贴板并反馈已复制", async () => {
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    vi.stubGlobal("navigator", { clipboard: { writeText } });
+    const md = ["```ts", "const x = 1;", "const y = 2;", "```", "", "    indented line"].join("\n");
+    const { root } = renderMarkdownToElement(md);
+    const pres = root.querySelectorAll("pre");
+    expect(pres.length).toBe(2);
+
+    const head = pres[0].querySelector(".openloom-fileviewer-md-code-head") as HTMLElement;
+    expect(head).not.toBeNull();
+    expect(head.querySelector(".openloom-fileviewer-md-code-lang")?.textContent).toBe("ts");
+    const btn = head.querySelector(".openloom-fileviewer-md-copy") as HTMLButtonElement;
+    expect(btn).not.toBeNull();
+    expect(btn.querySelector("svg")).not.toBeNull();
+    expect(btn.textContent).toBe("");
+    expect(btn.getAttribute("aria-label")).toBe("复制代码");
+    btn.click();
+    expect(writeText).toHaveBeenCalledWith("const x = 1;\nconst y = 2;");
+    await Promise.resolve();
+    expect(btn.classList.contains("is-copied")).toBe(true);
+    expect(btn.getAttribute("aria-label")).toBe("已复制");
+    expect(btn.querySelector("svg")).not.toBeNull();
+
+    const indentedBtn = pres[1].querySelector(".openloom-fileviewer-md-copy") as HTMLButtonElement;
+    expect(indentedBtn).not.toBeNull();
+    expect(pres[1].querySelector(".openloom-fileviewer-md-code-lang")).toBeNull();
+    indentedBtn.click();
+    expect(writeText).toHaveBeenCalledWith("indented line");
+  });
+
   it("超过 maxChars 时按边界截断并标记 truncated", () => {
     const big = "# 标题\n\n" + "x".repeat(200);
     const result = renderMarkdownToElement(big, 50);

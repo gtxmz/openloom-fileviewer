@@ -1,5 +1,13 @@
 import { describe, expect, it } from "vitest";
-import { tokenizeTextLine, type TextToken } from "../index";
+import {
+  advanceVueBlock,
+  createJsxScanState,
+  createVueBlockState,
+  decodeJsxState,
+  encodeJsxState,
+  tokenizeTextLine,
+  type TextToken
+} from "../index";
 
 function tokensOf(line: string, language: Parameters<typeof tokenizeTextLine>[1]): TextToken[] {
   return tokenizeTextLine(line, language);
@@ -162,6 +170,171 @@ describe("按行语法高亮分词", () => {
     expectNonOverlapping(vb, vt);
     expect(spans(vb, vt, "keyword")).toEqual(["If", "Then"]);
     expect(spans(vb, vt, "comment")).toEqual(["' comment"]);
+  });
+
+  it("Shell 命令行高亮命令、子命令、选项、路径、变量与注释", () => {
+    const line = "pnpm publish:tgz -- release/open-loom.com-fileviewer-core-0.0.1.tgz # 上传";
+    const tokens = tokensOf(line, "shell");
+    expectNonOverlapping(line, tokens);
+    expect(spans(line, tokens, "keyword")).toEqual(["pnpm"]);
+    expect(spans(line, tokens, "attr")).toEqual(["publish:tgz", "--"]);
+    expect(spans(line, tokens, "string")).toEqual(["release/open-loom.com-fileviewer-core-0.0.1.tgz"]);
+    expect(spans(line, tokens, "comment")).toEqual(["# 上传"]);
+
+    const assign = "FILEVIEWER_ALLOW_PUBLISH=1 pnpm release --publish";
+    const at = tokensOf(assign, "shell");
+    expectNonOverlapping(assign, at);
+    expect(spans(assign, at, "keyword")).toEqual(["pnpm"]);
+    expect(spans(assign, at, "attr")).toEqual(["FILEVIEWER_ALLOW_PUBLISH", "release", "--publish"]);
+    expect(spans(assign, at, "number")).toEqual(["1"]);
+
+    const pipe = 'cat src/a.ts > out.txt 2>&1 | grep -n "x" && echo $HOME';
+    const pt = tokensOf(pipe, "shell");
+    expectNonOverlapping(pipe, pt);
+    expect(spans(pipe, pt, "keyword")).toEqual(["cat", "grep", "echo"]);
+    expect(spans(pipe, pt, "punct")).toEqual([">", ">&1", "|", "&&"]);
+    expect(spans(pipe, pt, "string")).toEqual(["src/a.ts", "out.txt", '"x"']);
+    expect(spans(pipe, pt, "attr")).toEqual(["-n"]);
+    expect(spans(pipe, pt, "literal")).toEqual(["$HOME"]);
+  });
+
+  it("Vue SFC 按 template / script / style 块切换标记、JS/TS、CSS 分词", () => {
+    const lines = [
+      "<template>",
+      '  <div class="box">{{ msg }}</div>',
+      "</template>",
+      '<script setup lang="ts">',
+      'import { ref } from "vue";',
+      "const count = ref(1); // note",
+      "</script>",
+      "<style scoped>",
+      ".box { color: #fff; padding: 8px; }",
+      "</style>"
+    ];
+    const state = createVueBlockState();
+    const modes = lines.map(line => advanceVueBlock(line, state));
+    expect(modes).toEqual([
+      "markup",
+      "markup",
+      "markup",
+      "markup",
+      "typescript",
+      "typescript",
+      "markup",
+      "markup",
+      "css",
+      "markup"
+    ]);
+
+    const templateLine = lines[1];
+    const templateTokens = tokenizeTextLine(templateLine, modes[1]);
+    expectNonOverlapping(templateLine, templateTokens);
+    expect(spans(templateLine, templateTokens, "tag")).toEqual(["div", "div"]);
+    expect(spans(templateLine, templateTokens, "attr")).toEqual(["class"]);
+
+    const importLine = lines[4];
+    const importTokens = tokenizeTextLine(importLine, modes[4]);
+    expectNonOverlapping(importLine, importTokens);
+    expect(spans(importLine, importTokens, "keyword")).toEqual(["import", "from"]);
+    expect(spans(importLine, importTokens, "string")).toEqual(['"vue"']);
+
+    const scriptLine = lines[5];
+    const scriptTokens = tokenizeTextLine(scriptLine, modes[5]);
+    expectNonOverlapping(scriptLine, scriptTokens);
+    expect(spans(scriptLine, scriptTokens, "keyword")).toEqual(["const"]);
+    expect(spans(scriptLine, scriptTokens, "number")).toEqual(["1"]);
+    expect(spans(scriptLine, scriptTokens, "comment")).toEqual(["// note"]);
+
+    const styleLine = lines[8];
+    const styleTokens = tokenizeTextLine(styleLine, modes[8]);
+    expectNonOverlapping(styleLine, styleTokens);
+    expect(spans(styleLine, styleTokens, "key")).toEqual(["color", "padding"]);
+    expect(spans(styleLine, styleTokens, "number")).toEqual(["#fff", "8px"]);
+
+    const jsState = createVueBlockState();
+    expect(advanceVueBlock("<script>", jsState)).toBe("markup");
+    expect(advanceVueBlock("const a = 1", jsState)).toBe("javascript");
+    expect(advanceVueBlock("</script>", jsState)).toBe("markup");
+    expect(advanceVueBlock("plain template line", jsState)).toBe("markup");
+  });
+
+  it("JSX / TSX 行内混合高亮标签、属性、表达式与 TS 关键字", () => {
+    const line = 'const el = <Card title="Hi" active onClick={() => setOpen(true)}>{items.length}</Card>;';
+    const tokens = tokenizeTextLine(line, "tsx");
+    expectNonOverlapping(line, tokens);
+    expect(spans(line, tokens, "keyword")).toEqual(["const"]);
+    expect(spans(line, tokens, "tag")).toEqual(["Card", "Card"]);
+    expect(spans(line, tokens, "attr")).toEqual(["title", "active", "onClick"]);
+    expect(spans(line, tokens, "string")).toEqual(['"Hi"']);
+    expect(spans(line, tokens, "literal")).toEqual(["true"]);
+
+    const fnLine = "function App({ name }: Props): JSX.Element { return <div className=\"box\">Hello {name}</div>; }";
+    const ft = tokenizeTextLine(fnLine, "tsx");
+    expectNonOverlapping(fnLine, ft);
+    expect(spans(fnLine, ft, "keyword")).toEqual(["function", "return"]);
+    expect(spans(fnLine, ft, "tag")).toEqual(["div", "div"]);
+    expect(spans(fnLine, ft, "attr")).toEqual(["className"]);
+    expect(spans(fnLine, ft, "string")).toEqual(['"box"']);
+
+    const nested = "return <ul>{items.map(item => <li key={item.id}>{item.name}</li>)}</ul>;";
+    const nt = tokenizeTextLine(nested, "tsx");
+    expectNonOverlapping(nested, nt);
+    expect(spans(nested, nt, "tag")).toEqual(["ul", "li", "li", "ul"]);
+    expect(spans(nested, nt, "attr")).toEqual(["key"]);
+
+    const generic = "const list: Array<string> = [];";
+    const gt = tokenizeTextLine(generic, "tsx");
+    expect(spans(generic, gt, "tag")).toEqual([]);
+    expect(spans(generic, gt, "keyword")).toEqual(["const"]);
+
+    const jsx = 'return <section data-id="1">ok</section>;';
+    const jt = tokenizeTextLine(jsx, "jsx");
+    expectNonOverlapping(jsx, jt);
+    expect(spans(jsx, jt, "keyword")).toEqual(["return"]);
+    expect(spans(jsx, jt, "tag")).toEqual(["section", "section"]);
+    expect(spans(jsx, jt, "attr")).toEqual(["data-id"]);
+  });
+
+  it("JSX / TSX 跨行标签属性与属性表达式可续行高亮", () => {
+    const lines = [
+      "<Button",
+      '  variant="primary"',
+      "  onClick={() => handle()}",
+      "  disabled={loading}",
+      ">",
+      "  Submit",
+      "</Button>"
+    ];
+    const state = createJsxScanState();
+    const modes: number[] = [];
+    const results: TextToken[][] = [];
+    for (const line of lines) {
+      modes.push(encodeJsxState(state));
+      results.push(tokenizeTextLine(line, "tsx", state));
+    }
+    expect(modes).toEqual([0, 1, 1, 1, 1, 0, 0]);
+    expect(encodeJsxState(state)).toBe(0);
+    expect(spans(lines[0], results[0], "tag")).toEqual(["Button"]);
+    expect(spans(lines[1], results[1], "attr")).toEqual(["variant"]);
+    expect(spans(lines[1], results[1], "string")).toEqual(['"primary"']);
+    expect(spans(lines[2], results[2], "attr")).toEqual(["onClick"]);
+    expect(spans(lines[3], results[3], "attr")).toEqual(["disabled"]);
+    expect(spans(lines[6], results[6], "tag")).toEqual(["Button"]);
+
+    // 属性对象表达式跨行：行首状态编码花括号深度
+    const objLines = ["<div style={{", '  color: "red",', "}}>"];
+    const objState = createJsxScanState();
+    const objModes = objLines.map(line => {
+      const mode = encodeJsxState(objState);
+      tokenizeTextLine(line, "tsx", objState);
+      return mode;
+    });
+    expect(objModes).toEqual([0, 3, 3]);
+    expect(encodeJsxState(objState)).toBe(0);
+    expect(decodeJsxState(3)).toEqual({ inTag: true, exprDepth: 2 });
+    const colorLine = objLines[1];
+    const colorTokens = tokenizeTextLine(colorLine, "tsx", decodeJsxState(3));
+    expect(spans(colorLine, colorTokens, "string")).toEqual(['"red"']);
   });
 
   it("Markup / CSS / YAML / Markdown 高亮", () => {

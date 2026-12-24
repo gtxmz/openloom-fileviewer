@@ -3,6 +3,7 @@ import type { ParseContext } from "../plugin";
 import { decodeTextBytes, detectTextEncoding, type TextEncoding } from "./detect";
 import { detectLogHeader, LOG_LEVEL_NONE } from "./log";
 import { detectTextLanguage, type TextLanguage } from "./language";
+import { advanceVueBlock, createJsxScanState, createVueBlockState, encodeJsxState, tokenizeTextLine, vueBlockMode } from "./syntax";
 
 export interface TextDoc {
   format: "text";
@@ -12,6 +13,8 @@ export interface TextDoc {
   lineStarts: Uint32Array;
   /** 每行日志级别（仅 log 语言填充，续行继承最近一个头行的级别） */
   lineLevels: Uint8Array;
+  /** 每行高亮语言/状态模式：vue 为 0 标记、1 JS、2 TS、3 CSS；jsx/tsx 为行首 JSX 扫描状态（见 encodeJsxState） */
+  lineModes?: Uint8Array;
   lineCount: number;
   totalBytes: number;
   previewBytes: number;
@@ -122,6 +125,23 @@ export function parseText(buf: ArrayBuffer, ctx: ParseContext): TextDoc {
       lineLevels[i] = current;
     }
   }
+  let lineModes: Uint8Array | undefined;
+  if (language === "vue") {
+    lineModes = new Uint8Array(lineCount);
+    const state = createVueBlockState();
+    for (let i = 0; i < lineCount; i++) {
+      if ((i & 1023) === 0) ctx.throwIfAborted();
+      lineModes[i] = vueBlockMode(advanceVueBlock(getTextLine(text, lineStarts, i), state));
+    }
+  } else if (language === "jsx" || language === "tsx") {
+    lineModes = new Uint8Array(lineCount);
+    const state = createJsxScanState();
+    for (let i = 0; i < lineCount; i++) {
+      if ((i & 1023) === 0) ctx.throwIfAborted();
+      lineModes[i] = encodeJsxState(state);
+      tokenizeTextLine(getTextLine(text, lineStarts, i), language, state);
+    }
+  }
 
   if (truncated) {
     ctx.warn(
@@ -139,6 +159,7 @@ export function parseText(buf: ArrayBuffer, ctx: ParseContext): TextDoc {
     text,
     lineStarts,
     lineLevels,
+    lineModes,
     lineCount,
     totalBytes,
     previewBytes: sliceBytes.length,

@@ -93,9 +93,11 @@ describe("文本语言识别", () => {
     expect(detectTextLanguage({ name: "data.json" })).toBe("json");
     expect(detectTextLanguage({ name: "query.sql" })).toBe("sql");
     expect(detectTextLanguage({ name: "main.ts" })).toBe("typescript");
+    expect(detectTextLanguage({ name: "App.tsx" })).toBe("tsx");
+    expect(detectTextLanguage({ name: "App.jsx" })).toBe("jsx");
     expect(detectTextLanguage({ name: "Main.java" })).toBe("java");
     expect(detectTextLanguage({ name: "app.yml" })).toBe("yaml");
-    expect(detectTextLanguage({ name: "index.vue" })).toBe("markup");
+    expect(detectTextLanguage({ name: "index.vue" })).toBe("vue");
     expect(detectTextLanguage({ name: "pom.xml" })).toBe("markup");
     expect(detectTextLanguage({ name: "app.scss" })).toBe("css");
     expect(detectTextLanguage({ name: "README.md" })).toBe("markdown");

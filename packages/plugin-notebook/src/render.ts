@@ -1,7 +1,9 @@
 import {
   MARKDOWN_RENDER_MAX_CHARS,
+  createJsxScanState,
   renderMarkdownToElement,
   tokenizeTextLine,
+  type JsxScanState,
   type RenderHost,
   type Renderer,
   type TextLanguage
@@ -56,6 +58,14 @@ const STYLE_TEXT = `
 .openloom-fileviewer-notebook-markdown .openloom-fileviewer-md code { padding:.15em .4em; border-radius:4px; background:rgba(175,184,193,.22); font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,"Liberation Mono",monospace; font-size:.9em; }
 .openloom-fileviewer-notebook-markdown .openloom-fileviewer-md pre { position:relative; margin:0 0 14px; padding:12px 14px; border:1px solid #e5e8ec; border-radius:6px; background:#f6f8fa; overflow:auto; line-height:1.55; font-size:12.5px; }
 .openloom-fileviewer-notebook-markdown .openloom-fileviewer-md pre code { display:inline-block; min-width:100%; padding:0; border-radius:0; background:transparent; font-size:inherit; line-height:inherit; white-space:pre; box-sizing:border-box; }
+.openloom-fileviewer-notebook-markdown .openloom-fileviewer-md-code-head { position:absolute; top:6px; right:8px; display:flex; align-items:center; gap:6px; }
+.openloom-fileviewer-notebook-markdown .openloom-fileviewer-md-code-lang { font-family:"Segoe UI","Microsoft YaHei",system-ui,sans-serif; font-size:11px; line-height:16px; color:#8c959f; user-select:none; -webkit-user-select:none; pointer-events:none; }
+.openloom-fileviewer-notebook-markdown .openloom-fileviewer-md-copy { display:inline-flex; align-items:center; justify-content:center; width:20px; height:20px; padding:0; border:1px solid #d0d7de; border-radius:4px; background:#fff; color:#57606a; cursor:pointer; user-select:none; -webkit-user-select:none; appearance:none; -webkit-appearance:none; }
+.openloom-fileviewer-notebook-markdown .openloom-fileviewer-md-copy svg { display:block; width:12px; height:12px; }
+.openloom-fileviewer-notebook-markdown .openloom-fileviewer-md-copy:hover { border-color:#1a6dff; color:#1a6dff; background:#eaf1ff; }
+.openloom-fileviewer-notebook-markdown .openloom-fileviewer-md-copy:focus-visible { outline:2px solid #9ec1ff; outline-offset:1px; }
+.openloom-fileviewer-notebook-markdown .openloom-fileviewer-md-copy.is-copied { border-color:#1a9d5a; color:#1a9d5a; }
+.openloom-fileviewer-notebook-markdown .openloom-fileviewer-md-copy.is-failed { border-color:#cf222e; color:#cf222e; }
 .openloom-fileviewer-notebook-markdown .openloom-fileviewer-md blockquote { margin:0 0 14px; padding:4px 14px; border-left:4px solid #d0d7de; border-radius:0 4px 4px 0; background:#f8fafc; color:#57606a; }
 .openloom-fileviewer-notebook-markdown .openloom-fileviewer-md ul,
 .openloom-fileviewer-notebook-markdown .openloom-fileviewer-md ol { margin:0 0 12px; padding-left:2em; }
@@ -133,6 +143,8 @@ const LANGUAGE_ALIASES: Record<string, TextLanguage> = {
   js: "javascript",
   typescript: "typescript",
   ts: "typescript",
+  jsx: "jsx",
+  tsx: "tsx",
   java: "java",
   kotlin: "kotlin",
   scala: "scala",
@@ -160,6 +172,7 @@ const LANGUAGE_ALIASES: Record<string, TextLanguage> = {
   html: "markup",
   xml: "markup",
   markup: "markup",
+  vue: "vue",
   yaml: "yaml",
   yml: "yaml",
   json: "json",
@@ -215,7 +228,12 @@ function fitOutputText(text: string): TextRenderResult {
 }
 
 /** 逐行高亮代码：每行一个块级 span，行内 token 用带颜色的 span */
-function appendHighlightedLine(pre: HTMLElement, rawLine: string, language: TextLanguage): void {
+function appendHighlightedLine(
+  pre: HTMLElement,
+  rawLine: string,
+  language: TextLanguage,
+  jsxState?: JsxScanState
+): void {
   const lineEl = document.createElement("span");
   lineEl.className = "openloom-fileviewer-notebook-code-line";
   let line = rawLine;
@@ -231,7 +249,7 @@ function appendHighlightedLine(pre: HTMLElement, rawLine: string, language: Text
     // 空行保留占位字符宽度，避免行高塌陷
     lineEl.appendChild(document.createTextNode(" "));
   } else {
-    const tokens = tokenizeTextLine(line, language);
+    const tokens = tokenizeTextLine(line, language, jsxState);
     let pos = 0;
     for (let i = 0; i < tokens.length; i++) {
       const tok = tokens[i];
@@ -372,8 +390,9 @@ export function createNotebookRenderer(doc: NotebookDoc, host: RenderHost): Rend
     sourcePre.className = "openloom-fileviewer-notebook-source";
     const lines = cell.source.length > 0 ? cell.source.split("\n") : [""];
     const shownLines = Math.min(lines.length, MAX_CODE_LINES);
+    const jsxState = codeLanguage === "jsx" || codeLanguage === "tsx" ? createJsxScanState() : undefined;
     for (let i = 0; i < shownLines; i++) {
-      appendHighlightedLine(sourcePre, lines[i], codeLanguage);
+      appendHighlightedLine(sourcePre, lines[i], codeLanguage, jsxState);
     }
     row.appendChild(sourcePre);
     cellEl.appendChild(row);

@@ -51,6 +51,7 @@ interface CodeSyntax {
   caseInsensitive?: boolean;
   hashDirective?: boolean;
   batch?: boolean;
+  jsx?: boolean;
 }
 
 interface CodeSyntaxInput {
@@ -63,6 +64,7 @@ interface CodeSyntaxInput {
   caseInsensitive?: boolean;
   hashDirective?: boolean;
   batch?: boolean;
+  jsx?: boolean;
 }
 
 function codeSyntax(opts: CodeSyntaxInput): CodeSyntax {
@@ -76,7 +78,8 @@ function codeSyntax(opts: CodeSyntaxInput): CodeSyntax {
     literals: wordSet(opts.literals, ci),
     caseInsensitive: ci,
     hashDirective: opts.hashDirective,
-    batch: opts.batch
+    batch: opts.batch,
+    jsx: opts.jsx
   };
 }
 
@@ -187,6 +190,22 @@ const SYNTAX: Partial<Record<TextLanguage, CodeSyntax>> = {
     keywords: TS_KEYWORDS,
     literals: TS_LITERALS
   }),
+  jsx: codeSyntax({
+    lineComments: ["//"],
+    blockComment: ["/*", "*/"],
+    strings: ['"', "'", "`"],
+    keywords: JS_KEYWORDS,
+    literals: JS_LITERALS,
+    jsx: true
+  }),
+  tsx: codeSyntax({
+    lineComments: ["//"],
+    blockComment: ["/*", "*/"],
+    strings: ['"', "'", "`"],
+    keywords: TS_KEYWORDS,
+    literals: TS_LITERALS,
+    jsx: true
+  }),
   java: codeSyntax({
     lineComments: ["//"],
     blockComment: ["/*", "*/"],
@@ -256,11 +275,6 @@ const SYNTAX: Partial<Record<TextLanguage, CodeSyntax>> = {
     lineComments: ["#"],
     keywords: RUBY_KEYWORDS,
     literals: RUBY_LITERALS
-  }),
-  shell: codeSyntax({
-    lineComments: ["#"],
-    keywords: SHELL_KEYWORDS,
-    literals: SHELL_LITERALS
   }),
   powershell: codeSyntax({
     lineComments: ["#"],
@@ -410,7 +424,70 @@ function isIdentPart(ch: string): boolean {
   );
 }
 
-function tokenizeCodeLine(line: string, cfg: CodeSyntax): TextToken[] {
+/** JSX / TSX 逐行分词时的跨行状态（是否位于开始标签属性内及属性表达式花括号深度） */
+export interface JsxScanState {
+  inTag: boolean;
+  exprDepth: number;
+}
+
+export function createJsxScanState(): JsxScanState {
+  return { inTag: false, exprDepth: 0 };
+}
+
+/** 行首状态编码（每行一个字节）：0 顶层、1 标签属性内、2+ 属性表达式内（花括号深度） */
+export function encodeJsxState(state: JsxScanState): number {
+  if (state.inTag && state.exprDepth > 0) return Math.min(255, 1 + state.exprDepth);
+  return state.inTag ? 1 : 0;
+}
+
+export function decodeJsxState(mode: number): JsxScanState {
+  if (mode >= 2) return { inTag: true, exprDepth: Math.min(254, mode - 1) };
+  return { inTag: mode === 1, exprDepth: 0 };
+}
+
+const JSX_NAME_CHAR_RE = /[A-Za-z0-9_$:.\-]/;
+
+interface JsxHead {
+  /** 标签名起点（`<` 或 `</` 之后的位置） */
+  nameStart: number;
+  nameEnd: number;
+}
+
+interface JsxOpenFrame {
+  inTag: boolean;
+  exprDepth: number;
+}
+
+/** 排除泛型 `Array<T>` 与比较式 `a < b`：`<` 前紧邻非关键字标识符时不算 JSX 标签 */
+function jsxPrevAllows(line: string, start: number, cfg: CodeSyntax): boolean {
+  let p = start - 1;
+  while (p >= 0 && (line.charAt(p) === " " || line.charAt(p) === "\t")) p--;
+  if (p < 0) return true;
+  if (!isIdentPart(line.charAt(p))) return true;
+  let s = p;
+  while (s > 0 && isIdentPart(line.charAt(s - 1))) s--;
+  const word = line.slice(s, p + 1);
+  return cfg.keywords.has(word) || cfg.literals.has(word);
+}
+
+function parseJsxHead(line: string, start: number, cfg: CodeSyntax): JsxHead | null {
+  const len = line.length;
+  const isClose = line.charAt(start + 1) === "/";
+  if (!isClose && !jsxPrevAllows(line, start, cfg)) return null;
+  const nameStart = start + (isClose ? 2 : 1);
+  if (nameStart >= len) return null;
+  if (line.charAt(nameStart) === ">") return { nameStart, nameEnd: nameStart };
+  if (!isIdentStart(line.charAt(nameStart))) return null;
+  let j = nameStart + 1;
+  while (j < len && JSX_NAME_CHAR_RE.test(line.charAt(j))) j++;
+  if (j < len) {
+    const c = line.charAt(j);
+    if (c !== ">" && c !== "/" && c !== " " && c !== "\t") return null;
+  }
+  return { nameStart, nameEnd: j };
+}
+
+function tokenizeCodeLine(line: string, cfg: CodeSyntax, jsxState?: JsxScanState): TextToken[] {
   const tokens: TextToken[] = [];
   const len = line.length;
   let i = 0;
@@ -434,8 +511,73 @@ function tokenizeCodeLine(line: string, cfg: CodeSyntax): TextToken[] {
   }
 
   const quoteSet = new Set(cfg.strings);
+  const state = cfg.jsx ? jsxState ?? createJsxScanState() : null;
+  const frames: JsxOpenFrame[] = [];
+  const closeTag = (): void => {
+    if (!state) return;
+    const frame = frames.pop();
+    if (frame) {
+      state.inTag = frame.inTag;
+      state.exprDepth = frame.exprDepth;
+    } else {
+      state.inTag = false;
+      state.exprDepth = 0;
+    }
+  };
+
   while (i < len) {
     const ch = line.charAt(i);
+
+    if (state && state.inTag && state.exprDepth === 0) {
+      if (ch === " " || ch === "\t" || ch === "\r") {
+        i++;
+        continue;
+      }
+      if (ch === ">") {
+        pushToken(tokens, i, i + 1, "punct");
+        i++;
+        closeTag();
+        continue;
+      }
+      if (ch === "/" && line.charAt(i + 1) === ">") {
+        pushToken(tokens, i, i + 2, "punct");
+        i += 2;
+        closeTag();
+        continue;
+      }
+      if (ch === '"' || ch === "'") {
+        let j = i + 1;
+        while (j < len && line.charAt(j) !== ch) j++;
+        if (j < len) j++;
+        pushToken(tokens, i, j, "string");
+        i = j;
+        continue;
+      }
+      if (ch === "{") {
+        pushToken(tokens, i, i + 1, "punct");
+        i++;
+        state.exprDepth = 1;
+        continue;
+      }
+      if (ch === "=" || ch === "/" || ch === "<") {
+        i++;
+        continue;
+      }
+      if (isIdentStart(ch) || ch === "-") {
+        let j = i + 1;
+        while (
+          j < len &&
+          (isIdentPart(line.charAt(j)) || line.charAt(j) === "-" || line.charAt(j) === ":" || line.charAt(j) === ".")
+        ) {
+          j++;
+        }
+        pushToken(tokens, i, j, "attr");
+        i = j;
+        continue;
+      }
+      i++;
+      continue;
+    }
 
     if (cfg.lineComments) {
       for (let c = 0; c < cfg.lineComments.length; c++) {
@@ -494,6 +636,45 @@ function tokenizeCodeLine(line: string, cfg: CodeSyntax): TextToken[] {
       continue;
     }
 
+    if (state && state.inTag) {
+      if (ch === "{") {
+        pushToken(tokens, i, i + 1, "punct");
+        i++;
+        state.exprDepth++;
+        continue;
+      }
+      if (ch === "}") {
+        pushToken(tokens, i, i + 1, "punct");
+        i++;
+        state.exprDepth = state.exprDepth > 1 ? state.exprDepth - 1 : 0;
+        continue;
+      }
+    }
+
+    if (state && ch === "<") {
+      const head = parseJsxHead(line, i, cfg);
+      if (head) {
+        pushToken(tokens, i, head.nameStart, "punct");
+        if (head.nameEnd > head.nameStart) pushToken(tokens, head.nameStart, head.nameEnd, "tag");
+        const next = line.charAt(head.nameEnd);
+        if (next === ">") {
+          pushToken(tokens, head.nameEnd, head.nameEnd + 1, "punct");
+          i = head.nameEnd + 1;
+          continue;
+        }
+        if (next === "/" && line.charAt(head.nameEnd + 1) === ">") {
+          pushToken(tokens, head.nameEnd, head.nameEnd + 2, "punct");
+          i = head.nameEnd + 2;
+          continue;
+        }
+        frames.push({ inTag: state.inTag, exprDepth: state.exprDepth });
+        state.inTag = true;
+        state.exprDepth = 0;
+        i = head.nameEnd;
+        continue;
+      }
+    }
+
     if (isDigit(ch) || (ch === "." && isDigit(line.charAt(i + 1)))) {
       const m = NUMBER_RE.exec(line.slice(i));
       if (m && m[0].length > 0) {
@@ -515,6 +696,221 @@ function tokenizeCodeLine(line: string, cfg: CodeSyntax): TextToken[] {
     }
 
     i++;
+  }
+  return tokens;
+}
+
+const SHELL_KEYWORD_SET = wordSet(SHELL_KEYWORDS);
+const SHELL_LITERAL_SET = wordSet(SHELL_LITERALS);
+/** 这些关键字之后仍期待命令（`if [ ... ]; then echo` 等） */
+const SHELL_CMD_PREFIX_RE = /^(?:if|then|else|elif|while|until|do|time|coproc)$/;
+
+function isShellPath(word: string): boolean {
+  if (word.indexOf("/") >= 0 || word.indexOf("*") >= 0 || word.indexOf("?") >= 0) return true;
+  if (word === "." || word === ".." || word === "~" || word.indexOf("~/") === 0) return true;
+  return /^[A-Za-z0-9_@.-]*[A-Za-z0-9_@-]\.[A-Za-z][A-Za-z0-9]*$/.test(word);
+}
+
+function tokenizeShellLine(line: string): TextToken[] {
+  const tokens: TextToken[] = [];
+  const len = line.length;
+  let i = 0;
+  let expectCommand = true;
+  let expectSubcommand = false;
+
+  while (i < len) {
+    const ch = line.charAt(i);
+
+    if (ch === " " || ch === "\t" || ch === "\r") {
+      i++;
+      continue;
+    }
+
+    if (ch === "#") {
+      pushToken(tokens, i, len, "comment");
+      break;
+    }
+
+    if (ch === '"' || ch === "'" || ch === "`") {
+      let j = i + 1;
+      while (j < len) {
+        const c = line.charAt(j);
+        if (c === "\\" && ch !== "'") {
+          j += 2;
+          continue;
+        }
+        if (c === ch) {
+          j++;
+          break;
+        }
+        j++;
+      }
+      if (j > len) j = len;
+      pushToken(tokens, i, j, "string");
+      i = j;
+      expectCommand = false;
+      expectSubcommand = false;
+      continue;
+    }
+
+    if (ch === "$") {
+      if (line.charAt(i + 1) === "(") {
+        let depth = 1;
+        let j = i + 2;
+        while (j < len && depth > 0) {
+          const c = line.charAt(j);
+          if (c === "(") depth++;
+          else if (c === ")") depth--;
+          j++;
+        }
+        pushToken(tokens, i, j, "meta");
+        i = j;
+        expectCommand = false;
+        expectSubcommand = false;
+        continue;
+      }
+      const m = /^\$(?:\{[^}]*\}|[A-Za-z_][A-Za-z0-9_]*|[0-9@#?$!*-])/.exec(line.slice(i));
+      if (m && m[0].length > 0) {
+        pushToken(tokens, i, i + m[0].length, "literal");
+        i += m[0].length;
+        expectCommand = false;
+        expectSubcommand = false;
+        continue;
+      }
+    }
+
+    if ((ch === "|" && line.charAt(i + 1) === "|") || (ch === "&" && line.charAt(i + 1) === "&")) {
+      pushToken(tokens, i, i + 2, "punct");
+      i += 2;
+      expectCommand = true;
+      expectSubcommand = false;
+      continue;
+    }
+
+    if (ch === "|" || ch === ";" || ch === "&") {
+      pushToken(tokens, i, i + 1, "punct");
+      i++;
+      expectCommand = true;
+      expectSubcommand = false;
+      continue;
+    }
+
+    if (ch === ">" || ch === "<") {
+      let j = i + 1;
+      while (j < len && line.charAt(j) === ch) j++;
+      if (ch === ">" && line.charAt(j) === "&") {
+        j++;
+        while (j < len && /[0-9-]/.test(line.charAt(j))) j++;
+      }
+      pushToken(tokens, i, j, "punct");
+      i = j;
+      continue;
+    }
+
+    let j = i;
+    while (j < len) {
+      const c = line.charAt(j);
+      if (
+        c === " " ||
+        c === "\t" ||
+        c === "\r" ||
+        c === '"' ||
+        c === "'" ||
+        c === "`" ||
+        c === "$" ||
+        c === "|" ||
+        c === ";" ||
+        c === "&" ||
+        c === ">" ||
+        c === "<" ||
+        c === "(" ||
+        c === ")"
+      ) {
+        break;
+      }
+      j++;
+    }
+
+    if (j === i) {
+      pushToken(tokens, i, i + 1, "punct");
+      i++;
+      continue;
+    }
+
+    const word = line.slice(i, j);
+    const wordStart = i;
+    i = j;
+
+    const eq = word.indexOf("=");
+    if (eq > 0 && /^[A-Za-z_][A-Za-z0-9_]*$/.test(word.slice(0, eq))) {
+      pushToken(tokens, wordStart, wordStart + eq, "attr");
+      pushToken(tokens, wordStart + eq, wordStart + eq + 1, "punct");
+      const val = word.slice(eq + 1);
+      if (/^\d+(?:\.\d+)?$/.test(val)) pushToken(tokens, wordStart + eq + 1, i, "number");
+      else if (val.length > 0) pushToken(tokens, wordStart + eq + 1, i, "string");
+      expectSubcommand = false;
+      continue;
+    }
+
+    if (word === "{" || word === "}" || word === "[" || word === "[[" || word === "]" || word === "]]") {
+      pushToken(tokens, wordStart, i, "punct");
+      if (word === "}" || word === "]" || word === "]]") {
+        expectCommand = false;
+        expectSubcommand = false;
+      } else if (word === "[" || word === "[[") {
+        expectCommand = false;
+        expectSubcommand = false;
+      }
+      continue;
+    }
+
+    if (SHELL_LITERAL_SET.has(word)) {
+      pushToken(tokens, wordStart, i, "literal");
+      expectCommand = false;
+      expectSubcommand = false;
+      continue;
+    }
+
+    if (SHELL_KEYWORD_SET.has(word)) {
+      pushToken(tokens, wordStart, i, "keyword");
+      if (SHELL_CMD_PREFIX_RE.test(word)) {
+        expectCommand = true;
+        expectSubcommand = false;
+      } else {
+        expectCommand = false;
+        expectSubcommand = false;
+      }
+      continue;
+    }
+
+    if (word.length > 1 && word.charAt(0) === "-") {
+      pushToken(tokens, wordStart, i, "attr");
+      continue;
+    }
+
+    if (expectCommand) {
+      pushToken(tokens, wordStart, i, "keyword");
+      expectCommand = false;
+      expectSubcommand = true;
+      continue;
+    }
+
+    if (expectSubcommand) {
+      if (/^[A-Za-z][A-Za-z0-9:_-]*$/.test(word)) pushToken(tokens, wordStart, i, "attr");
+      else if (isShellPath(word)) pushToken(tokens, wordStart, i, "string");
+      expectSubcommand = false;
+      continue;
+    }
+
+    if (isShellPath(word)) {
+      pushToken(tokens, wordStart, i, "string");
+      continue;
+    }
+
+    if (/^\d+(?:\.\d+)?$/.test(word)) {
+      pushToken(tokens, wordStart, i, "number");
+      continue;
+    }
   }
   return tokens;
 }
@@ -1022,8 +1418,69 @@ function tokenizeMarkdownLine(line: string): TextToken[] {
   return tokens;
 }
 
+/** Vue SFC 行分词使用的语言与块状态 */
+export type VueBlockLanguage = "markup" | "javascript" | "typescript" | "css";
+
+export interface VueBlockState {
+  block: "template" | "script" | "style";
+  scriptTs: boolean;
+}
+
+const VUE_OPEN_RE = /^<(script|style)\b([^>]*)>/i;
+const VUE_LANG_ATTR_RE = /\blang\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+))/i;
+const VUE_SCRIPT_CLOSE_RE = /<\/script\s*>/i;
+const VUE_STYLE_CLOSE_RE = /<\/style\s*>/i;
+
+export function createVueBlockState(): VueBlockState {
+  return { block: "template", scriptTs: false };
+}
+
+/** 按行推进 Vue SFC 顶层块状态，返回该行应使用的行内分词语言 */
+export function advanceVueBlock(line: string, state: VueBlockState): VueBlockLanguage {
+  if (state.block !== "template") {
+    const closeRe = state.block === "script" ? VUE_SCRIPT_CLOSE_RE : VUE_STYLE_CLOSE_RE;
+    if (closeRe.test(line)) {
+      state.block = "template";
+      state.scriptTs = false;
+      return "markup";
+    }
+    if (state.block === "script") return state.scriptTs ? "typescript" : "javascript";
+    return "css";
+  }
+  const head = line.replace(/^\s+/, "");
+  const open = VUE_OPEN_RE.exec(head);
+  if (open) {
+    const kind = open[1].toLowerCase() as "script" | "style";
+    const closeRe = kind === "script" ? VUE_SCRIPT_CLOSE_RE : VUE_STYLE_CLOSE_RE;
+    // 同行闭合的块整行按标记分词，不进入块内状态
+    if (closeRe.test(line)) return "markup";
+    state.block = kind;
+    state.scriptTs = false;
+    if (kind === "script") {
+      const m = VUE_LANG_ATTR_RE.exec(open[2]);
+      const raw = m ? m[1] ?? m[2] ?? m[3] ?? "" : "";
+      state.scriptTs = /^(?:ts|tsx|typescript)$/i.test(raw.trim());
+    }
+  }
+  return "markup";
+}
+
+export function vueBlockMode(language: VueBlockLanguage): number {
+  if (language === "javascript") return 1;
+  if (language === "typescript") return 2;
+  if (language === "css") return 3;
+  return 0;
+}
+
+export function vueBlockLanguage(mode: number): "markup" | "javascript" | "typescript" | "css" {
+  if (mode === 1) return "javascript";
+  if (mode === 2) return "typescript";
+  if (mode === 3) return "css";
+  return "markup";
+}
+
 /** 按行做轻量语法/日志高亮分词；返回的 token 互不重叠并按起始位置升序 */
-export function tokenizeTextLine(line: string, language: TextLanguage): TextToken[] {
+export function tokenizeTextLine(line: string, language: TextLanguage, jsxState?: JsxScanState): TextToken[] {
   if (!line || language === "plain" || language === "ini" || language === "json") {
     if (!line) return [];
     if (language === "ini") return tokenizeIniLine(line);
@@ -1031,14 +1488,15 @@ export function tokenizeTextLine(line: string, language: TextLanguage): TextToke
     return [];
   }
   if (language === "log") return tokenizeLogLine(line);
+  if (language === "shell") return tokenizeShellLine(line);
   if (language === "sql" || language === "dockerfile" || language === "makefile") {
     const cfg = SYNTAX[language];
     return cfg ? tokenizeCodeLine(line, cfg) : [];
   }
   if (language === "css") return tokenizeCssLine(line);
-  if (language === "markup") return tokenizeMarkupLine(line);
+  if (language === "markup" || language === "vue") return tokenizeMarkupLine(line);
   if (language === "yaml") return tokenizeYamlLine(line);
   if (language === "markdown") return tokenizeMarkdownLine(line);
   const cfg = SYNTAX[language];
-  return cfg ? tokenizeCodeLine(line, cfg) : [];
+  return cfg ? tokenizeCodeLine(line, cfg, jsxState) : [];
 }

@@ -4,7 +4,7 @@ import { TEXT_LANGUAGE_LABELS, type TextLanguage } from "./language";
 import type { TextEncoding } from "./detect";
 import { renderMarkdownToElement } from "./markdown";
 import { getTextLine, type TextDoc } from "./parse";
-import { tokenizeTextLine } from "./syntax";
+import { decodeJsxState, tokenizeTextLine, vueBlockLanguage, type JsxScanState } from "./syntax";
 
 export const TEXT_LINE_HEIGHT = 21;
 export const TEXT_OVERSCAN = 8;
@@ -88,7 +88,14 @@ const TEXT_STYLE = [
   ".openloom-fileviewer-md code{padding:.15em .4em;border-radius:4px;background:rgba(175,184,193,.22);font-family:ui-monospace,SFMono-Regular,Menlo,Consolas,'Liberation Mono',monospace;font-size:.9em;}",
   ".openloom-fileviewer-md pre{position:relative;margin:0 0 14px;padding:12px 14px;border:1px solid #e5e8ec;border-radius:6px;background:#f6f8fa;overflow:auto;line-height:1.55;font-size:12.5px;}",
   ".openloom-fileviewer-md pre code{display:inline-block;min-width:100%;padding:0;border-radius:0;background:transparent;font-size:inherit;line-height:inherit;white-space:pre;box-sizing:border-box;}",
-  ".openloom-fileviewer-md-code-lang{position:absolute;top:5px;right:10px;font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:11px;line-height:16px;color:#8c959f;user-select:none;-webkit-user-select:none;pointer-events:none;}",
+  ".openloom-fileviewer-md-code-head{position:absolute;top:6px;right:8px;display:flex;align-items:center;gap:6px;}",
+  ".openloom-fileviewer-md-code-lang{font-family:system-ui,-apple-system,'Segoe UI',sans-serif;font-size:11px;line-height:16px;color:#8c959f;user-select:none;-webkit-user-select:none;pointer-events:none;}",
+  ".openloom-fileviewer-md-copy{display:inline-flex;align-items:center;justify-content:center;width:20px;height:20px;padding:0;border:1px solid #d0d7de;border-radius:4px;background:#ffffff;color:#57606a;cursor:pointer;user-select:none;-webkit-user-select:none;appearance:none;-webkit-appearance:none;}",
+  ".openloom-fileviewer-md-copy svg{display:block;width:12px;height:12px;}",
+  ".openloom-fileviewer-md-copy:hover{border-color:#1a6dff;color:#1a6dff;background:#eaf1ff;}",
+  ".openloom-fileviewer-md-copy:focus-visible{outline:2px solid #9ec1ff;outline-offset:1px;}",
+  ".openloom-fileviewer-md-copy.is-copied{border-color:#1a9d5a;color:#1a9d5a;}",
+  ".openloom-fileviewer-md-copy.is-failed{border-color:#cf222e;color:#cf222e;}",
   ".openloom-fileviewer-md blockquote{margin:0 0 14px;padding:4px 14px;border-left:4px solid #d0d7de;border-radius:0 4px 4px 0;background:#f8fafc;color:#57606a;}",
   ".openloom-fileviewer-md blockquote>*:last-child{margin-bottom:0;}",
   ".openloom-fileviewer-md ul,.openloom-fileviewer-md ol{margin:0 0 12px;padding-left:2em;}",
@@ -128,10 +135,15 @@ function formatBytes(bytes: number): string {
   return `${(bytes / (1024 * 1024)).toFixed(2)} MB`;
 }
 
-function appendHighlighted(parent: HTMLElement, lineText: string, language: TextLanguage): void {
+function appendHighlighted(
+  parent: HTMLElement,
+  lineText: string,
+  language: TextLanguage,
+  jsxState?: JsxScanState
+): void {
   const clipped = lineText.length > TEXT_MAX_LINE_RENDER_CHARS;
   const renderText = clipped ? lineText.slice(0, TEXT_MAX_LINE_RENDER_CHARS) : lineText;
-  const tokens = tokenizeTextLine(renderText, language);
+  const tokens = tokenizeTextLine(renderText, language, jsxState);
   if (!tokens.length) {
     if (renderText.length > 0) parent.appendChild(document.createTextNode(renderText));
   } else {
@@ -176,7 +188,16 @@ function createLineElement(doc: TextDoc, index: number, lineNoWidth: string): HT
   const code = document.createElement("span");
   code.className = "openloom-fileviewer-text-code";
   const lineText = getTextLine(doc.text, doc.lineStarts, index);
-  if (lineText.length > 0) appendHighlighted(code, lineText, doc.language);
+  if (lineText.length > 0) {
+    let lineLanguage: TextLanguage = doc.language;
+    let jsxState: JsxScanState | undefined;
+    if (doc.lineModes && index < doc.lineModes.length) {
+      const mode = doc.lineModes[index];
+      if (doc.language === "vue") lineLanguage = vueBlockLanguage(mode);
+      else if (doc.language === "jsx" || doc.language === "tsx") jsxState = decodeJsxState(mode);
+    }
+    appendHighlighted(code, lineText, lineLanguage, jsxState);
+  }
 
   row.appendChild(no);
   row.appendChild(code);

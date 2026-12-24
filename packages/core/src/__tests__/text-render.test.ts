@@ -72,6 +72,59 @@ describe("文本渲染器", () => {
     renderer.destroy?.();
   });
 
+  it("Vue 单文件按 template / script / style 块分别高亮", () => {
+    const raw = [
+      "<template>",
+      '  <div class="box">{{ msg }}</div>',
+      "</template>",
+      '<script setup lang="ts">',
+      "const count = ref(1); // note",
+      "</script>",
+      "<style scoped>",
+      ".box { color: #fff; }",
+      "</style>"
+    ].join("\n");
+    const doc = parse(raw, "App.vue");
+    expect(doc.language).toBe("vue");
+    expect(doc.lineModes).toBeInstanceOf(Uint8Array);
+    const { container, renderer } = setup(doc);
+    expect(container.querySelector(".openloom-fileviewer-text-bar")?.textContent).toContain("Vue");
+    const rows = container.querySelectorAll(".openloom-fileviewer-text-line");
+    expect(rows.length).toBe(9);
+    expect(rows[1].querySelector(".tok-tag")?.textContent).toBe("div");
+    expect(rows[1].querySelector(".tok-attr")?.textContent).toBe("class");
+    expect(rows[4].querySelector(".tok-keyword")?.textContent).toBe("const");
+    expect(rows[4].querySelector(".tok-number")?.textContent).toBe("1");
+    expect(rows[4].querySelector(".tok-comment")?.textContent).toBe("// note");
+    expect(rows[7].querySelector(".tok-key")?.textContent).toBe("color");
+    renderer.destroy?.();
+  });
+
+  it("TSX 文件按 JSX 标签、属性与跨行状态高亮", () => {
+    const raw = [
+      "export function App() {",
+      "  return (",
+      '    <Button variant="primary" disabled={loading} onClick={() => submit()}>',
+      "      Submit",
+      "    </Button>",
+      "  );",
+      "}"
+    ].join("\n");
+    const doc = parse(raw, "App.tsx");
+    expect(doc.language).toBe("tsx");
+    expect(doc.lineModes).toBeInstanceOf(Uint8Array);
+    const { container, renderer } = setup(doc);
+    expect(container.querySelector(".openloom-fileviewer-text-bar")?.textContent).toContain("TSX");
+    const rows = container.querySelectorAll(".openloom-fileviewer-text-line");
+    expect(rows.length).toBe(7);
+    expect(rows[0].querySelector(".tok-keyword")?.textContent).toBe("export");
+    expect(rows[2].querySelector(".tok-tag")?.textContent).toBe("Button");
+    expect(rows[2].querySelector(".tok-attr")?.textContent).toBe("variant");
+    expect(rows[2].querySelector(".tok-string")?.textContent).toBe('"primary"');
+    expect(rows[4].querySelector(".tok-tag")?.textContent).toBe("Button");
+    renderer.destroy?.();
+  });
+
   it("文本写入 DOM 只走 textContent，不解析 HTML/脚本", () => {
     const raw = '<div class="a">x</div><script>alert(1)</script>';
     const doc = parse(raw, "index.html");
