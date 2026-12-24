@@ -55,9 +55,11 @@ import {
   type DocDiagram,
   type DocDocument,
   type DocFloat,
+  type DocFloatTable,
   type DocHeaderFooter,
   type DocListInfo,
   type DocNote,
+  type DocParaFrame,
   type DocParagraph,
   type DocRun,
   type DocSection,
@@ -110,6 +112,7 @@ interface ParaProps {
   numId?: string;
   ilvl?: number;
   tabs?: DocTabStop[];
+  frame?: DocParaFrame;
 }
 
 interface StyleDef {
@@ -132,6 +135,8 @@ interface Styles {
   table: Map<string, TableStyleProps>;
   /** 文档定义的 Hyperlink 字符样式（未定义时为 undefined） */
   hyperlink?: RunProps;
+  /** Hyperlink 字符样式的 styleId（用于目录条目抑制其下划线） */
+  hyperlinkId?: string;
 }
 
 interface Rel {
@@ -403,6 +408,45 @@ function parseRPr(rPr: XmlElement | undefined, theme: Record<string, string>): R
   return out;
 }
 
+/** w:framePr：段落框架的绝对定位属性（偏移/对齐/锚定基准/框尺寸/绕排） */
+function parseFramePr(el: XmlElement | undefined): DocParaFrame | undefined {
+  if (!el) return undefined;
+  const out: DocParaFrame = {};
+  const x = numOpt(el.attrLocal("x"));
+  if (x !== undefined) out.xPx = twipToPx(x);
+  const y = numOpt(el.attrLocal("y"));
+  if (y !== undefined) out.yPx = twipToPx(y);
+  const w = numOpt(el.attrLocal("w"));
+  if (w !== undefined && w > 0) out.wPx = twipToPx(w);
+  const h = numOpt(el.attrLocal("h"));
+  if (h !== undefined && h > 0) out.hPx = twipToPx(h);
+  const hSpace = numOpt(el.attrLocal("hSpace"));
+  if (hSpace !== undefined) out.hSpacePx = twipToPx(hSpace);
+  const vSpace = numOpt(el.attrLocal("vSpace"));
+  if (vSpace !== undefined) out.vSpacePx = twipToPx(vSpace);
+  const wrap = el.attrLocal("wrap");
+  if (wrap === "around" || wrap === "notBeside" || wrap === "through" || wrap === "topAndBottom" || wrap === "none") {
+    out.wrap = wrap;
+  }
+  const hAnchor = el.attrLocal("hAnchor");
+  if (hAnchor === "page" || hAnchor === "margin" || hAnchor === "text" || hAnchor === "char") {
+    out.relativeH = hAnchor;
+  }
+  const vAnchor = el.attrLocal("vAnchor");
+  if (vAnchor === "page" || vAnchor === "margin" || vAnchor === "text" || vAnchor === "line") {
+    out.relativeV = vAnchor;
+  }
+  const xAlign = el.attrLocal("xAlign");
+  if (xAlign === "center") out.alignH = "center";
+  else if (xAlign === "right" || xAlign === "outside") out.alignH = "right";
+  else if (xAlign === "left" || xAlign === "inside") out.alignH = "left";
+  const yAlign = el.attrLocal("yAlign");
+  if (yAlign === "center") out.alignV = "center";
+  else if (yAlign === "bottom" || yAlign === "outside") out.alignV = "bottom";
+  else if (yAlign === "top" || yAlign === "inside") out.alignV = "top";
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
 function parsePPr(pPr: XmlElement | undefined, theme: Record<string, string>): ParaProps {
   const out: ParaProps = {};
   if (!pPr) return out;
@@ -502,10 +546,14 @@ function parsePPr(pPr: XmlElement | undefined, theme: Record<string, string>): P
       const val = t.attrLocal("val") ?? "left";
       if (val === "clear" || val === "bar") continue;
       const norm = val === "right" || val === "end" ? "right" : val === "center" ? "center" : "left";
-      tabs.push({ posPx: twipToPx(pos), val: norm });
+      const stop: DocTabStop = { posPx: twipToPx(pos), val: norm };
+      if (t.attrLocal("leader") === "dot") stop.leader = "dot";
+      tabs.push(stop);
     }
     if (tabs.length > 0) out.tabs = tabs;
   }
+  const frame = parseFramePr(pPr.find("framePr"));
+  if (frame) out.frame = frame;
   return out;
 }
 
@@ -631,6 +679,7 @@ function parseStyles(xml: XmlElement | undefined, theme: Record<string, string>)
   for (const [id, def] of styles.para) {
     if (id.toLowerCase() === "hyperlink") {
       styles.hyperlink = def.run;
+      styles.hyperlinkId = id;
       break;
     }
   }
@@ -969,10 +1018,13 @@ class DocxParser {
     const pPrEl = pEl.find("pPr");
     const styleId = pPrEl?.find("pStyle")?.attrLocal("val");
     const style = (styleId ? sc.styles.para.get(styleId) : undefined) ?? sc.styles.defaultParaStyle;
-    const paraBase = mergeProps(
-      mergeProps(sc.styles.defaultPara, style?.para),
-      parsePPr(pPrEl, sc.theme)
+    const directPPr = parsePPr(pPrEl, sc.theme);
+    const paraBase = mergeProps(mergeProps(sc.styles.defaultPara, style?.para), directPPr);
+    // framePr 在样式链与段落间逐属性合并（样式提供锚定基准，段落覆盖 x/y 等偏移）
+    const frameParts = [sc.styles.defaultPara.frame, style?.para.frame, directPPr.frame].filter(
+      (f): f is DocParaFrame => f !== undefined
     );
+    if (frameParts.length > 0) paraBase.frame = Object.assign({}, ...frameParts);
     // pPr/rPr 是段落标记的格式，仅影响结尾段落标记本身，不作为正文 run 的默认格式
     const runBase = mergeProps(sc.styles.defaultRun, style?.run);
 
@@ -996,6 +1048,7 @@ class DocxParser {
     if (paraBase.shading) out.shading = paraBase.shading;
     if (paraBase.pageBreakBefore) out.pageBreakBefore = true;
     if (paraBase.tabs?.length) out.tabs = paraBase.tabs;
+    if (paraBase.frame) out.frame = paraBase.frame;
 
     // 列表
     const numId = paraBase.numId;
@@ -1005,29 +1058,51 @@ class DocxParser {
       if (list) {
         out.list = list;
         const lvlDef = sc.numbering.level(numId, ilvl);
-        if (paraBase.marginLeftPx === undefined) {
-          out.marginLeftPx = lvlDef?.leftTwips !== undefined ? twipToPx(lvlDef.leftTwips) : 48 * (ilvl + 1);
+        // 编号级别自身的缩进覆盖样式继承来的 ind；只有段落直接 pPr 的 ind 才优先于编号级别
+        if (directPPr.marginLeftPx === undefined) {
+          if (lvlDef?.leftTwips !== undefined) out.marginLeftPx = twipToPx(lvlDef.leftTwips);
+          else if (out.marginLeftPx === undefined) out.marginLeftPx = 48 * (ilvl + 1);
         }
-        if (paraBase.firstLinePx === undefined) {
+        if (directPPr.firstLinePx === undefined) {
           if (lvlDef?.hangingTwips !== undefined) out.firstLinePx = -twipToPx(lvlDef.hangingTwips);
           else if (lvlDef?.firstLineTwips !== undefined) out.firstLinePx = twipToPx(lvlDef.firstLineTwips);
-          else out.firstLinePx = -24;
+          else if (out.firstLinePx === undefined) out.firstLinePx = -24;
         }
       }
     }
 
-    const collectInline = (parent: XmlElement, link: string | undefined, linkStyle?: RunProps): void => {
+    const hasPageRefField = (el: XmlElement): boolean => {
+      for (const c of el.children) {
+        if (c.local === "instrText" && /\bPAGEREF\b/i.test(c.text)) return true;
+        if (c.local === "fldSimple" && /\bPAGEREF\b/i.test(c.attrLocal("instr") ?? "")) return true;
+        if (hasPageRefField(c)) return true;
+      }
+      return false;
+    };
+
+    const collectInline = (
+      parent: XmlElement,
+      link: string | undefined,
+      linkStyle?: RunProps,
+      suppressLinkUnderline = false
+    ): void => {
       for (const child of parent.children) {
         switch (child.local) {
           case "r":
-            this.appendRun(child, link, runBase, out.runs, linkStyle);
+            this.appendRun(child, link, runBase, out.runs, linkStyle, suppressLinkUnderline);
             break;
           case "hyperlink": {
             const rid = child.attrLocal("id");
             const rel = rid ? sc.rels.get(rid) : undefined;
             const anchor = child.attrLocal("anchor");
             const href = rel && !rel.external ? undefined : rel?.target ?? (anchor ? "#" + anchor : undefined);
-            collectInline(child, href ?? link, linkStyle ?? sc.styles.hyperlink);
+            // 目录域条目（hyperlink 内含 PAGEREF 域）内 Word 不显示链接字符样式的下划线
+            collectInline(
+              child,
+              href ?? link,
+              linkStyle ?? sc.styles.hyperlink,
+              suppressLinkUnderline || hasPageRefField(child)
+            );
             break;
           }
           case "fldSimple": {
@@ -1035,18 +1110,18 @@ class DocxParser {
             if (/\bPAGE\b/i.test(instr)) {
               this.appendPageFieldSimple(child, runBase, out.runs, link);
             } else {
-              collectInline(child, link, linkStyle);
+              collectInline(child, link, linkStyle, suppressLinkUnderline);
             }
             break;
           }
           case "ins":
           case "smartTag":
           case "moveTo":
-            collectInline(child, link, linkStyle);
+            collectInline(child, link, linkStyle, suppressLinkUnderline);
             break;
           case "sdt": {
             const content = child.find("sdtContent");
-            if (content) collectInline(content, link, linkStyle);
+            if (content) collectInline(content, link, linkStyle, suppressLinkUnderline);
             break;
           }
           case "del":
@@ -1096,7 +1171,8 @@ class DocxParser {
     link: string | undefined,
     runBase: RunProps,
     out: DocRun[],
-    linkStyle?: RunProps
+    linkStyle?: RunProps,
+    suppressLinkUnderline?: boolean
   ): void {
     const sc = this.sc;
     const direct = parseRPr(rEl.find("rPr"), sc.theme);
@@ -1109,6 +1185,8 @@ class DocxParser {
     } else if (linkStyle) {
       rp = mergeProps(rp, linkStyle);
     }
+    // 目录条目的链接样式不显示下划线（run 的直接格式 w:u 仍可覆盖）
+    if (suppressLinkUnderline) delete rp.underline;
     rp = mergeProps(rp, direct);
     const sizePt = rp.sizePt ?? DEFAULT_SIZE_PT;
     const color = rp.color ?? DEFAULT_COLOR;
@@ -1943,6 +2021,7 @@ class DocxParser {
     }
 
     const table: DocTable = { kind: "table", colWidthsPx: grid, rows };
+    if (tblLayoutType === "fixed") table.fixedLayout = true;
     const jc = tblPr?.find("jc")?.attrLocal("val");
     if (jc) {
       const a = mapJc(jc);
@@ -1950,6 +2029,35 @@ class DocxParser {
     }
     if (Object.keys(borders).length) table.borders = borders;
     if (cellMarginPx !== undefined) table.cellMarginPx = cellMarginPx;
+    const tblpPr = tblPr?.find("tblpPr");
+    if (tblpPr) {
+      const ft: DocFloatTable = {};
+      const tblpX = numOpt(tblpPr.attrLocal("tblpX"));
+      if (tblpX !== undefined) ft.xPx = twipToPx(tblpX);
+      const tblpY = numOpt(tblpPr.attrLocal("tblpY"));
+      if (tblpY !== undefined) ft.yPx = twipToPx(tblpY);
+      const xSpec = tblpPr.attrLocal("tblpXSpec");
+      if (xSpec === "center") ft.alignH = "center";
+      else if (xSpec === "right" || xSpec === "outside") ft.alignH = "right";
+      else if (xSpec === "left" || xSpec === "inside") ft.alignH = "left";
+      const ySpec = tblpPr.attrLocal("tblpYSpec");
+      if (ySpec === "center") ft.alignV = "center";
+      else if (ySpec === "bottom" || ySpec === "outside") ft.alignV = "bottom";
+      else if (ySpec === "top" || ySpec === "inside") ft.alignV = "top";
+      const horz = tblpPr.attrLocal("horzAnchor");
+      if (horz === "page" || horz === "margin" || horz === "text") ft.relativeH = horz;
+      const vert = tblpPr.attrLocal("vertAnchor");
+      if (vert === "page" || vert === "margin" || vert === "text") ft.relativeV = vert;
+      const lft = numOpt(tblpPr.attrLocal("leftFromText"));
+      if (lft !== undefined) ft.leftFromTextPx = twipToPx(lft);
+      const rgt = numOpt(tblpPr.attrLocal("rightFromText"));
+      if (rgt !== undefined) ft.rightFromTextPx = twipToPx(rgt);
+      const top = numOpt(tblpPr.attrLocal("topFromText"));
+      if (top !== undefined) ft.topFromTextPx = twipToPx(top);
+      const bottom = numOpt(tblpPr.attrLocal("bottomFromText"));
+      if (bottom !== undefined) ft.bottomFromTextPx = twipToPx(bottom);
+      if (Object.keys(ft).length > 0) table.floatTable = ft;
+    }
     return table;
   }
 

@@ -1481,3 +1481,180 @@ ${bodyXml}
     expect(p.runs[0].bold).toBeUndefined();
   });
 });
+
+describe("parseDocx：w:framePr 段落框架与 w:tblpPr 浮动表格", () => {
+  function parseWithBody(bodyXml: string, sectPrExtra = ""): DocDocument {
+    const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document ${NS}><w:body>
+${bodyXml}
+  <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1800" w:bottom="1440" w:left="1800"/>${sectPrExtra}</w:sectPr>
+</w:body></w:document>`;
+    const files = { ...makeDocxFiles(), "word/document.xml": document };
+    const zip = new ZipArchive(toArrayBuffer(buildZip(files)), DEFAULT_LIMITS);
+    return parseDocx(zip, createCtx());
+  }
+
+  it("直接格式 framePr：偏移/尺寸/基准/对齐/绕排换算为 px", () => {
+    const doc = parseWithBody(`
+  <w:p><w:pPr>
+    <w:framePr w:w="4000" w:h="600" w:hSpace="120" w:vSpace="240" w:wrap="around" w:hAnchor="page" w:vAnchor="text" w:x="1440" w:y="2880"/>
+    <w:jc w:val="center"/>
+  </w:pPr><w:r><w:t>底部</w:t></w:r></w:p>`);
+    const p = doc.blocks[0] as DocParagraph;
+    expect(p.align).toBe("center");
+    expect(p.frame).toBeDefined();
+    expect(p.frame!.xPx).toBeCloseTo(twipToPx(1440), 3);
+    expect(p.frame!.yPx).toBeCloseTo(twipToPx(2880), 3);
+    expect(p.frame!.wPx).toBeCloseTo(twipToPx(4000), 3);
+    expect(p.frame!.hPx).toBeCloseTo(twipToPx(600), 3);
+    expect(p.frame!.hSpacePx).toBeCloseTo(twipToPx(120), 3);
+    expect(p.frame!.vSpacePx).toBeCloseTo(twipToPx(240), 3);
+    expect(p.frame!.relativeH).toBe("page");
+    expect(p.frame!.relativeV).toBe("text");
+    expect(p.frame!.wrap).toBe("around");
+    expect(p.frame!.alignH).toBeUndefined();
+    expect(p.frame!.alignV).toBeUndefined();
+  });
+
+  it("framePr 样式继承逐属性深合并：样式给基准/锚点，直接格式补对齐，outside→right", () => {
+    const files = makeDocxFiles();
+    const styles = (files["word/styles.xml"] as string).replace(
+      "</w:styles>",
+      `<w:style w:type="paragraph" w:styleId="CopyrightHeader">
+        <w:name w:val="CopyrightHeader"/><w:basedOn w:val="Normal"/>
+        <w:pPr><w:framePr w:w="8306" w:hAnchor="page" w:vAnchor="page" w:xAlign="center" w:y="13145" w:wrap="notBeside"/></w:pPr>
+      </w:style></w:styles>`
+    );
+    const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document ${NS}><w:body>
+  <w:p><w:pPr><w:pStyle w:val="CopyrightHeader"/><w:framePr w:yAlign="outside"/></w:pPr><w:r><w:t>公司名</w:t></w:r></w:p>
+  <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1800" w:bottom="1440" w:left="1800"/></w:sectPr>
+</w:body></w:document>`;
+    const zip = new ZipArchive(
+      toArrayBuffer(buildZip({ ...files, "word/styles.xml": styles, "word/document.xml": document })),
+      DEFAULT_LIMITS
+    );
+    const doc = parseDocx(zip, createCtx());
+    const f = (doc.blocks[0] as DocParagraph).frame!;
+    expect(f.wPx).toBeCloseTo(twipToPx(8306), 3);
+    expect(f.relativeH).toBe("page");
+    expect(f.relativeV).toBe("page");
+    expect(f.alignH).toBe("center");
+    expect(f.alignV).toBe("bottom");
+    expect(f.yPx).toBeCloseTo(twipToPx(13145), 3);
+    expect(f.wrap).toBe("notBeside");
+  });
+
+  it("表格内段落带 framePr 时保留在单元格 blocks 中", () => {
+    const doc = parseWithBody(`
+  <w:tbl><w:tblPr><w:tblW w:w="5000" w:type="dxa"/></w:tblPr>
+    <w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid>
+    <w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr>
+      <w:p><w:pPr><w:framePr w:w="8306" w:hAnchor="page" w:vAnchor="page" w:xAlign="center" w:y="13145"/><w:jc w:val="center"/></w:pPr><w:r><w:t>页底公司</w:t></w:r></w:p>
+    </w:tc></w:tr>
+  </w:tbl>`);
+    const table = doc.blocks[0] as DocTable;
+    const p = table.rows[0].cells[0].blocks[0] as DocParagraph;
+    expect(p.frame?.alignH).toBe("center");
+    expect(p.frame?.yPx).toBeCloseTo(twipToPx(13145), 3);
+    expect(paraText(p)).toBe("页底公司");
+  });
+
+  it("tblpPr 浮动表格：偏移、锚点与文字绕排距离换算为 px；非浮动表格无 floatTable", () => {
+    const doc = parseWithBody(`
+  <w:p><w:r><w:t>正文</w:t></w:r></w:p>
+  <w:tbl><w:tblPr>
+    <w:tblpPr w:leftFromText="120" w:rightFromText="240" w:topFromText="60" w:bottomFromText="180" w:vertAnchor="text" w:horzAnchor="margin" w:tblpY="1673" w:tblpXSpec="center"/>
+    <w:tblW w:w="5000" w:type="dxa"/>
+  </w:tblPr><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid>
+    <w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>浮动</w:t></w:r></w:p></w:tc></w:tr>
+  </w:tbl>
+  <w:tbl><w:tblPr><w:tblW w:w="5000" w:type="dxa"/></w:tblPr><w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid>
+    <w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>普通</w:t></w:r></w:p></w:tc></w:tr>
+  </w:tbl>`);
+    const ft = doc.blocks[1] as DocTable;
+    expect(ft.floatTable).toBeDefined();
+    expect(ft.floatTable!.alignH).toBe("center");
+    expect(ft.floatTable!.yPx).toBeCloseTo(twipToPx(1673), 3);
+    expect(ft.floatTable!.xPx).toBeUndefined();
+    expect(ft.floatTable!.relativeH).toBe("margin");
+    expect(ft.floatTable!.relativeV).toBe("text");
+    expect(ft.floatTable!.leftFromTextPx).toBeCloseTo(twipToPx(120), 3);
+    expect(ft.floatTable!.rightFromTextPx).toBeCloseTo(twipToPx(240), 3);
+    expect(ft.floatTable!.topFromTextPx).toBeCloseTo(twipToPx(60), 3);
+    expect(ft.floatTable!.bottomFromTextPx).toBeCloseTo(twipToPx(180), 3);
+
+    const nt = doc.blocks[2] as DocTable;
+    expect(nt.floatTable).toBeUndefined();
+  });
+});
+
+describe("parseDocx：目录前导点线与 PAGEREF 链接下划线抑制", () => {
+  const TOC_STYLES = STYLES.replace(
+    "</w:styles>",
+    `<w:style w:type="character" w:styleId="afa"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="000000"/><w:sz w:val="20"/><w:u w:val="single"/></w:rPr></w:style>
+  <w:style w:type="character" w:styleId="Hyperlink"><w:name w:val="Hyperlink"/><w:rPr><w:color w:val="0563C1"/><w:u w:val="single"/></w:rPr></w:style>
+  <w:style w:type="paragraph" w:styleId="TOC1"><w:name w:val="toc 1"/><w:basedOn w:val="Normal"/><w:pPr><w:tabs><w:tab w:val="left" w:pos="454"/><w:tab w:val="right" w:leader="dot" w:pos="8784"/></w:tabs></w:pPr><w:rPr><w:b/></w:rPr></w:style>
+</w:styles>`
+  );
+
+  function parseWithTocStyles(bodyXml: string): DocDocument {
+    const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document ${NS}><w:body>
+${bodyXml}
+  <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1800" w:bottom="1440" w:left="1800"/></w:sectPr>
+</w:body></w:document>`;
+    const files = { ...makeDocxFiles(), "word/styles.xml": TOC_STYLES, "word/document.xml": document };
+    const zip = new ZipArchive(toArrayBuffer(buildZip(files)), DEFAULT_LIMITS);
+    return parseDocx(zip, createCtx());
+  }
+
+  it("w:tabs：解析 leader=dot 与制表位位置换算，无 leader 的制表位不带 leader", () => {
+    const doc = parseWithTocStyles(`
+  <w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr>
+    <w:hyperlink w:anchor="_Toc1"><w:r><w:rPr><w:rStyle w:val="afa"/></w:rPr><w:t>概述</w:t></w:r></w:hyperlink></w:p>`);
+    const p = doc.blocks[0] as DocParagraph;
+    expect(p.tabs).toHaveLength(2);
+    expect(p.tabs![0].val).toBe("left");
+    expect(p.tabs![0].posPx).toBeCloseTo(twipToPx(454), 3);
+    expect(p.tabs![0].leader).toBeUndefined();
+    expect(p.tabs![1].val).toBe("right");
+    expect(p.tabs![1].posPx).toBeCloseTo(twipToPx(8784), 3);
+    expect(p.tabs![1].leader).toBe("dot");
+  });
+
+  it("目录域条目（hyperlink 内含 PAGEREF）：链接字符样式下划线被抑制，run 直接 w:u 仍保留", () => {
+    const doc = parseWithTocStyles(`
+  <w:p><w:pPr><w:pStyle w:val="TOC1"/></w:pPr>
+    <w:hyperlink w:anchor="_Toc1" w:history="1">
+      <w:r><w:rPr><w:rStyle w:val="afa"/></w:rPr><w:t>项目范围</w:t></w:r>
+      <w:r><w:rPr><w:rStyle w:val="afa"/></w:rPr><w:tab/></w:r>
+      <w:r><w:fldChar w:fldCharType="begin"/></w:r>
+      <w:r><w:instrText xml:space="preserve"> PAGEREF _Toc1 \\h </w:instrText></w:r>
+      <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+      <w:r><w:rPr><w:rStyle w:val="afa"/></w:rPr><w:t>2</w:t></w:r>
+      <w:r><w:fldChar w:fldCharType="end"/></w:r>
+    </w:hyperlink>
+    <w:r><w:rPr><w:u w:val="single"/></w:rPr><w:t>下划线</w:t></w:r>
+  </w:p>`);
+    const p = doc.blocks[0] as DocParagraph;
+    const runs = p.runs.filter(r => r.text.length > 0);
+    const title = runs.find(r => r.text === "项目范围")!;
+    const num = runs.find(r => r.text === "2")!;
+    const underlined = runs.find(r => r.text === "下划线")!;
+    expect(title.underline).toBeUndefined();
+    expect(num.underline).toBeUndefined();
+    expect(title.link).toBe("#_Toc1");
+    expect(num.link).toBe("#_Toc1");
+    expect(title.bold).toBe(true);
+    expect(underlined.underline).toBe(true);
+  });
+
+  it("普通超链接（无 PAGEREF）：仍沿用链接字符样式下划线", () => {
+    const doc = parseWithTocStyles(`
+  <w:p><w:hyperlink r:id="rId5"><w:r><w:t>官网</w:t></w:r></w:hyperlink></w:p>`);
+    const run0 = ((doc.blocks[0] as DocParagraph).runs).find(r => r.text === "官网")!;
+    expect(run0.underline).toBe(true);
+    expect(run0.link).toBe("https://example.com/");
+  });
+});

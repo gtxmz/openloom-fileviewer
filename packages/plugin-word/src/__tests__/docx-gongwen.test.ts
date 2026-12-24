@@ -134,8 +134,79 @@ describe("docx：公文版式解析", () => {
     const narrow = doc.blocks[0] as DocTable;
     expect(narrow.colWidthsPx).toHaveLength(1);
     expect(narrow.colWidthsPx[0]).toBeCloseTo(twipToPx(900), 3);
+    expect(narrow.fixedLayout).toBe(true);
     const wide = doc.blocks[1] as DocTable;
     expect(wide.colWidthsPx[0]).toBeCloseTo(twipToPx(6000), 3);
+    expect(wide.fixedLayout).toBeUndefined();
+  });
+
+  it("numbering 级别缩进覆盖样式继承的 ind，段落直接 ind 仍优先", () => {
+    const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles ${NS}>
+  <w:style w:type="paragraph" w:default="1" w:styleId="a0">
+    <w:name w:val="Normal"/><w:rPr><w:sz w:val="22"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="afd">
+    <w:name w:val="List Paragraph"/><w:basedOn w:val="a0"/>
+    <w:pPr><w:ind w:left="720"/></w:pPr>
+  </w:style>
+</w:styles>`;
+    const numbering = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering ${NS}>
+  <w:abstractNum w:abstractNumId="13">
+    <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1."/><w:pPr><w:ind w:left="241" w:hanging="360"/></w:pPr></w:lvl>
+    <w:lvl w:ilvl="1"><w:start w:val="1"/><w:numFmt w:val="decimal"/><w:lvlText w:val="%1.%2"/><w:pPr><w:ind w:left="420" w:hanging="420"/></w:pPr></w:lvl>
+  </w:abstractNum>
+  <w:num w:numId="15"><w:abstractNumId w:val="13"/></w:num>
+</w:numbering>`;
+    const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document ${NS}><w:body>
+<w:p>
+  <w:pPr><w:pStyle w:val="afd"/><w:numPr><w:ilvl w:val="1"/><w:numId w:val="15"/></w:numPr></w:pPr>
+  <w:r><w:t>继承样式缩进</w:t></w:r>
+</w:p>
+<w:p>
+  <w:pPr><w:pStyle w:val="afd"/><w:numPr><w:ilvl w:val="1"/><w:numId w:val="15"/></w:numPr><w:ind w:left="900" w:firstLine="120"/></w:pPr>
+  <w:r><w:t>直接缩进覆盖</w:t></w:r>
+</w:p>
+<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="2154" w:right="1587" w:bottom="1871" w:left="1587"/></w:sectPr>
+</w:body></w:document>`;
+    const doc = parse(makeFiles(xml, { "word/styles.xml": styles, "word/numbering.xml": numbering }));
+    const first = doc.blocks[0] as DocParagraph;
+    expect(first.list).toBeDefined();
+    expect(first.marginLeftPx).toBeCloseTo(twipToPx(420), 2);
+    expect(first.firstLinePx).toBeCloseTo(-twipToPx(420), 2);
+    const direct = doc.blocks[1] as DocParagraph;
+    expect(direct.list).toBeDefined();
+    expect(direct.marginLeftPx).toBeCloseTo(twipToPx(900), 2);
+    expect(direct.firstLinePx).toBeCloseTo(twipToPx(120), 2);
+  });
+
+  it("固定布局超宽表格按 tblGrid 原列宽排版（不按版心等比缩放）", () => {
+    const xml = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document ${NS}><w:body>
+<w:tbl>
+  <w:tblPr><w:tblW w:w="10000" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>
+  <w:tblGrid><w:gridCol w:w="6000"/><w:gridCol w:w="4000"/></w:tblGrid>
+  <w:tr>
+    <w:tc><w:tcPr><w:tcW w:w="6000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>甲</w:t></w:r></w:p></w:tc>
+    <w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>乙</w:t></w:r></w:p></w:tc>
+  </w:tr>
+</w:tbl>
+<w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="2154" w:right="1587" w:bottom="1871" w:left="1587"/></w:sectPr>
+</w:body></w:document>`;
+    const doc = parse(makeFiles(xml));
+    const table = doc.blocks[0] as DocTable;
+    expect(table.fixedLayout).toBe(true);
+    expect(table.colWidthsPx[0]).toBeCloseTo(twipToPx(6000), 2);
+    expect(table.colWidthsPx[1]).toBeCloseTo(twipToPx(4000), 2);
+    // 版心宽 700 - 59 - 59 = 582 < 表格总宽 666.67：固定布局不缩放，第二列从 59 + 400 起
+    const res = layoutDocument(makeDoc([table]));
+    const texts = res.pages[0].items.filter((it): it is LayoutTextItem => it.kind === "text");
+    const a = texts.find(it => it.text === "甲")!;
+    const b = texts.find(it => it.text === "乙")!;
+    expect(a.x).toBeCloseTo(59 + 7.2, 1);
+    expect(b.x).toBeCloseTo(59 + twipToPx(6000) + 7.2, 1);
   });
 
   it("复杂域与 fldSimple 的 PAGE 域标记 pageField，并按页替换为实际页码", () => {
@@ -330,12 +401,17 @@ describe("layout：字符缩放/间距/偏移、行尾空白、制表位", () =>
     expect(sign).toBeDefined();
     // 右侧内容「落款」右缘贴齐版心右边界 59+582=641
     expect(sign!.x + 2 * charW).toBeCloseTo(641, 1);
-    const date = items.find(it => it.text.includes("2026"));
-    expect(date).toBeDefined();
+    const dateItem = items.find(it => it.text.includes("2026"))!;
+    expect(dateItem).toBeDefined();
+    // 日期行可能因中西文自动间距拆为多个片段：取该行全部片段
+    const dateItems = items.filter(it => Math.abs(it.y - dateItem.y) < 0.5).sort((a, b) => a.x - b.x);
+    expect(dateItems.map(it => it.text).join("")).toBe("　　2026年11月5日　　");
+    const last = dateItems[dateItems.length - 1];
+    const first = dateItems[0];
     // 日期行行尾 2 个全角空格不参与对齐
-    expect(date!.x + date!.w - 2 * charW).toBeCloseTo(641, 1);
+    expect(last.x + last.w - 2 * charW).toBeCloseTo(641, 1);
     // 行首全角空格保留
-    expect(date!.text.startsWith("　　")).toBe(true);
+    expect(first.text.startsWith("　　")).toBe(true);
   });
 
   it("右制表位把印发行日期对齐到 tab stop", () => {
@@ -351,11 +427,15 @@ describe("layout：字符缩放/间距/偏移、行尾空白、制表位", () =>
       ])
     );
     const items = layout.pages[0].items.filter((it): it is LayoutTextItem => it.kind === "text");
-    const date = items.find(it => it.text.includes("2026年"));
-    expect(date).toBeDefined();
-    expect(date!.text).not.toContain("\t");
+    const dateItem = items.find(it => it.text.includes("2026"))!;
+    expect(dateItem).toBeDefined();
+    const lineItems = items.filter(it => Math.abs(it.y - dateItem.y) < 0.5).sort((a, b) => a.x - b.x);
+    expect(dateItem.text).not.toContain("\t");
+    const joined = lineItems.map(it => it.text).join("");
+    expect(joined).toContain("2026年11月5日印发");
     // 日期内容（不含行尾 1 个全角空格）右缘对齐 8731 twips 制表位（≈582px，相对版心左 59）
-    expect(date!.x + date!.w - charW).toBeCloseTo(59 + 582, 1);
+    const last = lineItems[lineItems.length - 1];
+    expect(last.x + last.w - charW).toBeCloseTo(59 + 582, 1);
     const pre = items.find(it => it.text.includes("中共河南省纪委办公厅"));
     expect(pre).toBeDefined();
     expect(pre!.x).toBeCloseTo(59, 1);

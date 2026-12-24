@@ -159,6 +159,41 @@ export interface DocTabStop {
   /** 制表位位置（相对段落内容框的 px） */
   posPx: number;
   val: "left" | "center" | "right";
+  /** 前导符：dot 为点线（目录条目常用） */
+  leader?: "dot";
+}
+
+/** 段落框架定位（docx w:framePr）：组内段落脱离正文流，按锚定基准区绝对定位 */
+export interface DocParaFrame {
+  /** 相对锚定基准区左上角的偏移（px） */
+  xPx?: number;
+  yPx?: number;
+  /** 对齐方式（xAlign / yAlign，存在时优先于偏移） */
+  alignH?: "left" | "center" | "right";
+  alignV?: "top" | "center" | "bottom";
+  /** 定位基准区（hAnchor / vAnchor） */
+  relativeH?: "page" | "margin" | "text" | "char";
+  relativeV?: "page" | "margin" | "text" | "line";
+  /** 框宽/框高（px；宽缺省时铺满基准区，高缺省时由内容决定） */
+  wPx?: number;
+  hPx?: number;
+  wrap?: "around" | "notBeside" | "through" | "topAndBottom" | "none";
+  hSpacePx?: number;
+  vSpacePx?: number;
+}
+
+/** 浮动表格定位（docx w:tblpPr） */
+export interface DocFloatTable {
+  xPx?: number;
+  yPx?: number;
+  alignH?: "left" | "center" | "right";
+  alignV?: "top" | "center" | "bottom";
+  relativeH?: "page" | "margin" | "text";
+  relativeV?: "page" | "margin" | "text";
+  leftFromTextPx?: number;
+  rightFromTextPx?: number;
+  topFromTextPx?: number;
+  bottomFromTextPx?: number;
 }
 
 export interface DocParagraph {
@@ -190,6 +225,8 @@ export interface DocParagraph {
   /** 默认字号（pt，段落内未显式指定时使用） */
   defaultSizePt?: number;
   defaultColor?: string;
+  /** 段落框架（w:framePr）：存在时该段脱离正文流，与相邻同框架段落合并后绝对定位 */
+  frame?: DocParaFrame;
   /** 所属节序号（缺省 0） */
   sectionIndex?: number;
 }
@@ -230,6 +267,10 @@ export interface DocTable {
   align?: DocAlign;
   borders?: DocTableBorders;
   cellMarginPx?: number;
+  /** 固定表格布局（tblLayout=fixed）：保留 tblGrid 原列宽，不按版心宽度等比缩放 */
+  fixedLayout?: boolean;
+  /** 浮动表格定位（w:tblpPr）：存在时表格脱离正文流按锚点定位 */
+  floatTable?: DocFloatTable;
   /** 所属节序号（缺省 0） */
   sectionIndex?: number;
 }

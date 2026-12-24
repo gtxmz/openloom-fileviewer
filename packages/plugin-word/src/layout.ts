@@ -24,6 +24,7 @@ import type {
   DocDocument,
   DocFloat,
   DocHeaderFooter,
+  DocParaFrame,
   DocParagraph,
   DocRun,
   DocSection,
@@ -246,11 +247,55 @@ function isCjkChar(ch: string): boolean {
   );
 }
 
+/** 表意文字（汉字/假名/谚文），不含标点与全角符号：Word 自动中西文间距只作用于表意文字与西文字母/数字之间 */
+function isIdeograph(ch: string): boolean {
+  const cp = ch.codePointAt(0);
+  if (cp === undefined) return false;
+  return (
+    (cp >= 0x3400 && cp <= 0x4dbf) ||
+    (cp >= 0x4e00 && cp <= 0x9fff) ||
+    (cp >= 0xf900 && cp <= 0xfaff) ||
+    (cp >= 0x3040 && cp <= 0x30ff) ||
+    (cp >= 0xac00 && cp <= 0xd7af)
+  );
+}
+
+function isLatinAlnum(ch: string): boolean {
+  const cp = ch.codePointAt(0);
+  if (cp === undefined) return false;
+  return (cp >= 0x30 && cp <= 0x39) || (cp >= 0x41 && cp <= 0x5a) || (cp >= 0x61 && cp <= 0x7a);
+}
+
+/** Word 默认开启“自动调整中文与西文/数字的间距”：相邻处补约 1/8 em 间隙 */
+const AUTO_SPACE_EM = 0.125;
+
+/** 避头尾：不能出现在行首的标点 */
+const NO_LINE_START = "，。、；：？！）〕］｝〉》」』】〙〗〟’”｠»·…—～,.:;?!)]%";
+/** 避头尾：不能停留在行尾的标点（左括号/左引号等） */
+const NO_LINE_END = "（〔［｛〈《「『【〘〖〝‘“｟«([{";
+
 /* ============================ 样式生成 ============================ */
+
+const GENERIC_FAMILIES = /^(serif|sans-serif|monospace|cursive|fantasy|system-ui)$/;
+
+/**
+ * 中英混排 run 的 CSS 字体栈：西文字体在前、东亚字体在后，由浏览器按字符回退。
+ * 使数字/字母/半角空格按西文字体渲染、汉字按东亚字体渲染（贴合 Word 的 ascii/eastAsia 分工），
+ * 同时剔除西文栈尾的通用族，避免 sans-serif/serif 抢先匹配汉字而屏蔽东亚字体。
+ */
+function mixedFontFamily(run: DocRun): string {
+  const cjk = run.fontCjk ? cssFontFamily(run.fontCjk) : "";
+  const west = run.font ? cssFontFamily(run.font) : "";
+  if (!cjk) return west || cssFontFamily();
+  if (!west || run.fontCjk!.toLowerCase() === run.font!.toLowerCase()) return cjk;
+  const cjkParts = cjk.split(", ");
+  const westParts = west.split(", ").filter(p => !GENERIC_FAMILIES.test(p) && !cjkParts.includes(p));
+  return westParts.length > 0 ? [...westParts, ...cjkParts].join(", ") : cjk;
+}
 
 function makeStyle(run: DocRun, baseSizePt: number, baseColor: string): TextStyleSpec {
   const sizePx = ptToPx(run.sizePt ?? baseSizePt);
-  const fontFamily = cssFontFamily(run.fontCjk || run.font || undefined);
+  const fontFamily = mixedFontFamily(run);
   const style: TextStyleSpec = {
     sizePx,
     fontFamily,
@@ -295,6 +340,8 @@ interface TextTok {
   text: string;
   width: number;
   style: TextStyleSpec;
+  /** 中文与西文/数字直接相邻时的自动间距（置于本 token 之前，换行到行首时丢弃） */
+  autoGapBefore?: number;
   link?: string;
   note?: NoteRef;
 }
@@ -349,9 +396,18 @@ function layoutParagraphLines(
     const bw = measureText(bulletText, metricsStyle(bulletStyle));
     if (firstLine < 0) {
       const bx = marginLeft + firstLine;
+      // 悬挂编号越出正文左边界时，Word 的跟随制表位跳到下一默认制表位（0.5in = 720tw）
+      let target = marginLeft;
+      if (bx < -0.01) {
+        const tabUnit = twipToPx(720);
+        target = Math.ceil((bx + bw + 4) / tabUnit) * tabUnit;
+        if (target < bx + bw + 4) target += tabUnit;
+        if (target < tabUnit) target = tabUnit;
+      } else if (bx + bw + 4 > target) {
+        target = bx + bw + 4;
+      }
       bullet = { x: bx, text: bulletText, style: bulletStyle, width: bw };
-      firstLeft = marginLeft;
-      if (bx + bw + 4 > firstLeft) firstLeft = bx + bw + 4;
+      firstLeft = target;
     } else {
       firstLeft = marginLeft + firstLine;
       const bx = Math.max(0, firstLeft - bw - 6);
@@ -457,6 +513,18 @@ function layoutParagraphLines(
     flushWord();
   }
 
+  // 自动中西文间距：表意文字与拉丁字母/数字直接相邻（中间无空格）时补间隙
+  for (let ti = 1; ti < tokens.length; ti++) {
+    const a = tokens[ti - 1];
+    const b = tokens[ti];
+    if (a.kind !== "text" || b.kind !== "text" || !a.text || !b.text) continue;
+    const ca = a.text[a.text.length - 1];
+    const cb = b.text[0];
+    if ((isIdeograph(ca) && isLatinAlnum(cb)) || (isLatinAlnum(ca) && isIdeograph(cb))) {
+      b.autoGapBefore = Math.max(a.style.sizePx, b.style.sizePx) * AUTO_SPACE_EM;
+    }
+  }
+
   // 断行装配
   const lines: ParaLine[] = [];
   const lineSpacingPt = p.lineSpacingPt;
@@ -485,7 +553,47 @@ function layoutParagraphLines(
     return { left, avail: Math.max(24, right - left) };
   };
   const availNow = (): number => geomNow().avail;
+  /** 换行时需携带到下一行行首的片段（避头尾回退出的字符或行尾左括号） */
+  let lineCarry: TextFrag[] = [];
+  const flushCarry = (): void => {
+    if (lineCarry.length === 0) return;
+    const baseX = lineCarry[0].x;
+    for (const f of lineCarry) {
+      f.x -= baseX;
+      curFrags.push(f);
+      curW = f.x + f.w;
+      curMaxSize = Math.max(curMaxSize, f.sizePx);
+    }
+    lineCarry = [];
+  };
+  /** 行尾禁则：把当前行末尾不能留在行尾的字符拆出并前插到 lineCarry（保持与原行片段的相对位置） */
+  const stripLineEndForbidden = (): void => {
+    let guard = 0;
+    while (curFrags.length >= 2 && guard++ < 64) {
+      const last = curFrags[curFrags.length - 1];
+      if (last.kind !== "text" || !last.text) break;
+      const chars = Array.from(last.text);
+      const lastCh = chars[chars.length - 1];
+      if (lastCh === undefined || !NO_LINE_END.includes(lastCh)) break;
+      if (chars.length === 1) {
+        curFrags.pop();
+        lineCarry.unshift(last);
+      } else {
+        const head = chars.slice(0, -1).join("");
+        const headW = measureRunText(head, last);
+        const tail: TextFrag = { ...last, text: lastCh, w: measureRunText(lastCh, last), x: last.x + headW };
+        last.text = head;
+        last.w = headW;
+        lineCarry.unshift(tail);
+      }
+      curMaxSize = defaultSizePx;
+      for (const f of curFrags) if (f.kind === "text") curMaxSize = Math.max(curMaxSize, f.sizePx);
+      const prev = curFrags[curFrags.length - 1];
+      curW = prev ? prev.x + prev.w : 0;
+    }
+  };
   const pushLine = (): void => {
+    stripLineEndForbidden();
     const h = Math.max(lineHeightFor(curMaxSize), curImgH);
     const geo = geomNow();
     lines.push({ fragments: curFrags, height: h, left: geo.left, avail: geo.avail });
@@ -495,6 +603,55 @@ function layoutParagraphLines(
     curMaxSize = defaultSizePx;
     curImgH = 0;
     isFirst = false;
+    flushCarry();
+  };
+  /** 行首禁则：禁止起行的标点溢出时，把当前行末尾一个非空白片段（含其后的空格）退回到下一行行首 */
+  const pushBackForKinsoku = (): boolean => {
+    if (curFrags.length < 2) return false;
+    const popped: TextFrag[] = [];
+    let tail = curFrags.length;
+    for (let i = curFrags.length - 1; i >= 0; i--) {
+      const f = curFrags[i];
+      if (f.kind !== "text") break;
+      popped.unshift(f);
+      tail = i;
+      if (!/^[ \t]+$/.test(f.text)) break;
+    }
+    if (popped.length === 0 || !popped.some(f => !/^[ \t]+$/.test(f.text))) return false;
+    if (tail === 0) return false;
+    curFrags = curFrags.slice(0, tail);
+    curMaxSize = defaultSizePx;
+    for (const f of curFrags) if (f.kind === "text") curMaxSize = Math.max(curMaxSize, f.sizePx);
+    const lastRemain = curFrags[curFrags.length - 1];
+    curW = lastRemain ? lastRemain.x + lastRemain.w : 0;
+    lineCarry = popped;
+    pushLine();
+    return true;
+  };
+  /** 行尾禁则：当前行末尾是左括号等不能留行尾的字符时，将其拆出并携带到下一行行首 */
+  const carryLineEndToNext = (): void => {
+    if (curFrags.length < 2) return;
+    const last = curFrags[curFrags.length - 1];
+    if (last.kind !== "text" || !last.text) return;
+    const chars = Array.from(last.text);
+    const lastCh = chars[chars.length - 1];
+    if (lastCh === undefined || !NO_LINE_END.includes(lastCh)) return;
+    if (chars.length === 1) {
+      curFrags.pop();
+      lineCarry = [last];
+      const prev = curFrags[curFrags.length - 1];
+      curMaxSize = defaultSizePx;
+      for (const f of curFrags) if (f.kind === "text") curMaxSize = Math.max(curMaxSize, f.sizePx);
+      curW = prev ? prev.x + prev.w : 0;
+    } else {
+      const head = chars.slice(0, -1).join("");
+      const headW = measureRunText(head, last);
+      const tail: TextFrag = { ...last, text: lastCh, w: measureRunText(lastCh, last), x: last.x + headW };
+      last.text = head;
+      last.w = headW;
+      curW = last.x + headW;
+      lineCarry = [tail];
+    }
   };
 
   for (const tok of tokens) {
@@ -562,10 +719,20 @@ function layoutParagraphLines(
     };
     let rest = tok.text;
     let guard = 0;
+    let pendingGap = tok.autoGapBefore ?? 0;
+    let kinsokuTried = false;
     while (rest.length > 0 && guard++ < 20000) {
+      if (curW <= 0) pendingGap = 0; // 行首不补自动间距
       const avail = availNow();
       const w = measureRunText(rest, tok.style);
-      if (curW > 0 && curW + w > avail + 0.01) {
+      if (curW > 0 && curW + pendingGap + w > avail + 0.01) {
+        // 行首禁则：禁止起行的标点溢出时不另起行，而是把上一行末尾一个字符连同该标点下移
+        const firstCh = Array.from(rest)[0];
+        if (!kinsokuTried && firstCh !== undefined && NO_LINE_START.includes(firstCh)) {
+          kinsokuTried = true;
+          if (pushBackForKinsoku()) continue;
+        }
+        carryLineEndToNext();
         pushLine();
         continue;
       }
@@ -587,8 +754,11 @@ function layoutParagraphLines(
         curW += pw;
         curMaxSize = Math.max(curMaxSize, tok.style.sizePx);
         rest = rest.slice(take);
+        pendingGap = 0;
         if (rest.length > 0) pushLine();
       } else {
+        curW += pendingGap;
+        pendingGap = 0;
         curFrags.push(makeTextFrag(rest, w));
         curW += w;
         curMaxSize = Math.max(curMaxSize, tok.style.sizePx);
@@ -648,6 +818,11 @@ function layoutParagraphLines(
         const newTabW = Math.max(0, targetAbs - line.left - tf.x);
         const delta = newTabW - tf.w;
         tf.w = newTabW;
+        // 前导符点线：用重复 "." 填满制表位区间（随该制表段的字体/字号）
+        if (stop.leader === "dot" && newTabW > 0) {
+          const dotW = Math.max(1, measureRunText(".", tf));
+          tf.text = ".".repeat(Math.max(1, Math.floor(newTabW / dotW)));
+        }
         if (Math.abs(delta) > 0.01) {
           for (let k = ti + 1; k < frags.length; k++) frags[k].x += delta;
         }
@@ -1449,13 +1624,16 @@ function emitParagraph(flow: Flow, p: DocParagraph): void {
     }
   }
   // 段落四边框（上/下/左/右；跨页时上下分别落在首尾页）
+  // Word 的段落边框从首行文字左缘起算：悬挂缩进为负时边框左端伸入左边距，与编号左缘对齐
+  const borderLeft = Math.max(0, p.marginLeftPx ?? 0) + Math.min(0, p.firstLinePx ?? 0);
+  const borderRight = Math.max(0, p.marginRightPx ?? 0);
   drawParagraphBorders(
     flow.pages,
     lastPage === startPage ? [lastPage] : [startPage, lastPage],
-    boxX + Math.max(0, p.marginLeftPx ?? 0),
+    boxX + borderLeft,
     startY,
     flow.y,
-    Math.max(0, boxWidth - Math.max(0, p.marginLeftPx ?? 0) - Math.max(0, p.marginRightPx ?? 0)),
+    Math.max(0, boxWidth - borderLeft - borderRight),
     p
   );
   flow.pendingAfter = spaceAfter;
@@ -1474,26 +1652,33 @@ function drawParagraphBorders(
   const firstPage = pages[pageIdxs[0]];
   const lastPage = pages[pageIdxs[pageIdxs.length - 1]];
   if (!firstPage || !lastPage) return;
+  // Word 屏显把不超过 1.5pt 的细线（widthPx ≤ 2）画成 1px 宽，与 0.5pt 表格细线同宽
+  const lineW = (bd: DocBorder): number => (bd.widthPx <= 2 ? 1 : Math.round(bd.widthPx));
   const push = (
     page: { items: LayoutItem[] } | undefined,
     bd: DocBorder | undefined,
     bx: number,
     by: number,
-    bw: number,
-    bh: number
+    bw: number
   ): void => {
     if (!page || !bd || !(bd.widthPx > 0)) return;
-    page.items.push({ kind: "rect", x: bx, y: by, w: bw, h: bh, fill: bd.color });
+    page.items.push({ kind: "rect", x: bx, y: by, w: bw, h: lineW(bd), fill: bd.color });
   };
   const t = p.borderTop;
-  if (t && t.widthPx > 0) push(firstPage, t, x, y0, w, t.widthPx);
+  if (t && t.widthPx > 0) push(firstPage, t, x, y0, w);
   const b = p.borderBottom;
-  if (b && b.widthPx > 0) push(lastPage, b, x, y1 - b.widthPx, w, b.widthPx);
+  if (b && b.widthPx > 0) push(lastPage, b, x, y1 - lineW(b), w);
   if (pageIdxs.length === 1) {
     const l = p.borderLeft;
-    if (l && l.widthPx > 0) push(lastPage, l, x, y0, l.widthPx, Math.max(0, y1 - y0));
+    if (l && l.widthPx > 0) {
+      const d = lineW(l);
+      lastPage.items.push({ kind: "rect", x, y: y0, w: d, h: Math.max(0, y1 - y0), fill: l.color });
+    }
     const r = p.borderRight;
-    if (r && r.widthPx > 0) push(lastPage, r, x + w - r.widthPx, y0, r.widthPx, Math.max(0, y1 - y0));
+    if (r && r.widthPx > 0) {
+      const d = lineW(r);
+      lastPage.items.push({ kind: "rect", x: x + w - d, y: y0, w: d, h: Math.max(0, y1 - y0), fill: r.color });
+    }
   }
 }
 
@@ -1507,6 +1692,10 @@ function shiftItem<T extends LayoutItem>(it: T, dx: number, dy: number): T {
 }
 
 function emitTable(flow: Flow, table: DocTable): void {
+  if (table.floatTable) {
+    emitFloatTable(flow, table);
+    return;
+  }
   const rows = table.rows;
   if (rows.length === 0) return;
   // 表格无段前距，结算上一段的段后距
@@ -1522,7 +1711,8 @@ function emitTable(flow: Flow, table: DocTable): void {
     cols = [maxW];
     total = maxW;
   }
-  if (total > maxW + 0.5) {
+  // 固定布局表格保留 tblGrid 原列宽（可略超版心），不按版心宽度缩放
+  if (!table.fixedLayout && total > maxW + 0.5) {
     const k = maxW / total;
     cols = cols.map(c => c * k);
     total = maxW;
@@ -1546,7 +1736,37 @@ function emitTable(flow: Flow, table: DocTable): void {
     marginT: number;
     marginB: number;
     content: { items: LayoutItem[]; bg: LayoutRectItem[]; height: number };
+    /** 单元格内容按行带（文本行/内联图片）划分的纵向区间，用于行内跨页拆分 */
+    bands: Array<{ top: number; bottom: number }>;
+    /** 内容是否可按行带拆分（仅含普通段落文本/图片，无嵌套表格、边框装饰、框架段落） */
+    splittable: boolean;
+    /** 单元格内提取出的框架段落组（按页绝对定位，不占单元格流高度） */
+    frameGroups: DocParagraph[][];
   }
+
+  /** 把单元格内容项按纵向重叠归并成原子行带（同一文本行的多个片段归为一带） */
+  const buildBands = (content: { items: LayoutItem[]; height: number }): Array<{ top: number; bottom: number }> => {
+    const bands: Array<{ top: number; bottom: number }> = [];
+    for (const it of content.items) {
+      if (it.kind !== "text" && it.kind !== "image") continue;
+      const top = it.y;
+      const bottom = it.y + it.h;
+      const last = bands[bands.length - 1];
+      if (last && top < last.bottom - 0.5 && bottom > last.top + 0.5) {
+        last.top = Math.min(last.top, top);
+        last.bottom = Math.max(last.bottom, bottom);
+      } else {
+        bands.push({ top, bottom });
+      }
+    }
+    return bands;
+  };
+  const cellSplittable = (cell: DocTableCell, content: { items: LayoutItem[] }, frameGroups: DocParagraph[][]): boolean => {
+    if (frameGroups.length > 0) return false;
+    for (const b of cell.blocks) if (b.kind !== "paragraph") return false;
+    for (const it of content.items) if (it.kind !== "text" && it.kind !== "image") return false;
+    return true;
+  };
 
   const infos: CellInfo[] = [];
   const rowH: number[] = rows.map(r => r.heightPx ?? 0);
@@ -1566,7 +1786,9 @@ function emitTable(flow: Flow, table: DocTable): void {
       const mB = cell.marginBottomPx ?? defaultMargin;
       const w = colX[Math.min(nCols, col + span)] - colX[col];
       const innerW = Math.max(8, w - mL - mR);
-      const content = layoutBlocksStatic(cell.blocks, innerW);
+      const { flowBlocks, groups: frameGroups } = splitFrameBlocks(cell.blocks);
+      const content = layoutBlocksStatic(flowBlocks, innerW, 0, { keepFirstSpaceBefore: true });
+      const onlyFrames = cell.blocks.length > 0 && flowBlocks.length === 0;
       const rspan = Math.max(1, cell.rowSpan || 1);
       const info: CellInfo = {
         cell,
@@ -1575,12 +1797,15 @@ function emitTable(flow: Flow, table: DocTable): void {
         span,
         rspan,
         w,
-        h: mT + content.height + mB,
+        h: onlyFrames ? 0 : mT + content.height + mB,
         marginL: mL,
         marginR: mR,
         marginT: mT,
         marginB: mB,
-        content
+        content,
+        bands: buildBands(content),
+        splittable: cellSplittable(cell, content, frameGroups),
+        frameGroups
       };
       infos.push(info);
       for (let rr = r; rr < Math.min(rows.length, r + rspan); rr++) {
@@ -1606,73 +1831,237 @@ function emitTable(flow: Flow, table: DocTable): void {
   if (table.align === "center") alignOffset = Math.max(0, (maxW - total) / 2);
   else if (table.align === "right") alignOffset = Math.max(0, maxW - total);
 
-  const rowTopRel: number[] = [];
-  {
-    let acc = 0;
-    for (let r = 0; r < rows.length; r++) {
-      rowTopRel.push(acc);
-      acc += rowH[r];
-    }
+  // 分页：行优先整行放置；整行放不下时按内容行带切分该行跨页续排（Word 行内拆分）
+  interface RowFrag {
+    row: number;
+    page: number;
+    x: number;
+    y: number;
+    h: number;
+    /** 在行纵向坐标（行顶 0 → 行底 rowH）中的起止偏移 */
+    s: number;
+    e: number;
   }
+  const rowFrags: RowFrag[][] = rows.map(() => []);
 
-  // 分页：整行放置（跨行合并组不拆页）
-  const rowPage: number[] = new Array(rows.length);
-  const rowY: number[] = new Array(rows.length);
-  const rowX: number[] = new Array(rows.length);
-  {
-    let r = 0;
-    while (r < rows.length) {
-      let end = r;
-      for (let c = 0; c < nCols; c++) {
-        const info = occ[r][c];
-        if (info && info.row === r && info.rspan > 1) {
-          end = Math.max(end, Math.min(rows.length - 1, info.row + info.rspan - 1));
+  const canSplitRow = (r: number): boolean => {
+    let hasContent = false;
+    for (const info of infos) {
+      if (info.row !== r || info.rspan > 1) continue;
+      if (info.content.items.length > 0 || info.content.bg.length > 0) hasContent = true;
+      if (info.content.items.length > 0 && !info.splittable) return false;
+    }
+    return hasContent;
+  };
+
+  /** 收集某行所有可用切分位置（行坐标：任何单元格的行带都不跨越该位置） */
+  const rowCutBoundaries = (r: number): number[] => {
+    const cells = infos.filter(i => i.row === r && i.rspan === 1 && i.bands.length > 0);
+    const H = rowH[r];
+    const cand = new Set<number>([H]);
+    for (const c of cells) {
+      const hasBandBefore = (x: number): boolean => c.bands.some(bd => c.marginT + bd.bottom <= x + 0.01);
+      const hasBandAfter = (x: number): boolean => c.bands.some(bd => c.marginT + bd.top >= x - 0.01);
+      for (const bd of c.bands) {
+        const t = c.marginT + bd.top;
+        const bt = c.marginT + bd.bottom;
+        if (t > 0.01 && t < H - 0.01 && hasBandBefore(t)) cand.add(t);
+        if (bt > 0.01 && bt < H - 0.01 && hasBandAfter(bt)) cand.add(bt);
+      }
+    }
+    const out: number[] = [];
+    for (const e of Array.from(cand).sort((a, b) => a - b)) {
+      let valid = true;
+      for (const c of cells) {
+        for (const bd of c.bands) {
+          const t = c.marginT + bd.top;
+          const bt = c.marginT + bd.bottom;
+          if (t < e - 0.01 && bt > e + 0.01) {
+            valid = false;
+            break;
+          }
+        }
+        if (!valid) break;
+      }
+      if (valid) out.push(e);
+    }
+    return out;
+  };
+
+  /** 寡行/孤行控制：避免拆分段仅落 1 行（Word 默认孤行控制） */
+  const adjustForOrphanWidow = (r: number, s: number, e: number, boundaries: number[]): number => {
+    const cells = infos.filter(i => i.row === r && i.rspan === 1 && i.bands.length > 0);
+    const countIn = (c: CellInfo, cut: number): { ins: number; rem: number } => {
+      let ins = 0;
+      let rem = 0;
+      for (const bd of c.bands) {
+        const t = c.marginT + bd.top;
+        const bt = c.marginT + bd.bottom;
+        if (bt <= cut + 0.01 && bt > s + 0.01) ins++;
+        else if (t >= cut - 0.01) rem++;
+      }
+      return { ins, rem };
+    };
+    let cur = e;
+    for (let guard = 0; guard < 8; guard++) {
+      let needBack = false;
+      for (const c of cells) {
+        const { ins, rem } = countIn(c, cur);
+        if ((ins >= 2 && rem === 1) || (ins === 1 && rem >= 2)) {
+          needBack = true;
+          break;
         }
       }
-      const needH = rowTopRel[end] + rowH[end] - rowTopRel[r];
-      if (flow.pageDirty && flow.y + needH > flow.contentBottom + 0.5) {
-        if (flow.colIndex + 1 < flow.columns.num) {
-          applyColumn(flow, flow.colIndex + 1);
-          flow.y = flow.contentTop;
-          flow.pageDirty = false;
-        } else {
-          flowNewPage(flow);
+      if (!needBack) break;
+      const prev = boundaries.filter(x => x < cur - 0.01 && x >= s - 0.01);
+      if (prev.length === 0) break;
+      cur = prev[prev.length - 1];
+      if (cur <= s + 0.01) break;
+    }
+    return cur;
+  };
+
+  for (let r = 0; r < rows.length; r++) {
+    const H = rowH[r];
+    if (flow.y + H <= flow.contentBottom + 0.5) {
+      rowFrags[r].push({ row: r, page: flow.pageIndex, x: flow.contentLeft + alignOffset, y: flow.y, h: H, s: 0, e: H });
+      flow.y += H;
+      markPageUsed(flow);
+      continue;
+    }
+    if (canSplitRow(r)) {
+      const boundaries = rowCutBoundaries(r);
+      let s = 0;
+      let guard = 0;
+      while (s < H - 0.01 && guard++ < 128) {
+        const avail = flow.contentBottom - flow.y;
+        const limit = Math.min(H, s + Math.max(0, avail));
+        let e = -1;
+        for (let i = boundaries.length - 1; i >= 0; i--) {
+          const bd = boundaries[i];
+          if (bd <= limit + 0.01 && bd > s + 0.01) {
+            e = bd;
+            break;
+          }
         }
-      }
-      for (let rr = r; rr <= end; rr++) {
-        rowPage[rr] = flow.pageIndex;
-        rowY[rr] = flow.y;
-        rowX[rr] = flow.contentLeft + alignOffset;
-        flow.y += rowH[rr];
+        if (e > 0) e = adjustForOrphanWidow(r, s, e, boundaries);
+        if (e <= s + 0.01) {
+          if (flow.pageDirty) {
+            flowBreak(flow);
+            continue;
+          }
+          // 新页仍放不下最小行带：强制放置下一个切分位置，避免死循环
+          const nxt = boundaries.find(bd => bd > s + 0.01);
+          e = nxt !== undefined ? nxt : H;
+        }
+        rowFrags[r].push({
+          row: r,
+          page: flow.pageIndex,
+          x: flow.contentLeft + alignOffset,
+          y: flow.y,
+          h: e - s,
+          s,
+          e
+        });
+        flow.y += e - s;
         markPageUsed(flow);
+        s = e;
+        if (s < H - 0.01) flowBreak(flow);
       }
-      r = end + 1;
+      continue;
     }
+    // 不可拆分：已有内容时换到下一栏/页再整行放置
+    if (flow.pageDirty) flowBreak(flow);
+    rowFrags[r].push({ row: r, page: flow.pageIndex, x: flow.contentLeft + alignOffset, y: flow.y, h: H, s: 0, e: H });
+    flow.y += H;
+    markPageUsed(flow);
   }
 
-  // 写入单元格
+  /** 把单元格覆盖的行片段合并为同页纵向连续段 */
+  const cellSegs = (info: CellInfo): Array<{ page: number; y: number; h: number; x: number }> => {
+    const lastRow = Math.min(rows.length - 1, info.row + info.rspan - 1);
+    const segs: Array<{ page: number; y: number; h: number; x: number }> = [];
+    for (let rr = info.row; rr <= lastRow; rr++) {
+      for (const f of rowFrags[rr]) {
+        const last = segs[segs.length - 1];
+        if (last && last.page === f.page && Math.abs(f.y - (last.y + last.h)) < 0.5) {
+          last.h += f.h;
+        } else {
+          segs.push({ page: f.page, y: f.y, h: f.h, x: f.x });
+        }
+      }
+    }
+    return segs;
+  };
+
+  // 写入单元格：跨行合并单元格按页切段只在首段绘制内容（垂直对齐按首段高度）；
+  // 行内拆分单元格按切分区间筛选行带内容并顶部对齐（与 Word 拆分续排一致）
   for (const info of infos) {
-    const r = info.row;
-    const page = flow.pages[rowPage[r]];
-    const x = rowX[r] + colX[info.col];
-    const yTop = rowY[r];
-    const lastRow = Math.min(rows.length - 1, r + info.rspan - 1);
-    let h = 0;
-    for (let rr = r; rr <= lastRow; rr++) h += rowH[rr];
+    const segs = cellSegs(info);
     if (info.cell.fill) {
-      page.bg.push({ kind: "rect", x, y: yTop, w: info.w, h, fill: info.cell.fill });
+      for (const seg of segs) {
+        flow.pages[seg.page].bg.push({
+          kind: "rect",
+          x: seg.x + colX[info.col],
+          y: seg.y,
+          w: info.w,
+          h: seg.h,
+          fill: info.cell.fill
+        });
+      }
     }
-    let contentTop = info.marginT;
-    const availInner = h - info.marginT - info.marginB;
-    if (info.cell.vAlign === "center") {
-      contentTop = info.marginT + Math.max(0, (availInner - info.content.height) / 2);
-    } else if (info.cell.vAlign === "bottom") {
-      contentTop = Math.max(info.marginT, h - info.marginB - info.content.height);
+    if (info.rspan === 1) {
+      const frags = rowFrags[info.row];
+      const split = frags.length > 1;
+      for (const f of frags) {
+        const page = flow.pages[f.page];
+        const ox = f.x + colX[info.col] + info.marginL;
+        let oy: number;
+        if (!split) {
+          let contentTop = info.marginT;
+          const availInner = f.h - info.marginT - info.marginB;
+          if (info.cell.vAlign === "center") {
+            contentTop = info.marginT + Math.max(0, (availInner - info.content.height) / 2);
+          } else if (info.cell.vAlign === "bottom") {
+            contentTop = Math.max(info.marginT, f.h - info.marginB - info.content.height);
+          }
+          oy = f.y + contentTop;
+        } else {
+          oy = f.y + info.marginT - f.s;
+        }
+        for (const bgItem of info.content.bg) {
+          if (split) {
+            const ry = info.marginT + bgItem.y;
+            if (ry + bgItem.h <= f.s + 0.01 || ry >= f.e - 0.01) continue;
+          }
+          page.bg.push(shiftItem(bgItem, ox, oy));
+        }
+        for (const item of info.content.items) {
+          if (split && (item.kind === "text" || item.kind === "image")) {
+            const ry = info.marginT + item.y;
+            if (ry + item.h <= f.s + 0.01 || ry >= f.e - 0.01) continue;
+          }
+          page.items.push(shiftItem(item, ox, oy));
+        }
+        for (const grp of info.frameGroups) placeFrameGroup(flow, f.page, grp);
+      }
+    } else {
+      const seg = segs[0];
+      if (!seg) continue;
+      let contentTop = info.marginT;
+      const availInner = seg.h - info.marginT - info.marginB;
+      if (info.cell.vAlign === "center") {
+        contentTop = info.marginT + Math.max(0, (availInner - info.content.height) / 2);
+      } else if (info.cell.vAlign === "bottom") {
+        contentTop = Math.max(info.marginT, seg.h - info.marginB - info.content.height);
+      }
+      const page = flow.pages[seg.page];
+      const ox = seg.x + colX[info.col] + info.marginL;
+      const oy = seg.y + contentTop;
+      for (const bgItem of info.content.bg) page.bg.push(shiftItem(bgItem, ox, oy));
+      for (const item of info.content.items) page.items.push(shiftItem(item, ox, oy));
+      for (const grp of info.frameGroups) placeFrameGroup(flow, seg.page, grp);
     }
-    const ox = x + info.marginL;
-    const oy = yTop + contentTop;
-    for (const bgItem of info.content.bg) page.bg.push(shiftItem(bgItem, ox, oy));
-    for (const item of info.content.items) page.items.push(shiftItem(item, ox, oy));
   }
 
   // 边框线
@@ -1684,38 +2073,50 @@ function emitTable(flow: Flow, table: DocTable): void {
     const drawV = (pi: number, x: number, y: number, h: number, bd: DocBorder): void => {
       flow.pages[pi].items.push({ kind: "rect", x: x - bd.widthPx / 2, y, w: bd.widthPx, h, fill: bd.color });
     };
-    if (b.top) drawH(rowPage[0], rowX[0], rowY[0], total, b.top);
+    const firstFrag = rowFrags[0][0];
+    if (b.top && firstFrag) drawH(firstFrag.page, firstFrag.x, firstFrag.y, total, b.top);
     for (let r = 0; r < rows.length; r++) {
-      const pi = rowPage[r];
-      const rx = rowX[r];
-      const bottomY = rowY[r] + rowH[r];
-      const nextSamePage = r + 1 < rows.length && rowPage[r + 1] === pi && Math.abs(rowY[r + 1] - bottomY) < 0.5;
-      if (r + 1 === rows.length) {
-        if (b.bottom) drawH(pi, rx, bottomY, total, b.bottom);
-      } else if (nextSamePage) {
-        if (b.insideH) {
-          let segStart = -1;
-          for (let j = 0; j <= nCols; j++) {
-            const diff = j < nCols && occ[r][j] !== occ[r + 1][j];
-            if (diff && segStart < 0) segStart = j;
-            if (!diff && segStart >= 0) {
-              drawH(pi, rx + colX[segStart], bottomY, colX[j] - colX[segStart], b.insideH);
-              segStart = -1;
+      const frags = rowFrags[r];
+      for (let fi = 0; fi < frags.length; fi++) {
+        const f = frags[fi];
+        const pi = f.page;
+        const rx = f.x;
+        const bottomY = f.y + f.h;
+        if (fi < frags.length - 1) {
+          // 行内拆分段底部闭合线
+          const cutBd = b.insideH ?? b.bottom ?? b.top;
+          if (cutBd) drawH(pi, rx, bottomY, total, cutBd);
+        } else if (r + 1 === rows.length) {
+          if (b.bottom) drawH(pi, rx, bottomY, total, b.bottom);
+        } else {
+          const nf = rowFrags[r + 1][0];
+          const nextSamePage = !!nf && nf.page === pi && Math.abs(nf.y - bottomY) < 0.5;
+          if (nextSamePage) {
+            if (b.insideH) {
+              let segStart = -1;
+              for (let j = 0; j <= nCols; j++) {
+                const diff = j < nCols && occ[r][j] !== occ[r + 1][j];
+                if (diff && segStart < 0) segStart = j;
+                if (!diff && segStart >= 0) {
+                  drawH(pi, rx + colX[segStart], bottomY, colX[j] - colX[segStart], b.insideH);
+                  segStart = -1;
+                }
+              }
+            }
+          } else if (b.insideH) {
+            drawH(pi, rx, bottomY, total, b.insideH);
+          }
+        }
+        if (b.insideV) {
+          for (let j = 0; j < nCols - 1; j++) {
+            if (occ[r][j] !== occ[r][j + 1]) {
+              drawV(pi, rx + colX[j + 1], f.y, f.h, b.insideV);
             }
           }
         }
-      } else if (b.insideH) {
-        drawH(pi, rx, bottomY, total, b.insideH);
+        if (b.left) drawV(pi, rx, f.y, f.h, b.left);
+        if (b.right) drawV(pi, rx + total, f.y, f.h, b.right);
       }
-      if (b.insideV) {
-        for (let j = 0; j < nCols - 1; j++) {
-          if (occ[r][j] !== occ[r][j + 1]) {
-            drawV(pi, rx + colX[j + 1], rowY[r], rowH[r], b.insideV);
-          }
-        }
-      }
-      if (b.left) drawV(pi, rx, rowY[r], rowH[r], b.left);
-      if (b.right) drawV(pi, rx + total, rowY[r], rowH[r], b.right);
     }
   }
 
@@ -1768,20 +2169,25 @@ function emitTable(flow: Flow, table: DocTable): void {
   for (const info of infos) {
     const cbs = info.cell.borders;
     if (!cbs) continue;
-    const r = info.row;
-    const lastRow = Math.min(rows.length - 1, r + info.rspan - 1);
-    let h = 0;
-    for (let rr = r; rr <= lastRow; rr++) h += rowH[rr];
-    const pi = rowPage[r];
-    const x = rowX[r] + colX[info.col];
-    const yTop = rowY[r];
-    const w = info.w;
-    if (cbs.top) putEdge("h", pi, x, yTop, x + w, yTop, cbs.top);
-    if (cbs.bottom) putEdge("h", pi, x, yTop + h, x + w, yTop + h, cbs.bottom);
-    if (cbs.left) putEdge("v", pi, x, yTop, x, yTop + h, cbs.left);
-    if (cbs.right) putEdge("v", pi, x + w, yTop, x + w, yTop + h, cbs.right);
-    if (cbs.tl2br) putEdge("d", pi, x, yTop, x + w, yTop + h, cbs.tl2br);
-    if (cbs.tr2bl) putEdge("d", pi, x + w, yTop, x, yTop + h, cbs.tr2bl);
+    const segs = cellSegs(info);
+    for (let si = 0; si < segs.length; si++) {
+      const seg = segs[si];
+      const pi = seg.page;
+      const x = seg.x + colX[info.col];
+      const yTop = seg.y;
+      const h = seg.h;
+      const w = info.w;
+      const first = si === 0;
+      const last = si === segs.length - 1;
+      if (first && cbs.top) putEdge("h", pi, x, yTop, x + w, yTop, cbs.top);
+      if (last && cbs.bottom) putEdge("h", pi, x, yTop + h, x + w, yTop + h, cbs.bottom);
+      if (cbs.left) putEdge("v", pi, x, yTop, x, yTop + h, cbs.left);
+      if (cbs.right) putEdge("v", pi, x + w, yTop, x + w, yTop + h, cbs.right);
+      if (first && last) {
+        if (cbs.tl2br) putEdge("d", pi, x, yTop, x + w, yTop + h, cbs.tl2br);
+        if (cbs.tr2bl) putEdge("d", pi, x + w, yTop, x, yTop + h, cbs.tr2bl);
+      }
+    }
   }
   for (const e of edges.values()) {
     const page = flow.pages[e.page];
@@ -1842,18 +2248,163 @@ function layoutParagraphStatic(
     });
   }
   if (p.borderTop || p.borderBottom || p.borderLeft || p.borderRight) {
-    const px = Math.max(0, p.marginLeftPx ?? 0);
+    const px = Math.max(0, p.marginLeftPx ?? 0) + Math.min(0, p.firstLinePx ?? 0);
     const pw = Math.max(0, width - px - Math.max(0, p.marginRightPx ?? 0));
     drawParagraphBorders([{ items }], [0], px, startY, y, pw, p);
   }
   return y;
 }
 
+/** 静态区域表格（页眉页脚 / 文本框 / 脚注）：不跨页、保留原始列宽（页眉页脚表格可宽于正文区） */
+function layoutTableStatic(
+  table: DocTable,
+  width: number,
+  yStart: number,
+  items: LayoutItem[],
+  bg: LayoutRectItem[],
+  depth: number
+): number {
+  const rows = table.rows;
+  if (rows.length === 0) return yStart;
+  let cols = table.colWidthsPx.length ? table.colWidthsPx.slice() : [Math.max(1, width)];
+  let total = cols.reduce((a, b) => a + b, 0);
+  if (total <= 0) {
+    cols = [Math.max(1, width)];
+    total = cols[0];
+  }
+  const nCols = cols.length;
+  const defaultMargin = table.cellMarginPx ?? 7.2;
+  const colX: number[] = [0];
+  for (const c of cols) colX.push(colX[colX.length - 1] + c);
+
+  interface CellInfo {
+    cell: DocTableCell;
+    row: number;
+    col: number;
+    span: number;
+    rspan: number;
+    w: number;
+    h: number;
+    marginL: number;
+    marginR: number;
+    marginT: number;
+    marginB: number;
+    content: { items: LayoutItem[]; bg: LayoutRectItem[]; height: number };
+  }
+  const infos: CellInfo[] = [];
+  const rowH: number[] = rows.map(r => r.heightPx ?? 0);
+  const occ: (CellInfo | undefined)[][] = rows.map(() => new Array<CellInfo | undefined>(nCols).fill(undefined));
+  for (let r = 0; r < rows.length; r++) {
+    let col = 0;
+    for (const cell of rows[r].cells) {
+      const span = Math.min(Math.max(1, cell.colSpan || 1), Math.max(1, nCols - col));
+      if (cell.covered) {
+        col += span;
+        continue;
+      }
+      const mL = cell.marginLeftPx ?? defaultMargin;
+      const mR = cell.marginRightPx ?? defaultMargin;
+      const mT = cell.marginTopPx ?? defaultMargin;
+      const mB = cell.marginBottomPx ?? defaultMargin;
+      const w = colX[Math.min(nCols, col + span)] - colX[col];
+      const innerW = Math.max(8, w - mL - mR);
+      const { flowBlocks } = splitFrameBlocks(cell.blocks);
+      const content = layoutBlocksStatic(flowBlocks, innerW, depth + 1);
+      const onlyFrames = cell.blocks.length > 0 && flowBlocks.length === 0;
+      const rspan = Math.max(1, cell.rowSpan || 1);
+      const info: CellInfo = {
+        cell,
+        row: r,
+        col,
+        span,
+        rspan,
+        w,
+        h: onlyFrames ? 0 : mT + content.height + mB,
+        marginL: mL,
+        marginR: mR,
+        marginT: mT,
+        marginB: mB,
+        content
+      };
+      infos.push(info);
+      for (let rr = r; rr < Math.min(rows.length, r + rspan); rr++) {
+        for (let k = 0; k < span; k++) occ[rr][col + k] = info;
+      }
+      rowH[r] = Math.max(rowH[r], info.h);
+      col += span;
+    }
+  }
+  for (const info of infos) {
+    if (info.rspan > 1) {
+      const last = Math.min(rows.length - 1, info.row + info.rspan - 1);
+      let totalH = 0;
+      for (let rr = info.row; rr <= last; rr++) totalH += rowH[rr];
+      if (info.h > totalH) rowH[last] += info.h - totalH;
+    }
+  }
+  const totalH = rowH.reduce((a, b) => a + b, 0);
+  let alignOffset = 0;
+  if (table.align === "center") alignOffset = Math.max(0, (width - total) / 2);
+  else if (table.align === "right") alignOffset = Math.max(0, width - total);
+  const rowTopRel: number[] = [];
+  {
+    let acc = 0;
+    for (let r = 0; r < rows.length; r++) {
+      rowTopRel.push(acc);
+      acc += rowH[r];
+    }
+  }
+  for (const info of infos) {
+    const x = alignOffset + colX[info.col];
+    const yTop = yStart + rowTopRel[info.row];
+    const lastRow = Math.min(rows.length - 1, info.row + info.rspan - 1);
+    let h = 0;
+    for (let rr = info.row; rr <= lastRow; rr++) h += rowH[rr];
+    if (info.cell.fill) bg.push({ kind: "rect", x, y: yTop, w: info.w, h, fill: info.cell.fill });
+    let contentTop = info.marginT;
+    const availInner = h - info.marginT - info.marginB;
+    if (info.cell.vAlign === "center") {
+      contentTop = info.marginT + Math.max(0, (availInner - info.content.height) / 2);
+    } else if (info.cell.vAlign === "bottom") {
+      contentTop = Math.max(info.marginT, h - info.marginB - info.content.height);
+    }
+    const ox = x + info.marginL;
+    const oy = yTop + contentTop;
+    for (const b of info.content.bg) bg.push(shiftItem(b, ox, oy));
+    for (const it of info.content.items) items.push(shiftItem(it, ox, oy));
+  }
+  const bd = table.borders;
+  if (bd) {
+    const drawH = (x: number, y: number, w: number, bd2: DocBorder): void => {
+      items.push({ kind: "rect", x, y: y - bd2.widthPx / 2, w, h: bd2.widthPx, fill: bd2.color });
+    };
+    const drawV = (x: number, y: number, h: number, bd2: DocBorder): void => {
+      items.push({ kind: "rect", x: x - bd2.widthPx / 2, y, w: bd2.widthPx, h, fill: bd2.color });
+    };
+    const bx = alignOffset;
+    if (bd.top) drawH(bx, yStart, total, bd.top);
+    if (bd.bottom) drawH(bx, yStart + totalH, total, bd.bottom);
+    for (let r = 0; r < rows.length; r++) {
+      const ry = yStart + rowTopRel[r];
+      if (r + 1 < rows.length && bd.insideH) drawH(bx, ry + rowH[r], total, bd.insideH);
+      if (bd.left) drawV(bx, ry, rowH[r], bd.left);
+      if (bd.right) drawV(bx + total, ry, rowH[r], bd.right);
+      if (bd.insideV) {
+        for (let j = 0; j < nCols - 1; j++) {
+          if (occ[r][j] !== occ[r][j + 1]) drawV(bx + colX[j + 1], ry, rowH[r], bd.insideV);
+        }
+      }
+    }
+  }
+  return yStart + totalH;
+}
+
 /** 不分页的静态块排版：坐标相对区域左上角，高度为总占用高 */
 function layoutBlocksStatic(
   blocks: DocBlock[],
   width: number,
-  depth = 0
+  depth = 0,
+  opts?: { keepFirstSpaceBefore?: boolean }
 ): { items: LayoutItem[]; bg: LayoutRectItem[]; height: number } {
   const items: LayoutItem[] = [];
   const bg: LayoutRectItem[] = [];
@@ -1863,18 +2414,224 @@ function layoutBlocksStatic(
   for (const block of blocks) {
     if (block.kind === "paragraph") {
       const p = block;
-      if (!first) y += Math.max(ptToPx(p.spaceBeforePt ?? 0), pendingAfter);
+      const before = ptToPx(p.spaceBeforePt ?? 0);
+      // 表格单元格内首段段前距同样占位（Word 行为）；页眉页脚等静态区域忽略首段段前距
+      if (!first) y += Math.max(before, pendingAfter);
+      else if (opts?.keepFirstSpaceBefore) y += before;
       pendingAfter = 0;
       // 静态区域不支持分页：忽略 pageBreakBefore
       y = layoutParagraphStatic(p, width, y, items, bg, depth);
       pendingAfter = ptToPx(p.spaceAfterPt ?? 0);
       first = false;
+    } else if (block.kind === "table") {
+      y += pendingAfter;
+      pendingAfter = 0;
+      y = layoutTableStatic(block, width, y, items, bg, depth);
+      first = false;
     } else if (block.kind === "pageBreak") {
       // 静态区域内忽略分页符
     }
-    // 嵌套表格不递归（解析阶段已降级为占位段落）
   }
   return { items, bg, height: y + pendingAfter };
+}
+
+/* ============================ 框架段落与浮动表格 ============================ */
+
+function sameFrame(a: DocParaFrame | undefined, b: DocParaFrame | undefined): boolean {
+  if (!a || !b) return false;
+  const keys: (keyof DocParaFrame)[] = [
+    "xPx",
+    "yPx",
+    "alignH",
+    "alignV",
+    "relativeH",
+    "relativeV",
+    "wPx",
+    "hPx",
+    "wrap",
+    "hSpacePx",
+    "vSpacePx"
+  ];
+  for (const k of keys) {
+    const av = a[k];
+    const bv = b[k];
+    if (typeof av === "number" && typeof bv === "number") {
+      if (Math.abs(av - bv) > 0.01) return false;
+    } else if (av !== bv) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/** 把块序列中的框架段落按相邻且同框架归组，其余块保留为流内容 */
+function splitFrameBlocks(blocks: DocBlock[]): { flowBlocks: DocBlock[]; groups: DocParagraph[][] } {
+  const flowBlocks: DocBlock[] = [];
+  const groups: DocParagraph[][] = [];
+  let cur: DocParagraph[] | null = null;
+  const flush = (): void => {
+    if (cur) {
+      groups.push(cur);
+      cur = null;
+    }
+  };
+  for (const b of blocks) {
+    if (b.kind === "paragraph" && b.frame) {
+      if (cur && sameFrame(cur[0].frame, b.frame)) cur.push(b);
+      else {
+        flush();
+        cur = [b];
+      }
+    } else {
+      flush();
+      flowBlocks.push(b);
+    }
+  }
+  flush();
+  return { flowBlocks, groups };
+}
+
+/** 将一组共享同一框架的段落绝对定位到指定页；不占用正文流，也不改变流状态 */
+function placeFrameGroup(flow: Flow, pageIdx: number, paras: DocParagraph[]): void {
+  const page = flow.pages[pageIdx];
+  const meta = flow.pageMeta[pageIdx];
+  const frame = paras[0]?.frame;
+  if (!page || !meta || !frame) return;
+  const pageW = page.widthPx ?? flow.pageW;
+  const pageH = page.heightPx ?? flow.pageH;
+  const sec = flow.sections[Math.min(meta.sectionIndex, flow.sections.length - 1)];
+  const marginL = sec ? sec.marginLeftPx : flow.marginLeft;
+  const marginR = sec ? sec.marginRightPx : flow.marginRight;
+  const marginT = sec ? sec.marginTopPx : flow.marginTop;
+  const marginB = sec ? sec.marginBottomPx : flow.marginBottom;
+
+  // 水平基准区：page 相对整页，margin/text/char 相对板心
+  let hL = marginL;
+  let hR = pageW - marginR;
+  if (frame.relativeH === "page") {
+    hL = 0;
+    hR = pageW;
+  }
+  // 显式宽度优先；未给宽度时铺满基准区（Word 对无 w 的框架忽略 x，由段落对齐在整区中排布）
+  const hasW = frame.wPx !== undefined && frame.wPx > 0;
+  const w = hasW ? frame.wPx! : Math.max(1, hR - hL);
+  const res = layoutBlocksStatic(paras, w);
+
+  let x: number;
+  if (hasW && frame.alignH) {
+    x = frame.alignH === "center" ? hL + (hR - hL - w) / 2 : frame.alignH === "right" ? hR - w : hL;
+  } else if (hasW) {
+    x = hL + (frame.xPx ?? 0);
+  } else {
+    x = hL;
+  }
+
+  // 垂直基准区：page 相对整页，其余相对板心
+  let vT = marginT;
+  let vB = pageH - marginB;
+  if (frame.relativeV === "page") {
+    vT = 0;
+    vB = pageH;
+  }
+  const h = frame.hPx !== undefined && frame.hPx > 0 ? frame.hPx : res.height;
+  let y: number;
+  if (frame.alignV) {
+    y = frame.alignV === "center" ? vT + (vB - vT - h) / 2 : frame.alignV === "bottom" ? vB - h : vT;
+  } else {
+    y = vT + (frame.yPx ?? 0);
+  }
+  for (const bg of res.bg) page.bg.push(shiftItem(bg, x, y));
+  for (const it of res.items) page.items.push(shiftItem(it, x, y));
+}
+
+/** 浮动表格（w:tblpPr）：相对锚点绝对定位，不占用正文流 */
+function emitFloatTable(flow: Flow, table: DocTable): void {
+  const ft = table.floatTable;
+  const pageIdx = flow.pageIndex;
+  const page = flow.pages[pageIdx];
+  const meta = flow.pageMeta[pageIdx];
+  if (!ft || !page || !meta) return;
+  const pageW = page.widthPx ?? flow.pageW;
+  const pageH = page.heightPx ?? flow.pageH;
+  const sec = flow.sections[Math.min(meta.sectionIndex, flow.sections.length - 1)];
+  const marginL = sec ? sec.marginLeftPx : flow.marginLeft;
+  const marginR = sec ? sec.marginRightPx : flow.marginRight;
+  const marginT = sec ? sec.marginTopPx : flow.marginTop;
+  const marginB = sec ? sec.marginBottomPx : flow.marginBottom;
+
+  const saved = {
+    y: flow.y,
+    contentBottom: flow.contentBottom,
+    contentLeft: flow.contentLeft,
+    pageDirty: flow.pageDirty,
+    pageHasContent: flow.pageHasContent,
+    pendingAfter: flow.pendingAfter
+  };
+  const plain: DocTable = { ...table, floatTable: undefined };
+  const resetTmp = (y: number, left: number): void => {
+    flow.y = y;
+    flow.contentLeft = left;
+    flow.contentBottom = 1e9;
+    flow.pendingAfter = 0;
+    flow.pageDirty = false;
+  };
+
+  // 水平：page 相对整页，margin/text 相对板心
+  let hL = marginL;
+  let hR = pageW - marginR;
+  if (ft.relativeH === "page") {
+    hL = 0;
+    hR = pageW;
+  }
+  const sumW = table.colWidthsPx.reduce((a, b) => a + b, 0);
+  const tableW = Math.min(sumW > 0 ? sumW : flow.contentWidth, flow.contentWidth);
+  let dx: number;
+  if (ft.alignH === "center") dx = hL + (hR - hL - tableW) / 2;
+  else if (ft.alignH === "right") dx = hR - tableW;
+  else if (ft.alignH === "left") dx = hL;
+  else dx = hL + (ft.xPx ?? 0);
+  if (table.align === "center") dx -= Math.max(0, (flow.contentWidth - tableW) / 2);
+  else if (table.align === "right") dx -= Math.max(0, flow.contentWidth - tableW);
+
+  // 垂直基准：page 整页；margin 上边距；text 相对当前流位置（锚点行）
+  let vT: number;
+  let vB: number;
+  if (ft.relativeV === "page") {
+    vT = 0;
+    vB = pageH;
+  } else if (ft.relativeV === "margin") {
+    vT = marginT;
+    vB = pageH - marginB;
+  } else {
+    vT = saved.y;
+    vB = pageH - marginB;
+  }
+
+  let tableH = 0;
+  if (ft.alignV) {
+    // 纵向对齐需先量出表格高度：在临时坐标布局一次后截断产物
+    const mItems = page.items.length;
+    const mBg = page.bg.length;
+    resetTmp(0, 0);
+    emitTable(flow, plain);
+    tableH = flow.y;
+    page.items.length = mItems;
+    page.bg.length = mBg;
+  }
+  let dy: number;
+  if (ft.alignV === "center") dy = vT + (vB - vT - tableH) / 2;
+  else if (ft.alignV === "bottom") dy = vB - tableH;
+  else if (ft.alignV === "top") dy = vT;
+  else dy = vT + (ft.yPx ?? 0);
+
+  resetTmp(dy, dx);
+  emitTable(flow, plain);
+  flow.y = saved.y;
+  flow.contentLeft = saved.contentLeft;
+  flow.contentBottom = saved.contentBottom;
+  flow.pageDirty = saved.pageDirty;
+  flow.pageHasContent = saved.pageHasContent;
+  flow.pendingAfter = saved.pendingAfter;
 }
 
 /* ============================ 脚注 / 尾注 ============================ */
@@ -1938,18 +2695,85 @@ function buildNotesLayout(
 /** 克隆页眉页脚块并将 PAGE 域占位文本替换为当前页码 */
 function substitutePageFields(blocks: DocBlock[], pageNo: number): DocBlock[] {
   let changed = false;
-  const out = blocks.map(block => {
-    if (block.kind !== "paragraph") return block;
-    let runsChanged = false;
-    const runs = block.runs.map(r => {
-      if (!r.pageField) return r;
-      runsChanged = true;
-      changed = true;
-      return { ...r, text: String(pageNo) };
+  const mapBlocks = (list: DocBlock[]): DocBlock[] => {
+    let localChanged = false;
+    const out = list.map(block => {
+      if (block.kind === "paragraph") {
+        let runsChanged = false;
+        const runs = block.runs.map(r => {
+          let nr = r;
+          if (r.pageField) {
+            runsChanged = true;
+            nr = { ...nr, text: String(pageNo) };
+          }
+          if (nr.textbox) {
+            const tbBlocks = mapBlocks(nr.textbox.blocks);
+            if (tbBlocks !== nr.textbox.blocks) {
+              runsChanged = true;
+              nr = { ...nr, textbox: { ...nr.textbox, blocks: tbBlocks } };
+            }
+          }
+          return nr;
+        });
+        if (!runsChanged) return block;
+        localChanged = true;
+        return { ...block, runs };
+      }
+      if (block.kind === "table") {
+        let rowsChanged = false;
+        const rows = block.rows.map(row => {
+          let cellsChanged = false;
+          const cells = row.cells.map(cell => {
+            const cb = mapBlocks(cell.blocks);
+            if (cb === cell.blocks) return cell;
+            cellsChanged = true;
+            return { ...cell, blocks: cb };
+          });
+          if (!cellsChanged) return row;
+          rowsChanged = true;
+          return { ...row, cells };
+        });
+        if (!rowsChanged) return block;
+        localChanged = true;
+        return { ...block, rows };
+      }
+      return block;
     });
-    return runsChanged ? { ...block, runs } : block;
-  });
-  return changed ? out : blocks;
+    if (localChanged) changed = true;
+    return localChanged ? out : list;
+  };
+  const res = mapBlocks(blocks);
+  return changed ? res : blocks;
+}
+
+/** 页眉页脚在 Word 页面视图中呈淡化灰色显示：把内容颜色向白色混合（文档通常未显式定义颜色，为自动黑） */
+const HEADER_FOOTER_FADE = 0.5;
+
+function fadeHex(color: string): string {
+  const m = /^#([0-9a-fA-F]{6})$/.exec(color);
+  if (!m) return color;
+  const n = parseInt(m[1], 16);
+  const mix = (v: number): number => Math.round(v + (255 - v) * HEADER_FOOTER_FADE);
+  const r = mix((n >> 16) & 255);
+  const g = mix((n >> 8) & 255);
+  const b = mix(n & 255);
+  return `#${((1 << 24) | (r << 16) | (g << 8) | b).toString(16).slice(1)}`;
+}
+
+function fadeHeaderFooterItem(it: LayoutItem): LayoutItem {
+  if (it.kind === "text") return { ...it, color: fadeHex(it.color) };
+  if (it.kind === "rect") return { ...it, fill: fadeHex(it.fill) };
+  if (it.kind === "line") return { ...it, color: fadeHex(it.color) };
+  if (it.kind === "textbox") {
+    return {
+      ...it,
+      ...(it.fill ? { fill: fadeHex(it.fill) } : null),
+      ...(it.line ? { line: { ...it.line, color: fadeHex(it.line.color) } } : null),
+      items: it.items.map(fadeHeaderFooterItem),
+      bg: it.bg.map(r => ({ ...r, fill: fadeHex(r.fill) }))
+    };
+  }
+  return it;
 }
 
 function layoutHeaderFooter(
@@ -1971,8 +2795,8 @@ function layoutHeaderFooter(
     dy = Math.max(0, pageH - (hf.distancePx ?? 36) - res.height);
   }
   return {
-    bg: res.bg.map(it => shiftItem(it, dx, dy)),
-    items: res.items.map(it => shiftItem(it, dx, dy))
+    bg: res.bg.map(it => fadeHeaderFooterItem(shiftItem(it, dx, dy)) as LayoutRectItem),
+    items: res.items.map(it => fadeHeaderFooterItem(shiftItem(it, dx, dy)))
   };
 }
 
@@ -2073,13 +2897,28 @@ function mapsEqual(a: Map<number, number>, b: Map<number, number>): boolean {
 
 function runLayout(doc: DocDocument, sections: DocSection[], reserves: Map<number, number>): Flow {
   const flow = createFlow(doc, sections, reserves);
+  let frameGroup: DocParagraph[] | null = null;
+  const flushFrames = (): void => {
+    if (frameGroup && frameGroup.length > 0) placeFrameGroup(flow, flow.pageIndex, frameGroup);
+    frameGroup = null;
+  };
   for (const block of doc.blocks) {
+    if (block.kind === "paragraph" && block.frame) {
+      if (frameGroup && sameFrame(frameGroup[0].frame, block.frame)) frameGroup.push(block);
+      else {
+        flushFrames();
+        frameGroup = [block];
+      }
+      continue;
+    }
+    flushFrames();
     const si = block.sectionIndex ?? 0;
     if (si !== flow.sectionIndex) switchSection(flow, si);
     if (block.kind === "paragraph") emitParagraph(flow, block);
     else if (block.kind === "table") emitTable(flow, block);
     else if (block.kind === "pageBreak") flowNewPage(flow);
   }
+  flushFrames();
   // 清理尾部空白页（文末分页符 / 分节符不产生额外空白页）
   while (flow.pages.length > 1) {
     const last = flow.pages[flow.pages.length - 1];
