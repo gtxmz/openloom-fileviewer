@@ -10,7 +10,7 @@ import {
 
 const EXPECTED_PLUGIN_NAMES = [
   "sheet", "slide", "word", "pdf", "image", "archive", "email", "notebook",
-  "media", "ofd", "xps", "sqlite", "odf", "epub", "binary", "font", "diagram", "mesh", "dicom", "visio", "text"
+  "media", "ofd", "xps", "sqlite", "odf", "epub", "binary", "font", "diagram", "mesh", "dicom", "visio", "cad", "text"
 ];
 
 describe("fileviewer-full 聚合包", () => {
@@ -22,9 +22,9 @@ describe("fileviewer-full 聚合包", () => {
   });
 
   it("/all 导出全部格式插件与 ALL_PLUGINS（含 core 内置 textPlugin）", () => {
-    expect(ALL_PLUGINS).toHaveLength(21);
+    expect(ALL_PLUGINS).toHaveLength(22);
     expect(ALL_PLUGINS.map(p => p.name)).toEqual(EXPECTED_PLUGIN_NAMES);
-    expect(new Set(ALL_PLUGINS.map(p => p.name)).size).toBe(21);
+    expect(new Set(ALL_PLUGINS.map(p => p.name)).size).toBe(22);
     expect(sheetPlugin.name).toBe("sheet");
     expect(textPlugin).toBe(coreTextPlugin);
     expect(ALL_PLUGINS).toContain(textPlugin);

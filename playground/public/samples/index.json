@@ -244,6 +244,16 @@
       "name": "GLB 三维模型（glb）",
       "file": "mesh-sample.glb",
       "desc": "GLB 2.0：JSON 块 4 字节空格对齐 + BIN 块，POSITION 与 uint16 indices 三角形网格"
+    },
+    {
+      "name": "CAD 图纸（dxf）",
+      "file": "cad-sample.dxf",
+      "desc": "文本 DXF 示例：图层与 ACI 颜色、闭合多段线、带凸度弧段、圆弧、圆、椭圆、填充 SOLID、单行文字与多行文字"
+    },
+    {
+      "name": "CAD 图纸（dwg）",
+      "file": "cad-sample.dwg",
+      "desc": "自研合成 R2000（AC1015）二进制 DWG：14 条 LINE 构成平面布置图，按颜色区分墙体、家具与标注"
     }
   ]
 }

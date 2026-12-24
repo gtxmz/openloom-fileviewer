@@ -15,6 +15,7 @@ export const DIAGRAM_FORMATS_BRIEF = "图表类（drawio / XMind / Excalidraw / 
 export const DICOM_FORMATS_BRIEF = "医疗影像类（DICOM）";
 export const MESH_FORMATS_BRIEF = "3D 模型类（OBJ / STL / glTF / GLB）";
 export const VISIO_FORMATS_BRIEF = "Visio 绘图类（VSDX / VSSX / VSTX 等）";
+export const CAD_FORMATS_BRIEF = "CAD 图纸类（DXF / DWG）";
 export const TEXT_FORMATS_BRIEF = "文本类（TXT / JSON / 配置 / SQL / 日志 / Markdown / 源码等）";
 export const IMAGE_FORMATS_BRIEF = "图片类（PNG / JPEG / GIF / BMP / WebP / SVG / ICO / TIFF / PSD / TGA / 图元文件等）";
 
@@ -56,6 +57,7 @@ export const FORMAT_BRIEF_GROUPS: readonly BriefGroup[] = [
   { formats: ["drawio", "dio", "xmind", "excalidraw", "bpmn"], brief: DIAGRAM_FORMATS_BRIEF },
   { formats: ["dcm", "dicom"], brief: DICOM_FORMATS_BRIEF },
   { formats: ["vsdx", "vsdm", "vssx", "vssm", "vstx", "vstm"], brief: VISIO_FORMATS_BRIEF },
+  { formats: ["dxf", "dwg"], brief: CAD_FORMATS_BRIEF },
   { formats: ["obj", "stl", "gltf", "glb"], brief: MESH_FORMATS_BRIEF },
   { formats: TEXT_PLUGIN_FORMATS, brief: TEXT_FORMATS_BRIEF }
 ];

@@ -5476,6 +5476,195 @@ function makePdfSample() {
 const pdfSample = makePdfSample();
 writeFileSync(join(outDir, "pdf-sample.pdf"), pdfSample);
 
+/* ───────────────────────── CAD 样本（DXF 文本 + 合成 R2000 DWG） ───────────────────────── */
+
+function makeCadDxf() {
+  const rec = [];
+  const add = (code, value) => rec.push(String(code), String(value));
+  add(0, "SECTION"); add(2, "HEADER"); add(9, "$ACADVER"); add(1, "AC1015"); add(9, "$INSUNITS"); add(70, 4); add(0, "ENDSEC");
+  add(0, "SECTION"); add(2, "TABLES");
+  add(0, "TABLE"); add(2, "LAYER"); add(70, 5);
+  for (const [name, color, lw, ltype] of [
+    ["0", 7, 0, "CONTINUOUS"],
+    ["WALLS", 7, 25, "CONTINUOUS"],
+    ["FURNITURE", 3, 18, "CONTINUOUS"],
+    ["DIM", 2, 13, "DASHED"],
+    ["ANNOTATION", 1, 18, "CONTINUOUS"]
+  ]) {
+    add(0, "LAYER"); add(2, name); add(70, 0); add(62, color); add(6, ltype); add(370, lw);
+  }
+  add(0, "ENDTAB");
+  add(0, "ENDSEC");
+  add(0, "SECTION"); add(2, "ENTITIES");
+  const line = (layer, x1, y1, x2, y2) => {
+    add(0, "LINE"); add(8, layer); add(10, x1); add(20, y1); add(11, x2); add(21, y2);
+  };
+  add(0, "LWPOLYLINE"); add(8, "WALLS"); add(90, 4); add(70, 1);
+  add(10, 0); add(20, 0); add(10, 120); add(20, 0); add(10, 120); add(20, 80); add(10, 0); add(20, 80);
+  line("WALLS", 55, 0, 55, 55);
+  line("WALLS", 55, 55, 120, 55);
+  add(0, "ARC"); add(8, "WALLS"); add(10, 55); add(20, 55); add(40, 18); add(50, 180); add(51, 270);
+  add(0, "CIRCLE"); add(8, "FURNITURE"); add(10, 85); add(20, 30); add(40, 12);
+  add(0, "ELLIPSE"); add(8, "FURNITURE"); add(10, 28); add(20, 28); add(11, 14); add(21, 0); add(40, 0.6); add(41, 0); add(42, 6.283185307179586);
+  add(0, "LWPOLYLINE"); add(8, "FURNITURE"); add(90, 4); add(70, 1);
+  add(10, 8); add(20, 62); add(42, 0.4); add(10, 42); add(20, 62); add(10, 42); add(20, 74); add(42, 0.4); add(10, 8); add(20, 74);
+  line("DIM", 55, 66, 120, 66);
+  add(0, "SOLID"); add(8, "FURNITURE"); add(10, 100); add(20, 10); add(11, 112); add(21, 10); add(12, 100); add(22, 18); add(13, 112); add(23, 18);
+  add(0, "TEXT"); add(8, "ANNOTATION"); add(10, 6); add(20, 90); add(40, 6); add(1, "OpenLoom CAD Preview");
+  add(0, "MTEXT"); add(8, "ANNOTATION"); add(10, 6); add(20, 72); add(40, 3.2); add(71, 1); add(1, "DXF sample: LINE / ARC / CIRCLE / ELLIPSE / LWPOLYLINE / TEXT / MTEXT");
+  add(0, "ENDSEC"); add(0, "EOF");
+  return rec.join("\n") + "\n";
+}
+
+class CadBitWriter {
+  bytes = [];
+  bitPos = 0;
+  bit(v) {
+    const byteIdx = this.bitPos >> 3;
+    if (byteIdx >= this.bytes.length) this.bytes.push(0);
+    if (v & 1) this.bytes[byteIdx] |= 1 << (7 - (this.bitPos & 7));
+    this.bitPos++;
+  }
+  bits(value, n) {
+    for (let i = n - 1; i >= 0; i--) this.bit((value >>> i) & 1);
+  }
+  byte(v) {
+    this.bits(v & 0xff, 8);
+  }
+  bytesLE(value, n) {
+    for (let i = 0; i < n; i++) this.byte((value >>> (8 * i)) & 0xff);
+  }
+  double(v) {
+    const buf = Buffer.alloc(8);
+    buf.writeDoubleLE(v, 0);
+    for (const b of buf) this.byte(b);
+  }
+  patchBits(offset, value, n) {
+    for (let i = 0; i < n; i++) {
+      const p = offset + i;
+      const mask = 1 << (7 - (p & 7));
+      if ((value >>> (n - 1 - i)) & 1) this.bytes[p >> 3] |= mask;
+      else this.bytes[p >> 3] &= ~mask;
+    }
+  }
+  patchLe32(offset, value) {
+    for (let i = 0; i < 4; i++) this.patchBits(offset + i * 8, (value >>> (8 * i)) & 0xff, 8);
+  }
+}
+
+function makeCadDwg() {
+  const lines = [
+    [0, 0, 120, 0, 7], [120, 0, 120, 80, 7], [120, 80, 0, 80, 7], [0, 80, 0, 0, 7],
+    [55, 0, 55, 55, 7], [55, 55, 120, 55, 7],
+    [55, 55, 63, 42, 1],
+    [85, 20, 97, 20, 3], [97, 20, 97, 32, 3], [97, 32, 85, 32, 3], [85, 32, 85, 20, 3],
+    [20, 14, 42, 14, 3], [20, 26, 42, 26, 3],
+    [63, 66, 120, 66, 2]
+  ];
+  const dataSize = 60;
+  const stride = 2 + dataSize;
+  const makeLine = (idx, x1, y1, x2, y2, colorIdx) => {
+    const w = new CadBitWriter();
+    w.bits(0b01, 2);
+    w.byte(0x13);
+    const bitsizeOffset = w.bitPos;
+    w.bytesLE(0, 4);
+    w.byte(0x01);
+    w.byte(idx + 1);
+    w.bits(0b10, 2);
+    w.bit(0);
+    w.bits(2, 2);
+    w.bits(0b10, 2);
+    w.bit(0);
+    w.bits(0b01, 2);
+    w.byte(colorIdx);
+    w.bits(0b01, 2);
+    w.bits(0, 2);
+    w.bits(0, 2);
+    w.bits(0b10, 2);
+    w.byte(29);
+    w.bit(1);
+    w.double(x1);
+    w.bits(0b11, 2);
+    w.double(x2);
+    w.double(y1);
+    w.bits(0b11, 2);
+    w.double(y2);
+    w.bit(1);
+    w.bit(1);
+    const hdlStart = w.bitPos;
+    w.patchLe32(bitsizeOffset, hdlStart);
+    w.byte(0);
+    w.byte(0);
+    w.byte(0);
+    w.byte(0);
+    const body = w.bytes.slice();
+    while (body.length < dataSize) body.push(0);
+    return body;
+  };
+  const page = [];
+  const pageLen = 2 + 3 + (lines.length - 1) * 2;
+  page.push((pageLen >> 8) & 0xff, pageLen & 0xff);
+  const pushUmc = value => {
+    let v = value;
+    while (v >= 0x80) {
+      page.push((v & 0x7f) | 0x80);
+      v = Math.floor(v / 128);
+    }
+    page.push(v);
+  };
+  const pushMc = value => {
+    let v = value;
+    while (v > 0x3f) {
+      page.push((v & 0x7f) | 0x80);
+      v = Math.floor(v / 128);
+    }
+    page.push(v);
+  };
+  pushUmc(1);
+  pushMc(0x100);
+  for (let i = 1; i < lines.length; i++) {
+    pushUmc(1);
+    pushMc(stride);
+  }
+  const header = new Uint8Array(0x100);
+  const magic = "AC1015";
+  for (let i = 0; i < magic.length; i++) header[i] = magic.charCodeAt(i);
+  header[0x13] = 30;
+  header[0x15] = 1;
+  header[0x19] = 2;
+  header[0x1a] = 0x80;
+  header[0x1e] = pageLen & 0xff;
+  header[0x1f] = (pageLen >> 8) & 0xff;
+  header.set(page, 0x80);
+  const out = Buffer.alloc(0x100 + lines.length * stride);
+  out.set(header, 0);
+  lines.forEach(([x1, y1, x2, y2, colorIdx], i) => {
+    const off = 0x100 + i * stride;
+    out[off] = dataSize & 0xff;
+    out[off + 1] = (dataSize >> 8) & 0xff;
+    out.set(makeLine(i, x1, y1, x2, y2, colorIdx), off + 2);
+  });
+  return out;
+}
+
+function generateCad(outDir) {
+  const dxf = Buffer.from(makeCadDxf(), "utf8");
+  const dwg = makeCadDwg();
+  writeFileSync(join(outDir, "cad-sample.dxf"), dxf);
+  writeFileSync(join(outDir, "cad-sample.dwg"), dwg);
+  return {
+    entries: [
+      { name: "CAD 图纸（dxf）", file: "cad-sample.dxf", desc: "文本 DXF 示例：图层与 ACI 颜色、闭合多段线、带凸度弧段、圆弧、圆、椭圆、填充 SOLID、单行文字与多行文字" },
+      { name: "CAD 图纸（dwg）", file: "cad-sample.dwg", desc: "自研合成 R2000（AC1015）二进制 DWG：14 条 LINE 构成平面布置图，按颜色区分墙体、家具与标注" }
+    ],
+    logs: [
+      ["cad-sample.dxf", dxf.length],
+      ["cad-sample.dwg", dwg.length]
+    ]
+  };
+}
+
 /* ───────────────────────── 压缩包样本 ───────────────────────── */
 
 function makeTar(files) {
@@ -5565,7 +5754,7 @@ const samples = [
 
 /* ───────────────────────── 新插件样本（模块化生成） ───────────────────────── */
 
-const extraResults = [generateMailNoteDb(outDir), generateDocs(outDir), generateCodeGraph(outDir), generateBpmnDicom(outDir)];
+const extraResults = [generateMailNoteDb(outDir), generateDocs(outDir), generateCodeGraph(outDir), generateBpmnDicom(outDir), generateCad(outDir)];
 const extraEntries = extraResults.flatMap(r => r.entries);
 const extraLogs = extraResults.flatMap(r => r.logs);
 
@@ -5587,7 +5776,8 @@ const extraOrder = [
   "font-sample.ttf", "font-sample.woff",
   "diagram-sample.drawio", "xmind-sample.xmind", "diagram-sample.excalidraw", "bpmn-sample.bpmn",
   "dicom-sample.dcm",
-  "mesh-sample.obj", "mesh-sample.stl", "mesh-sample.glb"
+  "mesh-sample.obj", "mesh-sample.stl", "mesh-sample.glb",
+  "cad-sample.dxf", "cad-sample.dwg"
 ];
 const extraByFile = new Map([...extraEntries, ...downloadedEntries].map(e => [e.file, e]));
 samples.push(...extraOrder.map(f => extraByFile.get(f)).filter(Boolean));

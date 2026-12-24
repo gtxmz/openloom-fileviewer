@@ -177,6 +177,11 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
     load: () => import("@open-loom.com/fileviewer-plugin-visio").then(m => m.visioPlugin)
   },
   {
+    name: "cad",
+    formats: ["dxf", "dwg"],
+    load: () => import("@open-loom.com/fileviewer-plugin-cad").then(m => m.cadPlugin)
+  },
+  {
     name: "text",
     formats: [...TEXT_PLUGIN_FORMATS],
     load: () => Promise.resolve(textPlugin)

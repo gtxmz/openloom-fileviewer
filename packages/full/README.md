@@ -2,10 +2,10 @@
 
 ## 作用
 
-OpenLoom FileViewer 的聚合包：只需安装这一个包，即可使用全部支持格式。它依赖 `@open-loom.com/fileviewer-core`、`@open-loom.com/fileviewer-element` 与全部 20 个格式插件包，本身是薄导出层：
+OpenLoom FileViewer 的聚合包：只需安装这一个包，即可使用全部支持格式。它依赖 `@open-loom.com/fileviewer-core`、`@open-loom.com/fileviewer-element` 与全部 21 个格式插件包，本身是薄导出层：
 
 - 主入口 `@open-loom.com/fileviewer-full`：导入即注册 `<openloom-fileviewer>`，并重导出 element / core 的 API；不静态引入插件对象，Web Component 仍按格式懒加载命中的插件。
-- 子入口 `@open-loom.com/fileviewer-full/all`：重导出 20 个格式插件对象、core 内置的 `textPlugin` 与 `ALL_PLUGINS` 数组，用于编程式全量注册。
+- 子入口 `@open-loom.com/fileviewer-full/all`：重导出 21 个格式插件对象、core 内置的 `textPlugin` 与 `ALL_PLUGINS` 数组，用于编程式全量注册。
 
 ## 安装
 
@@ -36,7 +36,7 @@ const viewer = new OpenLoomFileViewer({
 });
 ```
 
-`ALL_PLUGINS` 包含 20 个格式插件与 core 内置 `textPlugin`，共 21 个。
+`ALL_PLUGINS` 包含 21 个格式插件与 core 内置 `textPlugin`，共 22 个。
 
 如需只安装部分格式插件包，请使用 `@open-loom.com/fileviewer-element` 并按需安装对应插件包。
 
