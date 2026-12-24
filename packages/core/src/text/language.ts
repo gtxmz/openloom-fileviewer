@@ -7,6 +7,8 @@ export type TextLanguage =
   | "log"
   | "javascript"
   | "typescript"
+  | "jsx"
+  | "tsx"
   | "java"
   | "kotlin"
   | "groovy"
@@ -30,6 +32,7 @@ export type TextLanguage =
   | "perl"
   | "css"
   | "markup"
+  | "vue"
   | "yaml"
   | "markdown"
   | "dockerfile"
@@ -51,6 +54,8 @@ export const TEXT_LANGUAGE_LABELS: Record<TextLanguage, string> = {
   log: "日志",
   javascript: "JavaScript",
   typescript: "TypeScript",
+  jsx: "JSX",
+  tsx: "TSX",
   java: "Java",
   kotlin: "Kotlin",
   groovy: "Groovy",
@@ -74,6 +79,7 @@ export const TEXT_LANGUAGE_LABELS: Record<TextLanguage, string> = {
   perl: "Perl",
   css: "CSS",
   markup: "HTML / XML",
+  vue: "Vue",
   yaml: "YAML",
   markdown: "Markdown",
   dockerfile: "Dockerfile",
@@ -116,11 +122,11 @@ export const EXT_LANGUAGE_MAP: Record<string, TextLanguage> = {
   log: "log",
 
   js: "javascript",
-  jsx: "javascript",
+  jsx: "jsx",
   mjs: "javascript",
   cjs: "javascript",
   ts: "typescript",
-  tsx: "typescript",
+  tsx: "tsx",
   mts: "typescript",
   cts: "typescript",
 
@@ -184,7 +190,7 @@ export const EXT_LANGUAGE_MAP: Record<string, TextLanguage> = {
   xsl: "markup",
   xslt: "markup",
   xsd: "markup",
-  vue: "markup",
+  vue: "vue",
   svelte: "markup",
   xaml: "markup",
   csproj: "markup",

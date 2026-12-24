@@ -1,5 +1,5 @@
 import { EXT_LANGUAGE_MAP, type TextLanguage } from "./language";
-import { tokenizeTextLine } from "./syntax";
+import { advanceVueBlock, createJsxScanState, createVueBlockState, tokenizeTextLine, type JsxScanState } from "./syntax";
 import { openExternalLinkConfirm, safeExternalUrl } from "../render/linkConfirm";
 
 /** Markdown 渲染视图允许渲染的最大字符数，超出时仅渲染前部并提示切换原文查看完整内容 */
@@ -21,6 +21,8 @@ const FENCE_ALIASES: Record<string, TextLanguage> = {
   node: "javascript",
   javascript: "javascript",
   typescript: "typescript",
+  jsx: "jsx",
+  tsx: "tsx",
   sh: "shell",
   bash: "shell",
   zsh: "shell",
@@ -45,6 +47,7 @@ const FENCE_ALIASES: Record<string, TextLanguage> = {
   jsonc: "json",
   json5: "json",
   markup: "markup",
+  vue: "vue",
   svg: "markup",
   html: "markup",
   xml: "markup",
@@ -581,14 +584,18 @@ function appendInline(parent: HTMLElement, source: string): void {
 }
 
 function appendCodeLines(codeEl: HTMLElement, lines: string[], language: TextLanguage | null): void {
+  const vueState = language === "vue" ? createVueBlockState() : null;
+  let jsxState: JsxScanState | null =
+    language === "jsx" || language === "tsx" ? createJsxScanState() : null;
   for (let i = 0; i < lines.length; i++) {
     if (i > 0) codeEl.appendChild(document.createTextNode("\n"));
     const line = lines[i];
-    if (!language || language === "plain" || line.length === 0 || line.length > CODE_LINE_HIGHLIGHT_MAX_CHARS) {
+    const lineLanguage = vueState ? advanceVueBlock(line, vueState) : language;
+    if (!lineLanguage || lineLanguage === "plain" || line.length === 0 || line.length > CODE_LINE_HIGHLIGHT_MAX_CHARS) {
       codeEl.appendChild(document.createTextNode(line));
       continue;
     }
-    const tokens = tokenizeTextLine(line, language);
+    const tokens = tokenizeTextLine(line, lineLanguage, jsxState ?? undefined);
     let pos = 0;
     for (let j = 0; j < tokens.length; j++) {
       const token = tokens[j];
@@ -608,6 +615,102 @@ function appendCodeLines(codeEl: HTMLElement, lines: string[], language: TextLan
   }
 }
 
+function fallbackCopyText(text: string): boolean {
+  const textarea = document.createElement("textarea");
+  textarea.value = text;
+  textarea.setAttribute("readonly", "");
+  textarea.style.position = "fixed";
+  textarea.style.top = "-1000px";
+  textarea.style.opacity = "0";
+  document.body.appendChild(textarea);
+  textarea.select();
+  let ok = false;
+  try {
+    ok = typeof document.execCommand === "function" && document.execCommand("copy");
+  } catch {
+    ok = false;
+  }
+  document.body.removeChild(textarea);
+  return ok;
+}
+
+function createCopyIcon(kind: "copy" | "done" | "fail"): Element {
+  const svg = document.createElementNS(SVG_NS, "svg");
+  svg.setAttribute("viewBox", "0 0 24 24");
+  svg.setAttribute("width", "12");
+  svg.setAttribute("height", "12");
+  svg.setAttribute("fill", "none");
+  svg.setAttribute("stroke", "currentColor");
+  svg.setAttribute("stroke-width", "2");
+  svg.setAttribute("stroke-linecap", "round");
+  svg.setAttribute("stroke-linejoin", "round");
+  svg.setAttribute("aria-hidden", "true");
+  const add = (tag: string, attrs: Record<string, string>): void => {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const key in attrs) el.setAttribute(key, attrs[key]);
+    svg.appendChild(el);
+  };
+  if (kind === "copy") {
+    add("rect", { x: "9", y: "9", width: "13", height: "13", rx: "2" });
+    add("path", { d: "M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" });
+  } else if (kind === "done") {
+    add("polyline", { points: "20 6 9 17 4 12" });
+  } else {
+    add("line", { x1: "18", y1: "6", x2: "6", y2: "18" });
+    add("line", { x1: "6", y1: "6", x2: "18", y2: "18" });
+  }
+  return svg;
+}
+
+function createCopyButton(text: string): HTMLButtonElement {
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "openloom-fileviewer-md-copy";
+  let timer: ReturnType<typeof setTimeout> | null = null;
+  const applyState = (kind: "copy" | "done" | "fail"): void => {
+    btn.replaceChildren(createCopyIcon(kind));
+    btn.classList.toggle("is-copied", kind === "done");
+    btn.classList.toggle("is-failed", kind === "fail");
+    const label = kind === "copy" ? "复制代码" : kind === "done" ? "已复制" : "复制失败";
+    btn.setAttribute("aria-label", label);
+    btn.title = label;
+  };
+  applyState("copy");
+  const showResult = (ok: boolean): void => {
+    applyState(ok ? "done" : "fail");
+    if (timer !== null) clearTimeout(timer);
+    timer = setTimeout(() => {
+      timer = null;
+      applyState("copy");
+    }, 1500);
+  };
+  btn.addEventListener("click", () => {
+    const nav = typeof navigator !== "undefined" ? navigator : null;
+    if (nav && nav.clipboard && typeof nav.clipboard.writeText === "function") {
+      nav.clipboard.writeText(text).then(
+        () => showResult(true),
+        () => showResult(fallbackCopyText(text))
+      );
+      return;
+    }
+    showResult(fallbackCopyText(text));
+  });
+  return btn;
+}
+
+function createCodeHead(lang: string, codeText: string): HTMLElement {
+  const head = document.createElement("div");
+  head.className = "openloom-fileviewer-md-code-head";
+  if (lang) {
+    const langEl = document.createElement("span");
+    langEl.className = "openloom-fileviewer-md-code-lang";
+    langEl.textContent = lang;
+    head.appendChild(langEl);
+  }
+  head.appendChild(createCopyButton(codeText));
+  return head;
+}
+
 function parseCodeFence(parent: HTMLElement, lines: string[], startIndex: number, fence: FenceInfo): number {
   const body: string[] = [];
   let i = startIndex + 1;
@@ -625,12 +728,7 @@ function parseCodeFence(parent: HTMLElement, lines: string[], startIndex: number
   const pre = document.createElement("pre");
   pre.className = "openloom-fileviewer-md-pre";
   const language = resolveFenceLanguage(fence.info);
-  if (fence.info.trim()) {
-    const langEl = document.createElement("span");
-    langEl.className = "openloom-fileviewer-md-code-lang";
-    langEl.textContent = fence.info.trim().split(/\s+/)[0];
-    pre.appendChild(langEl);
-  }
+  pre.appendChild(createCodeHead(fence.info.trim().split(/\s+/)[0] || "", body.join("\n")));
   const code = document.createElement("code");
   appendCodeLines(code, body, language);
   pre.appendChild(code);
@@ -810,10 +908,12 @@ function parseIndentedCode(parent: HTMLElement, lines: string[], startIndex: num
     i++;
   }
   while (body.length && body[body.length - 1] === "") body.pop();
+  const codeText = body.join("\n");
   const pre = document.createElement("pre");
   pre.className = "openloom-fileviewer-md-pre";
+  pre.appendChild(createCodeHead("", codeText));
   const code = document.createElement("code");
-  code.textContent = body.join("\n");
+  code.textContent = codeText;
   pre.appendChild(code);
   parent.appendChild(pre);
   return i;

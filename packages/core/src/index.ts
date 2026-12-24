@@ -185,8 +185,17 @@ export {
 } from "./text/render";
 export { renderMarkdownToElement, MARKDOWN_RENDER_MAX_CHARS } from "./text/markdown";
 export type { MarkdownRenderResult } from "./text/markdown";
-export { tokenizeTextLine } from "./text/syntax";
-export type { TextToken, TokenType } from "./text/syntax";
+export {
+  tokenizeTextLine,
+  advanceVueBlock,
+  createVueBlockState,
+  vueBlockLanguage,
+  vueBlockMode,
+  createJsxScanState,
+  encodeJsxState,
+  decodeJsxState
+} from "./text/syntax";
+export type { TextToken, TokenType, VueBlockLanguage, VueBlockState, JsxScanState } from "./text/syntax";
 
 // 渲染原语
 export { createAssetStore, sniffImageMime, guessImageMimeByName, guessMediaMimeByName } from "./render/assets";
