@@ -341,6 +341,159 @@ describe("visio 格式识别与解析", () => {
     }
   });
 
+  it("主题占位单元格回退继承样式、禁用渐变模板，并解析字体名与 tp 标记", async () => {
+    const documentXml = `<?xml version="1.0" encoding="UTF-8"?>
+<VisioDocument xmlns="http://schemas.microsoft.com/office/visio/2012/main">
+  <DocumentSettings TopPage="0" DefaultTextStyle="0" DefaultLineStyle="0" DefaultFillStyle="0"/>
+  <FaceNames>
+    <FaceName NameU="Calibri"/>
+    <FaceName NameU="SimSun"/>
+    <FaceName NameU="Microsoft YaHei"/>
+  </FaceNames>
+  <StyleSheets>
+    <StyleSheet ID="0" NameU="No Style">
+      <Cell N="LineWeight" V="0.01"/>
+      <Cell N="LineColor" V="#000000"/>
+      <Cell N="LinePattern" V="1"/>
+      <Cell N="FillForegnd" V="#FFFFFF"/>
+      <Cell N="FillBkgnd" V="#000000"/>
+      <Cell N="FillPattern" V="1"/>
+      <Cell N="FillGradientEnabled" V="0"/>
+    </StyleSheet>
+    <StyleSheet ID="6" NameU="Theme" LineStyle="0" FillStyle="0" TextStyle="0">
+      <Cell N="LineColor" V="Themed" F="THEMEVAL()"/>
+      <Cell N="FillForegnd" V="Themed" F="THEMEVAL()"/>
+      <Cell N="FillBkgnd" V="Themed" F="THEMEVAL()"/>
+      <Cell N="FillGradientEnabled" V="0"/>
+      <Section N="FillGradient" IX="0">
+        <Row IX="0"><Cell N="GradientStopColor" V="Themed" F="THEMEVAL()"/></Row>
+        <Row IX="1"><Cell N="GradientStopColor" V="Themed" F="THEMEVAL()"/></Row>
+      </Section>
+    </StyleSheet>
+  </StyleSheets>
+</VisioDocument>`;
+    const page = `<?xml version="1.0" encoding="UTF-8"?>
+<PageContents xmlns="http://schemas.microsoft.com/office/visio/2012/main">
+  <Shapes>
+    <Shape ID="1" Type="Shape" FillStyle="6" LineStyle="6" TextStyle="6">
+      <Cell N="PinX" V="2"/><Cell N="PinY" V="2"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/>
+      <Section N="Geometry" IX="0">
+        <Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+        <Row T="LineTo" IX="2"><Cell N="X" V="2"/><Cell N="Y" V="0"/></Row>
+        <Row T="LineTo" IX="3"><Cell N="X" V="2"/><Cell N="Y" V="1"/></Row>
+        <Row T="LineTo" IX="4"><Cell N="X" V="0"/><Cell N="Y" V="1"/></Row>
+        <Row T="LineTo" IX="5"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+      </Section>
+      <Text><cp IX="0"/><pp IX="0"/><tp IX="0"/>Hello<cp IX="1"/>中文</Text>
+      <Section N="Character">
+        <Row IX="0"><Cell N="Size" V="0.25"/><Cell N="Font" V="Microsoft YaHei"/><Cell N="Style" V="17"/></Row>
+        <Row IX="1"><Cell N="Size" V="0.25"/><Cell N="Font" V="1"/><Cell N="Strikethru" V="1"/></Row>
+      </Section>
+      <Section N="Paragraph"><Row IX="0"><Cell N="HorzAlign" V="0"/></Row></Section>
+    </Shape>
+  </Shapes>
+</PageContents>`;
+    const zip = buildZip({
+      "visio/document.xml": documentXml,
+      "visio/pages/pages.xml": PAGES_XML,
+      "visio/pages/_rels/pages.xml.rels": PAGES_RELS,
+      "visio/pages/page1.xml": page
+    });
+    const doc = await parseVisio(toBuf(zip), makeCtx());
+    const path = doc.pages[0].commands.find(c => c.op === "path");
+    expect(path).toBeTruthy();
+    if (path && path.op === "path") {
+      // 占位的 THEMEVAL() 不得解析成黑色或启用 FillGradient 模板，应继承样式 0 的白底黑线
+      expect(path.fill).toEqual({ kind: "solid", color: "#FFFFFF" });
+      expect(path.stroke?.color?.toUpperCase()).toBe("#000000");
+    }
+    const text = doc.pages[0].commands.find(c => c.op === "text");
+    expect(text).toBeTruthy();
+    if (text && text.op === "text") {
+      const runs = text.paragraphs[0].runs;
+      expect(runs.map(r => r.text).join("")).toBe("Hello中文");
+      expect(runs.some(r => r.text.indexOf("<tp") >= 0)).toBe(false);
+      // Font 字符串是字体名而非索引；数字才按 FaceNames 索引
+      expect(runs[0].fontFamily).toContain("Microsoft YaHei");
+      expect(runs[runs.length - 1].fontFamily).toContain("SimSun");
+      // Style 位 16 不代表删除线（Visio 用独立的 Strikethru 单元格）
+      expect(runs[0].bold).toBe(true);
+      expect(runs[0].strike).not.toBe(true);
+      expect(runs[runs.length - 1].strike).toBe(true);
+    }
+  });
+
+  it("1D 连接线母版 Del 行删除继承几何，带 Pin 时按 Pin/Angle 定位", async () => {
+    const mastersXml = `<?xml version="1.0" encoding="UTF-8"?>
+<Masters xmlns="http://schemas.microsoft.com/office/visio/2012/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <Master ID="10" NameU="Connector"><Rel r:id="rId1"/></Master>
+</Masters>`;
+    const mastersRels = `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.microsoft.com/office/visio/2012/relationships/master" Target="master1.xml"/>
+</Relationships>`;
+    const masterXml = `<?xml version="1.0" encoding="UTF-8"?>
+<MasterContents xmlns="http://schemas.microsoft.com/office/visio/2012/main">
+  <Shapes>
+    <Shape ID="1" Type="Shape">
+      <Cell N="BeginX" V="0"/><Cell N="BeginY" V="0"/><Cell N="EndX" V="1"/><Cell N="EndY" V="0"/>
+      <Cell N="Width" V="1"/><Cell N="Height" V="0"/>
+      <Cell N="LinePattern" V="1"/><Cell N="LineColor" V="#000080"/><Cell N="LineWeight" V="0.02"/>
+      <Section N="Geometry" IX="0">
+        <Cell N="NoFill" V="1"/><Cell N="NoLine" V="0"/>
+        <Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+        <Row T="LineTo" IX="2"><Cell N="X" V="1"/><Cell N="Y" V="0"/></Row>
+        <Row T="LineTo" IX="3"><Cell N="X" V="2"/><Cell N="Y" V="0"/></Row>
+        <Row T="LineTo" IX="4"><Cell N="X" V="3"/><Cell N="Y" V="0"/></Row>
+      </Section>
+    </Shape>
+  </Shapes>
+</MasterContents>`;
+    const page = `<?xml version="1.0" encoding="UTF-8"?>
+<PageContents xmlns="http://schemas.microsoft.com/office/visio/2012/main">
+  <Shapes>
+    <Shape ID="7" Type="Shape" Master="10">
+      <Cell N="BeginX" V="9"/><Cell N="BeginY" V="9"/>
+      <Cell N="PinX" V="3"/><Cell N="PinY" V="2"/>
+      <Cell N="Width" V="4"/><Cell N="Height" V="0"/>
+      <Cell N="LocPinX" V="0"/><Cell N="LocPinY" V="0"/>
+      <Cell N="Angle" V="1.5707963267948966"/>
+      <Section N="Geometry" IX="0">
+        <Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+        <Row T="LineTo" IX="2"><Cell N="X" V="4"/><Cell N="Y" V="0"/></Row>
+        <Row T="LineTo" IX="3" Del="1"/>
+        <Row T="LineTo" IX="4" Del="1"/>
+      </Section>
+    </Shape>
+  </Shapes>
+</PageContents>`;
+    const zip = buildZip({
+      "visio/document.xml": DOCUMENT_XML,
+      "visio/pages/pages.xml": PAGES_XML,
+      "visio/pages/_rels/pages.xml.rels": PAGES_RELS,
+      "visio/pages/page1.xml": page,
+      "visio/masters/masters.xml": mastersXml,
+      "visio/masters/_rels/masters.xml.rels": mastersRels,
+      "visio/masters/master1.xml": masterXml
+    });
+    const doc = await parseVisio(toBuf(zip), makeCtx());
+    const paths = doc.pages[0].commands.filter(c => c.op === "path");
+    expect(paths).toHaveLength(1);
+    const path = paths[0];
+    if (path.op !== "path") throw new Error("expected path");
+    expect(path.stroke?.color).toBe("#000080");
+    // Del 行删除母版多余折点，只保留覆盖后的两点
+    expect(path.cmds).toHaveLength(2);
+    const first = path.cmds[0];
+    const last = path.cmds[1];
+    if (first.c !== "M" || last.c !== "L") throw new Error("unexpected cmds");
+    // Pin=(3,2)in，Angle=90°（Visio 顺时针）：沿局部 x 轴长 4in 向下，而不是使用冲突的 BeginX=9
+    expect(first.x).toBeCloseTo(3 * 96, 2);
+    expect(first.y).toBeCloseTo((11 - 2) * 96, 2);
+    expect(last.x).toBeCloseTo(3 * 96, 2);
+    expect(last.y).toBeCloseTo((11 - (2 - 4)) * 96, 2);
+  });
+
   it("背景页与前景页合并输出", async () => {
     const pages = `<?xml version="1.0" encoding="UTF-8"?>
 <Pages xmlns="http://schemas.microsoft.com/office/visio/2012/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">

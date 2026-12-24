@@ -1,9 +1,8 @@
-/** Visio 预览渲染器：工具栏翻页/缩放、Canvas 绘制路径/图片/富文本、连续滚动懒渲染 */
+/** Visio 预览渲染器：工具栏缩放、Canvas 绘制路径/图片/富文本、底部页签切换页面（类似 Excel 工作表标签） */
 import {
   attachCtrlWheelZoom,
   attachPinchZoom,
   createLoadingIndicator,
-  createPageBadge,
   createScaledCanvas,
   decodeBmp,
   decodeTiff,
@@ -76,14 +75,13 @@ function ensureStyle(): void {
 .openloom-fileviewer-visio-toolbar button:hover:not(:disabled) { border-color:#1a6dff; color:#1a6dff; background:#eaf1ff; }
 .openloom-fileviewer-visio-toolbar button:disabled { opacity:0.45; cursor:default; }
 .openloom-fileviewer-visio-toolbar select { height:28px; padding:0 4px; border:1px solid #dfe3ea; border-radius:5px; background:#fff; color:#1c2430; font-size:12px; }
-.openloom-fileviewer-visio-toolbar input { width:52px; height:28px; padding:0 6px; border:1px solid #dfe3ea; border-radius:5px; background:#fff; color:#1c2430; font-size:12px; box-sizing:border-box; }
-.openloom-fileviewer-visio-toolbar input:focus { outline:none; border-color:#1a6dff; }
-.openloom-fileviewer-visio-toolbar input:disabled { opacity:0.45; cursor:default; }
-.openloom-fileviewer-visio-page { min-width:72px; text-align:center; color:#667085; }
 .openloom-fileviewer-visio-scroll { position:relative; flex:1 1 auto; min-height:0; overflow:auto; padding:16px; box-sizing:border-box; -webkit-overflow-scrolling:touch; overscroll-behavior:contain; touch-action:pan-x pan-y; }
-.openloom-fileviewer-visio-holder { position:relative; margin:0 auto 16px; background:#fff; box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10); }
-.openloom-fileviewer-visio-holder:last-child { margin-bottom:0; }
+.openloom-fileviewer-visio-holder { position:relative; margin:0 auto; background:#fff; box-shadow:0 1px 3px rgba(16,24,40,0.12), 0 6px 18px rgba(16,24,40,0.10); }
 .openloom-fileviewer-visio-holder canvas { display:block; }
+.openloom-fileviewer-visio-tabs { flex:0 0 auto; display:flex; align-items:stretch; height:38px; border-top:1px solid #dfe3ea; background:#f3f4f6; overflow-x:auto; overflow-y:hidden; -webkit-overflow-scrolling:touch; touch-action:pan-x; }
+.openloom-fileviewer-visio-tab { display:flex; align-items:center; flex:0 0 auto; padding:0 16px; border-right:1px solid #dfe3ea; background:transparent; color:#3c4450; font-size:12px; line-height:1.2; white-space:nowrap; cursor:pointer; -webkit-user-select:none; user-select:none; box-sizing:border-box; }
+.openloom-fileviewer-visio-tab:hover { background:#e9edf2; }
+.openloom-fileviewer-visio-tab.is-active { color:#1a6dff; background:#ffffff; box-shadow:inset 0 -2px 0 #1a6dff; font-weight:600; }
 .openloom-fileviewer-visio-empty { display:flex; align-items:center; justify-content:center; height:100%; color:#667085; font-size:13px; }
 .openloom-fileviewer-visio-hint { margin-left:auto; color:#98a2b3; font-size:11px; }
 .openloom-fileviewer-visio-notice-wrap { align-items:center; justify-content:center; padding:24px; box-sizing:border-box; }
@@ -93,15 +91,14 @@ function ensureStyle(): void {
   .openloom-fileviewer-visio-toolbar > * { margin:3px 6px 3px 0; }
   .openloom-fileviewer-visio-toolbar button { height:30px; padding:0 10px; font-size:13px; }
   .openloom-fileviewer-visio-toolbar select { height:30px; font-size:13px; }
-  .openloom-fileviewer-visio-toolbar input { height:30px; width:44px; font-size:13px; }
   .openloom-fileviewer-visio-scroll { padding:8px; }
-  .openloom-fileviewer-visio-holder { margin-bottom:8px; }
+  .openloom-fileviewer-visio-tabs { height:44px; }
+  .openloom-fileviewer-visio-tab { padding:0 16px; font-size:13px; }
   .openloom-fileviewer-visio-hint { display:none; }
 }
 @media (pointer: coarse) {
   .openloom-fileviewer-visio-toolbar button { min-height:32px; }
   .openloom-fileviewer-visio-toolbar select { min-height:32px; }
-  .openloom-fileviewer-visio-toolbar input { min-height:32px; }
 }
 `;
   document.head.appendChild(style);
@@ -290,7 +287,7 @@ function pathEnds(cmds: VisioPathCmd[]): PathEnds {
 }
 
 function arrowHeadSize(stroke: VisioStroke, sizeIndex: number | undefined): number {
-  const base = Math.max(6, (stroke.width || 1) * 3.2);
+  const base = Math.max(8, (stroke.width || 1) * 3.4);
   const s = typeof sizeIndex === "number" && sizeIndex > 0 ? sizeIndex : 2;
   return base * Math.max(0.4, Math.min(2.4, 0.6 + s * 0.35));
 }
@@ -351,7 +348,7 @@ function drawArrowHead(
   color: string
 ): void {
   const len = Math.max(3, size);
-  const half = len * 0.42;
+  const half = len * 0.4;
   const px = -dir.dy;
   const py = dir.dx;
   const back = (d: number): Vec => ({ x: tip.x - dir.dx * d, y: tip.y - dir.dy * d });
@@ -369,7 +366,12 @@ function drawArrowHead(
       ctx.lineTo(p1.x, p1.y);
       ctx.lineTo(p2.x, p2.y);
       ctx.closePath();
-      fillAndStroke(ctx, true, color, lineW);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(0.5, len * 0.1);
+      ctx.lineJoin = "miter";
+      ctx.stroke();
       break;
     }
     case "triangle-open": {
@@ -388,7 +390,12 @@ function drawArrowHead(
       ctx.lineTo(mid.x, mid.y);
       ctx.lineTo(p2.x, p2.y);
       ctx.closePath();
-      fillAndStroke(ctx, true, color, lineW);
+      ctx.fillStyle = color;
+      ctx.fill();
+      ctx.strokeStyle = color;
+      ctx.lineWidth = Math.max(0.5, len * 0.1);
+      ctx.lineJoin = "miter";
+      ctx.stroke();
       break;
     }
     case "open": {
@@ -707,8 +714,27 @@ function drawTextCommand(ctx: Ctx, cmd: Extract<VisioCommand, { op: "text" }>): 
     ctx.rect(0, 0, cmd.width, cmd.height);
     ctx.clip();
     if (cmd.background) {
+      // Visio 的 TextBkgnd 只填充文字实际占据的区域（紧贴文字宽高与对齐位置），
+      // 不填满整个文本框；否则窄文本会在文本框宽度方向遮住经过的连线或相邻图形。
+      let bgLeft = cmd.width;
+      let bgRight = 0;
+      for (const line of lines) {
+        if (!(line.width > 0)) continue;
+        let off = 0;
+        if (line.align === "center") off = Math.max(0, (line.avail - line.width) / 2);
+        else if (line.align === "right") off = Math.max(0, line.avail - line.width);
+        let advance = line.width;
+        if (line.align === "justify" && !line.isLast) advance = Math.max(advance, line.avail);
+        const left = line.baseX + off;
+        if (left < bgLeft) bgLeft = left;
+        if (left + advance > bgRight) bgRight = left + advance;
+      }
+      if (bgRight <= bgLeft) {
+        bgLeft = 0;
+        bgRight = cmd.width;
+      }
       ctx.fillStyle = cmd.background;
-      ctx.fillRect(0, 0, cmd.width, cmd.height);
+      ctx.fillRect(bgLeft, y, bgRight - bgLeft, total);
     }
     ctx.textAlign = "left";
     ctx.textBaseline = "middle";
@@ -802,7 +828,12 @@ function drawCommands(ctx: Ctx, commands: VisioCommand[], env: DrawEnv): void {
           }
           applyStroke(ctx, cmd.stroke);
           const ends = pathEnds(cmd.cmds);
-          if ((cmd.stroke.beginArrow ?? 0) > 0 || (cmd.stroke.endArrow ?? 0) > 0) {
+          const closed =
+            cmd.cmds.some(k => k.c === "Z") ||
+            (!!ends.start &&
+              !!ends.end &&
+              Math.hypot(ends.end.x - ends.start.x, ends.end.y - ends.start.y) < 0.5);
+          if (!closed && ((cmd.stroke.beginArrow ?? 0) > 0 || (cmd.stroke.endArrow ?? 0) > 0)) {
             drawArrows(ctx, ends, cmd.stroke);
           }
         }
@@ -872,20 +903,20 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
   let zoomMode: "fit" | number = 1;
   let zoomInitialized = false;
   let frameHandle: number | null = null;
-  let io: IntersectionObserver | null = null;
   let ro: ResizeObserver | null = null;
   let pinching = false;
 
-  interface PageEl {
-    holder: HTMLDivElement;
-    canvas: HTMLCanvasElement | null;
-    filled: boolean;
-    renderedZoom: number;
-    imageHits: VisioImageHit[];
-  }
-  const pageEls: PageEl[] = [];
-  /** 当前仍有异步图片处于加载中的页 */
-  const pendingPages = new Set<number>();
+  /** 单页显示容器（类似 Visio/Excel 的页面标签切换，只渲染当前页） */
+  let holder: HTMLDivElement | null = null;
+  let canvas: HTMLCanvasElement | null = null;
+  let imageHits: VisioImageHit[] = [];
+  let renderedZoom = 0;
+  let renderedOnce = false;
+  /** 当前页是否仍有异步图片尚未加载完成 */
+  let imagePending = false;
+
+  let tabsEl: HTMLDivElement | null = null;
+  const tabEls: HTMLDivElement[] = [];
 
   const root = document.createElement("div");
   root.className = "openloom-fileviewer-visio";
@@ -893,19 +924,6 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
 
   const toolbar = document.createElement("div");
   toolbar.className = "openloom-fileviewer-visio-toolbar";
-
-  const pageLabel = document.createElement("span");
-  pageLabel.className = "openloom-fileviewer-visio-page";
-
-  const gotoInput = document.createElement("input");
-  gotoInput.type = "text";
-  gotoInput.inputMode = "numeric";
-  gotoInput.className = "openloom-fileviewer-visio-goto-input";
-  gotoInput.placeholder = "页码";
-  gotoInput.setAttribute("aria-label", "跳转到页码");
-  const gotoBtn = document.createElement("button");
-  gotoBtn.type = "button";
-  gotoBtn.textContent = "跳转";
 
   const zoomSelect = document.createElement("select");
   zoomSelect.setAttribute("aria-label", "缩放比例");
@@ -928,20 +946,25 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
 
   const hint = document.createElement("span");
   hint.className = "openloom-fileviewer-visio-hint";
-  hint.textContent = "← → 翻页 · 连续滚动 · 双击图片放大";
+  hint.textContent = "← → 切换页面 · 双击图片放大";
 
-  toolbar.append(pageLabel, gotoInput, gotoBtn, zoomSelect, hint);
+  toolbar.append(zoomSelect, hint);
 
   const pageLoading = createLoadingIndicator({ variant: "floating", label: "正在渲染页面…" });
 
   const scroll = document.createElement("div");
   scroll.className = "openloom-fileviewer-visio-scroll";
   scroll.style.cssText = "flex:1 1 auto;min-height:0;overflow:auto;box-sizing:border-box;";
-  root.append(toolbar, scroll);
-  host.container.appendChild(root);
-  const pageBadge = createPageBadge(root);
 
   const pages = doc.pages;
+  const tabsBar = document.createElement("div");
+  tabsBar.className = "openloom-fileviewer-visio-tabs";
+  tabsEl = tabsBar;
+
+  root.append(toolbar, scroll);
+  if (pages.length > 0) root.appendChild(tabsBar);
+  host.container.appendChild(root);
+
   if (current >= pages.length) current = 0;
 
   const warned = new Set<string>();
@@ -966,7 +989,7 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
   }
 
   function refreshPageLoading(): void {
-    setPageLoading(pendingPages.size > 0);
+    setPageLoading(imagePending);
   }
 
   function resolveImage(assetId: string): CanvasImageSource | null {
@@ -1067,11 +1090,23 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
     return null;
   }
 
-  function updateToolbar(): void {
-    pageLabel.textContent = pages.length > 0 ? `第 ${current + 1} / ${pages.length} 页` : "无页面";
-    pageBadge.update(current, pages.length);
-    gotoInput.disabled = pages.length <= 1;
-    gotoBtn.disabled = pages.length <= 1;
+  function updateTabs(): void {
+    if (!tabsEl) return;
+    for (let i = 0; i < tabEls.length; i++) {
+      const tab = tabEls[i];
+      const active = i === current;
+      if (active) tab.classList.add("is-active");
+      else tab.classList.remove("is-active");
+      tab.setAttribute("aria-selected", active ? "true" : "false");
+      tab.tabIndex = active ? 0 : -1;
+    }
+    const activeTab = tabEls[current];
+    if (activeTab && tabsEl.clientWidth > 0) {
+      const left = activeTab.offsetLeft;
+      const right = left + activeTab.offsetWidth;
+      if (left < tabsEl.scrollLeft) tabsEl.scrollLeft = left;
+      else if (right > tabsEl.scrollLeft + tabsEl.clientWidth) tabsEl.scrollLeft = right - tabsEl.clientWidth;
+    }
   }
 
   function canvasScaleFor(w: number, h: number): number {
@@ -1098,15 +1133,9 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
     if (pages.length === 0) return 1;
     if (zoomMode !== "fit") return zoomMode;
     const avail = availableSpace();
-    let maxW = 1;
-    let maxH = 1;
-    for (const p of pages) {
-      const s = pageBaseSize(p);
-      maxW = Math.max(maxW, s.w);
-      maxH = Math.max(maxH, s.h);
-    }
-    const zw = avail.w > 0 ? avail.w / maxW : Infinity;
-    const zh = avail.h > 0 ? avail.h / maxH : Infinity;
+    const s = pageBaseSize(pages[Math.max(0, Math.min(pages.length - 1, current))]);
+    const zw = avail.w > 0 ? avail.w / s.w : Infinity;
+    const zh = avail.h > 0 ? avail.h / s.h : Infinity;
     const z = Math.min(zw, zh);
     return isFinite(z) && z > 0 ? Math.min(4, Math.max(0.1, z)) : 1;
   }
@@ -1115,58 +1144,58 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
     if (zoomInitialized || pages.length === 0) return;
     const avail = availableSpace();
     if (!isMobileViewport() && !(avail.w > 0 && avail.h > 0)) return;
-    let maxW = 0;
-    let maxH = 0;
-    for (const p of pages) {
-      const s = pageBaseSize(p);
-      maxW = Math.max(maxW, s.w);
-      maxH = Math.max(maxH, s.h);
-    }
-    if (!(maxW > 0) || !(maxH > 0)) return;
+    const s = pageBaseSize(pages[Math.max(0, Math.min(pages.length - 1, current))]);
     zoomInitialized = true;
-    zoomMode = shouldDefaultFit({ width: maxW, height: maxH }, { width: avail.w, height: avail.h }) ? "fit" : 1;
+    zoomMode = shouldDefaultFit(
+      { width: s.w, height: s.h },
+      { width: avail.w, height: avail.h }
+    )
+      ? "fit"
+      : 1;
     zoomSelect.value = zoomMode === "fit" ? "fit" : "1";
   }
 
   /** 仅更新页面容器与画布的 CSS 尺寸（捏合过程中手势即时生效，不重绘像素） */
   function applyZoom(): void {
     if (pages.length === 0) return;
-    const z = currentZoom();
-    for (let i = 0; i < pageEls.length; i++) {
-      const el = pageEls[i];
-      const page = pages[i];
-      if (!el || !page) continue;
-      const base = pageBaseSize(page);
-      const cssW = Math.max(1, Math.round(base.w * z));
-      const cssH = Math.max(1, Math.round(base.h * z));
-      el.holder.style.width = `${cssW}px`;
-      el.holder.style.height = `${cssH}px`;
-      if (el.canvas) {
-        el.canvas.style.width = `${cssW}px`;
-        el.canvas.style.height = `${cssH}px`;
-      }
-    }
-  }
-
-  function renderPage(index: number): void {
-    const el = pageEls[index];
-    const page = pages[index];
-    if (!el || !page || destroyed) return;
+    const page = pages[Math.max(0, Math.min(pages.length - 1, current))];
+    if (!page) return;
     const z = currentZoom();
     const base = pageBaseSize(page);
     const cssW = Math.max(1, Math.round(base.w * z));
     const cssH = Math.max(1, Math.round(base.h * z));
-    el.holder.style.width = `${cssW}px`;
-    el.holder.style.height = `${cssH}px`;
-    let canvas = el.canvas;
+    if (holder) {
+      holder.style.width = `${cssW}px`;
+      holder.style.height = `${cssH}px`;
+    }
+    if (canvas) {
+      canvas.style.width = `${cssW}px`;
+      canvas.style.height = `${cssH}px`;
+    }
+  }
+
+  /** 只渲染当前页（类似 Visio/Excel 的页面标签，一次只显示一页） */
+  function renderCurrentPage(): void {
+    const page = pages[current];
+    if (!page || destroyed) return;
+    if (!holder) {
+      holder = document.createElement("div");
+      holder.className = "openloom-fileviewer-visio-holder";
+      scroll.appendChild(holder);
+    }
+    const z = currentZoom();
+    const base = pageBaseSize(page);
+    const cssW = Math.max(1, Math.round(base.w * z));
+    const cssH = Math.max(1, Math.round(base.h * z));
+    holder.style.width = `${cssW}px`;
+    holder.style.height = `${cssH}px`;
     let ctx: CanvasRenderingContext2D | null = null;
     if (!canvas) {
-      clearChildren(el.holder);
+      clearChildren(holder);
       const created = createScaledCanvas(cssW, cssH, { scale: canvasScaleFor(cssW, cssH) });
       canvas = created.canvas;
       ctx = created.ctx;
-      el.holder.appendChild(canvas);
-      el.canvas = canvas;
+      holder.appendChild(canvas);
     } else {
       const scale = canvasScaleFor(cssW, cssH);
       canvas.width = Math.max(1, Math.round(cssW * scale));
@@ -1178,9 +1207,9 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
       ctx.setTransform(scale, 0, 0, scale, 0, 0);
     }
     const hits: VisioImageHit[] = [];
-    el.imageHits = hits;
-    el.filled = true;
-    el.renderedZoom = z;
+    imageHits = hits;
+    renderedOnce = true;
+    renderedZoom = z;
     renderHadPending = false;
     ctx.save();
     try {
@@ -1200,19 +1229,14 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
       warnOnce("visio.render", "页面渲染失败，已显示空白页");
     }
     ctx.restore();
-    if (renderHadPending) pendingPages.add(index);
-    else pendingPages.delete(index);
+    imagePending = renderHadPending;
     refreshPageLoading();
   }
 
   function repaintStale(): void {
-    if (destroyed || pinching) return;
+    if (destroyed || pinching || pages.length === 0) return;
     const z = currentZoom();
-    for (let i = 0; i < pageEls.length; i++) {
-      const el = pageEls[i];
-      if (!el || !el.filled) continue;
-      if (Math.abs(el.renderedZoom - z) > 1e-6 || pendingPages.has(i)) renderPage(i);
-    }
+    if (!renderedOnce || Math.abs(renderedZoom - z) > 1e-6 || imagePending) renderCurrentPage();
     refreshPageLoading();
   }
 
@@ -1237,57 +1261,17 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
   function goTo(index: number): void {
     if (pages.length === 0) return;
     const next = Math.max(0, Math.min(pages.length - 1, Math.trunc(index)));
-    current = next;
-    updateToolbar();
-    const el = pageEls[next];
-    if (!el) return;
-    const paddingTop =
-      typeof getComputedStyle === "function" ? parseFloat(getComputedStyle(scroll).paddingTop) || 0 : 0;
-    scroll.scrollTop = Math.max(0, el.holder.offsetTop - paddingTop);
-    if (!el.filled) renderPage(next);
-  }
-
-  function updateCurrentPageFromScroll(): void {
-    if (pages.length === 0 || pageEls.length === 0) return;
-    let hasGeometry = false;
-    for (const p of pageEls) {
-      if (p.holder.offsetTop !== 0 || p.holder.offsetHeight !== 0) {
-        hasGeometry = true;
-        break;
-      }
-    }
-    if (!hasGeometry) return;
-    const probe = scroll.scrollTop + Math.max(1, scroll.clientHeight * 0.35);
-    let idx = 0;
-    for (let i = 0; i < pageEls.length; i++) {
-      if (pageEls[i].holder.offsetTop <= probe) idx = i;
-      else break;
-    }
-    if (idx !== current) {
-      current = idx;
-      updateToolbar();
-    }
-  }
-
-  function commitGoto(): void {
-    const raw = gotoInput.value.trim();
-    if (!raw || pages.length === 0) return;
-    const n = Number(raw);
-    if (!isFinite(n)) {
-      gotoInput.value = "";
+    if (next === current && renderedOnce) {
+      updateTabs();
       return;
     }
-    goTo(Math.round(n) - 1);
-    gotoInput.value = "";
+    current = next;
+    updateTabs();
+    scroll.scrollTop = 0;
+    scroll.scrollLeft = 0;
+    renderedOnce = false;
+    renderCurrentPage();
   }
-
-  gotoInput.addEventListener("keydown", e => {
-    if (e.key === "Enter") {
-      e.preventDefault();
-      commitGoto();
-    }
-  });
-  gotoBtn.addEventListener("click", commitGoto);
 
   function openImageAt(hit: VisioImageHit, pageIndex: number): void {
     const entry = imageEntries.get(hit.asset);
@@ -1304,27 +1288,23 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
   }
 
   const onScrollDblClick = (e: MouseEvent): void => {
-    if (destroyed || pages.length === 0) return;
+    if (destroyed || pages.length === 0 || !holder) return;
     const target = e.target as Element | null;
     if (!target || typeof target.closest !== "function") return;
-    const holder = target.closest(".openloom-fileviewer-visio-holder") as HTMLElement | null;
-    if (!holder) return;
-    const idx = Number(holder.dataset.page ?? "-1");
-    const el = pageEls[idx];
-    if (!el || el.imageHits.length === 0) return;
+    if (!target.closest(".openloom-fileviewer-visio-holder")) return;
+    if (imageHits.length === 0) return;
     const rect = holder.getBoundingClientRect();
     if (!(rect.width > 0) || !(rect.height > 0)) return;
     const x = e.clientX - rect.left;
     const y = e.clientY - rect.top;
-    for (let i = el.imageHits.length - 1; i >= 0; i--) {
-      if (pointInQuad(el.imageHits[i].points, x, y)) {
-        openImageAt(el.imageHits[i], idx);
+    for (let i = imageHits.length - 1; i >= 0; i--) {
+      if (pointInQuad(imageHits[i].points, x, y)) {
+        openImageAt(imageHits[i], current);
         return;
       }
     }
   };
   scroll.addEventListener("dblclick", onScrollDblClick);
-  scroll.addEventListener("scroll", updateCurrentPageFromScroll, { passive: true });
 
   zoomSelect.addEventListener("change", () => {
     const v = zoomSelect.value;
@@ -1362,24 +1342,9 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
   scroll.addEventListener("touchstart", onTouchStart, { passive: true });
   scroll.addEventListener("touchmove", onTouchMove, { passive: false });
 
-  /** 取锚点附近（或包含锚点）的页面容器，用于捏合缩放时定位锚点所属页面 */
-  function pageHolderAt(clientX: number, clientY: number): HTMLElement {
-    if (pageEls.length === 0) return scroll;
-    let best = pageEls[0].holder;
-    let bestDist = Infinity;
-    for (const p of pageEls) {
-      const r = p.holder.getBoundingClientRect();
-      if (!(r.width > 0) || !(r.height > 0)) continue;
-      const dx = clientX < r.left ? r.left - clientX : clientX > r.right ? clientX - r.right : 0;
-      const dy = clientY < r.top ? r.top - clientY : clientY > r.bottom ? clientY - r.bottom : 0;
-      const d = dx * dx + dy * dy;
-      if (d === 0) return p.holder;
-      if (d < bestDist) {
-        bestDist = d;
-        best = p.holder;
-      }
-    }
-    return best;
+  /** 缩放锚点容器：单页模式下即当前页 holder */
+  function pageHolderAt(): HTMLElement {
+    return holder || scroll;
   }
 
   const PINCH_MIN_ZOOM = 0.1;
@@ -1395,7 +1360,7 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
     },
     onZoom: (next, info) => {
       if (destroyed || pages.length === 0) return;
-      const anchor = pageHolderAt(info.clientX, info.clientY);
+      const anchor = pageHolderAt();
       zoomAroundContent(scroll, anchor, info.clientX, info.clientY, () => {
         zoomInitialized = true;
         zoomMode = Math.min(PINCH_MAX_ZOOM, Math.max(PINCH_MIN_ZOOM, next));
@@ -1418,7 +1383,7 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
     maxZoom: PINCH_MAX_ZOOM,
     onZoom: info => {
       if (destroyed || pages.length === 0) return;
-      const anchor = pageHolderAt(info.clientX, info.clientY);
+      const anchor = pageHolderAt();
       zoomAroundContent(scroll, anchor, info.clientX, info.clientY, () => {
         zoomInitialized = true;
         zoomMode = info.zoom;
@@ -1453,19 +1418,20 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
 
   function build(): void {
     if (destroyed) return;
-    if (io) {
-      io.disconnect();
-      io = null;
-    }
     if (frameHandle !== null && frameHandle >= 0 && typeof cancelAnimationFrame === "function") {
       cancelAnimationFrame(frameHandle);
     }
     frameHandle = null;
     clearChildren(scroll);
-    pageEls.length = 0;
-    pendingPages.clear();
+    holder = null;
+    canvas = null;
+    imageHits = [];
+    renderedOnce = false;
+    renderedZoom = 0;
+    imagePending = false;
+    clearChildren(tabsBar);
+    tabEls.length = 0;
     current = 0;
-    updateToolbar();
     if (pages.length === 0) {
       const emptyHolder = document.createElement("div");
       emptyHolder.className = "openloom-fileviewer-visio-holder openloom-fileviewer-visio-holder-empty";
@@ -1479,45 +1445,26 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
       setPageLoading(false);
       return;
     }
-    const supportsIO = typeof IntersectionObserver !== "undefined";
-    if (supportsIO) {
-      io = new IntersectionObserver(
-        entries => {
-          if (destroyed) return;
-          for (const entry of entries) {
-            if (!entry.isIntersecting) continue;
-            const idx = Number((entry.target as HTMLElement).dataset.page ?? "-1");
-            const el = pageEls[idx];
-            if (!el) continue;
-            if (!el.filled) renderPage(idx);
-            else if (!pinching && (Math.abs(el.renderedZoom - currentZoom()) > 1e-6 || pendingPages.has(idx))) {
-              renderPage(idx);
-            }
-          }
-        },
-        { root: scroll, rootMargin: "600px 0px 600px 0px" }
-      );
-    }
-    pages.forEach((_, i) => {
-      const holder = document.createElement("div");
-      holder.className = "openloom-fileviewer-visio-holder";
-      holder.dataset.page = String(i);
-      scroll.appendChild(holder);
-      pageEls.push({ holder, canvas: null, filled: false, renderedZoom: 0, imageHits: [] });
-      if (supportsIO && io) io.observe(holder);
+    pages.forEach((page, i) => {
+      const tab = document.createElement("div");
+      tab.className = "openloom-fileviewer-visio-tab";
+      tab.setAttribute("role", "tab");
+      tab.setAttribute("aria-label", page.name || `Page-${i + 1}`);
+      tab.textContent = page.name || `Page-${i + 1}`;
+      tab.addEventListener("click", () => {
+        if (!destroyed) goTo(i);
+      });
+      tabEls.push(tab);
+      tabsBar.appendChild(tab);
     });
+    updateTabs();
     initDefaultZoom();
     applyZoom();
-    if (supportsIO) renderPage(0);
-    else pageEls.forEach((_, i) => renderPage(i));
+    renderCurrentPage();
     refreshPageLoading();
   }
 
   function cleanup(): void {
-    if (io) {
-      io.disconnect();
-      io = null;
-    }
     if (ro) {
       ro.disconnect();
       ro = null;
@@ -1528,7 +1475,6 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
     }
     scroll.removeEventListener("touchstart", onTouchStart);
     scroll.removeEventListener("touchmove", onTouchMove);
-    scroll.removeEventListener("scroll", updateCurrentPageFromScroll);
     scroll.removeEventListener("dblclick", onScrollDblClick);
     detachPinch();
     detachWheelZoom();
@@ -1543,10 +1489,12 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
     }
     pendingImgs.length = 0;
     imageEntries.clear();
-    pendingPages.clear();
-    pageEls.length = 0;
+    imageHits = [];
+    tabEls.length = 0;
+    tabsEl = null;
+    holder = null;
+    canvas = null;
     pageLoading.destroy();
-    pageBadge.destroy();
   }
 
   return {

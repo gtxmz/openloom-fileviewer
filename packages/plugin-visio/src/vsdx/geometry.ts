@@ -183,7 +183,7 @@ function appendEllipticalArcTo(
   const rhs: number[] = [];
   for (const [u, v] of pts) {
     mat.push([-2 * u, -2 * v, 1]);
-    rhs.push(-(u * u + v * invR2 * v * v));
+    rhs.push(-(u * u + (v * v) * invR2));
   }
   const sol = solve3(mat, rhs);
   if (!sol) return false;
@@ -536,6 +536,7 @@ function buildGeometrySection(sec: RawSection, width: number, height: number): G
   const isSplineRow = (t: string): boolean => t === "SplineStart" || t === "SplineKnot" || t === "RelSplineKnot";
 
   for (const row of sec.rows) {
+    if (row.del) continue;
     const type = (row.t ?? row.name ?? "").trim();
     if (!type) continue;
     if (spline && !isSplineRow(type)) flushSpline();

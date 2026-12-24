@@ -28,7 +28,7 @@ function parseRawParagraphs(content: string): RawParagraph[] {
   let cpIx = "0";
   let pos = 0;
   let sawPp = false;
-  const tagRe = /<(pp|cp)\b([^>]*?)(\/?)>/gi;
+  const tagRe = /<(pp|cp|tp)\b([^>]*?)(\/?)>/gi;
   let m: RegExpExecArray | null;
   let leading = true;
 
@@ -64,7 +64,7 @@ function parseRawParagraphs(content: string): RawParagraph[] {
         paras.push({ ix: ix ?? String(paras.length), pieces: [], hasMarker: true });
       }
       leading = false;
-    } else {
+    } else if (kind === "cp") {
       cpIx = ix ?? "0";
     }
     pos = m.index + m[0].length;
@@ -72,6 +72,38 @@ function parseRawParagraphs(content: string): RawParagraph[] {
   const tail = content.slice(pos);
   if (tail) pushText(decodeEntitiesLite(tail));
   return paras.filter(p => p.hasMarker || p.pieces.length > 0);
+}
+
+function resolveCharFace(rt: SheetRuntime, cpIx: string, cellName: string): string | undefined {
+  const v = rt.getRowCellValue("Character", cpIx, cellName);
+  if (typeof v === "string") {
+    const t = v.trim();
+    if (!t) return undefined;
+    if (/^\d+$/.test(t)) {
+      const idx = parseInt(t, 10);
+      return rt.doc.faceNames[idx];
+    }
+    return t;
+  }
+  if (typeof v === "number" && isFinite(v)) {
+    const idx = Math.round(v);
+    if (idx >= 0 && idx < rt.doc.faceNames.length) return rt.doc.faceNames[idx];
+  }
+  return undefined;
+}
+
+function quoteFace(name: string): string {
+  const t = name.trim().replace(/^["']|["']$/g, "");
+  return /^[A-Za-z0-9_-]+$/.test(t) ? t : `"${t.replace(/"/g, "")}"`;
+}
+
+function faceStack(text: string, latin: string | undefined, asian: string | undefined): string {
+  const hasCjk = /[\u2E80-\u9FFF\uF900-\uFAFF\u3000-\u303F\uFF00-\uFFEF]/.test(text);
+  const primary = hasCjk ? asian ?? latin : latin ?? asian;
+  const secondary = hasCjk ? latin : asian;
+  if (!primary) return cssFontFamily("Calibri");
+  if (!secondary || secondary.toLowerCase() === primary.toLowerCase()) return cssFontFamily(primary);
+  return `${quoteFace(primary)}, ${cssFontFamily(secondary)}`;
 }
 
 function buildRun(rt: SheetRuntime, text: string, cpIx: string): VisioTextRun {
@@ -84,18 +116,20 @@ function buildRun(rt: SheetRuntime, text: string, cpIx: string): VisioTextRun {
   if (typeof colorTransCell === "number") {
     trans = colorTransCell > 1 ? Math.min(1, colorTransCell / 100) : Math.max(0, Math.min(1, colorTransCell));
   }
-  const fontIdx = Math.round(rt.rowNum("Character", cpIx, "Font", 0));
-  const faceName = rt.doc.faceNames[fontIdx] ?? rt.doc.faceNames[0] ?? "Calibri";
+  const latinFace = resolveCharFace(rt, cpIx, "Font");
+  const asianFace = resolveCharFace(rt, cpIx, "AsianFont");
   const run: VisioTextRun = {
     text,
-    fontFamily: cssFontFamily(faceName || "Calibri"),
+    fontFamily: faceStack(text, latinFace, asianFace),
     fontSize,
     color: withAlpha(colorRaw, 1 - trans)
   };
   if (style & 1) run.bold = true;
   if (style & 2) run.italic = true;
   if (style & 4) run.underline = true;
-  if (style & 16) run.strike = true;
+  // 删除线由 Character 行的 Strikethru 单元格表示（如常见模板 Style=17 仅为加粗+样式位，
+  // 并不表示删除线）；只在 Strikethru 非零时启用。
+  if (rt.rowNum("Character", cpIx, "Strikethru", 0) !== 0) run.strike = true;
   const pos = Math.round(rt.rowNum("Character", cpIx, "Pos", 0));
   if (pos === 1) run.baseline = "super";
   else if (pos === 2) run.baseline = "sub";

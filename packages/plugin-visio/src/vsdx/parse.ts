@@ -165,6 +165,7 @@ function cloneSheet(sheet: RawSheet): RawSheet {
         t: row.t,
         ix: row.ix,
         name: row.name,
+        del: row.del,
         cells: cloneCells(row.cells)
       }))
     }))
@@ -198,6 +199,11 @@ function mergeSection(target: RawSection, src: RawSection): void {
       match = target.rows.find(r => r.name === row.name && r.ix === undefined);
     } else if (row.t !== undefined) {
       match = target.rows.find(r => r.t === row.t && r.ix === undefined && r.name === undefined);
+    }
+    // 实例中 Del='1' 的继承行表示删除母版对应行（如 1D 连接线覆盖几何后的多余 LineTo 行）
+    if (row.del) {
+      if (match) target.rows.splice(target.rows.indexOf(match), 1);
+      continue;
     }
     if (match) {
       mergeRow(match, row);
@@ -449,8 +455,11 @@ function buildFill(rt: SheetRuntime): VisioFill | undefined {
   const pattern = rt.num("FillPattern", 1);
   if (pattern === 0) return undefined;
   const gradRows: RawRow[] = [];
-  for (const sec of rt.findSections("FillGradient", "fill")) {
-    for (const row of sec.rows) gradRows.push(row);
+  // FillGradient 节在样式表（如 Theme 样式）中常作为模板存在，只有显式启用渐变时才采用
+  if (rt.bool("FillGradientEnabled", false)) {
+    for (const sec of rt.findSections("FillGradient", "fill")) {
+      for (const row of sec.rows) gradRows.push(row);
+    }
   }
   if (gradRows.length >= 2) {
     const stops: Array<{ pos: number; color: string }> = [];
@@ -565,7 +574,9 @@ function shapeLocalMatrix(rt: SheetRuntime, glue?: GlueEnds): Mat {
   const height = rt.num("Height", 0);
   const flipX = rt.bool("FlipX", false);
   const flipY = rt.bool("FlipY", false);
-  if (is1DShape(rt)) {
+  const hasPin = rt.hasOwnCell("PinX") || rt.hasOwnCell("PinY");
+  if (is1DShape(rt) && !hasPin) {
+    // 缺少 Pin 缓存时，用 1D 端点推导位置、朝向与长度（本地 x 轴从 Begin 指向 End）
     const bx = glue?.begin ? glue.begin[0] : rt.num("BeginX", NaN);
     const by = glue?.begin ? glue.begin[1] : rt.num("BeginY", NaN);
     const ex = glue?.end ? glue.end[0] : rt.num("EndX", NaN);
@@ -575,7 +586,6 @@ function shapeLocalMatrix(rt: SheetRuntime, glue?: GlueEnds): Mat {
       const dy = ey - by;
       const len = Math.sqrt(dx * dx + dy * dy);
       if (len > 1e-9) {
-        // 1D 形状由两端点决定位置、朝向与长度；本地 x 轴从 Begin 指向 End
         const angle = -Math.atan2(dy, dx);
         const locPinX = rt.numOpt("LocPinX") ?? len / 2;
         const locPinY = rt.numOpt("LocPinY") ?? height / 2;

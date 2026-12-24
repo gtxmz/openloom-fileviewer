@@ -22,6 +22,7 @@ export interface RawRow {
   t?: string;
   ix?: string;
   name?: string;
+  del?: boolean;
   cells: Record<string, RawCell>;
 }
 
@@ -79,13 +80,13 @@ export function parseRawSheet(el: XmlElement): RawSheet {
           const n = sc.attr("N");
           if (n) sec.cells[n] = parseCellEl(sc);
         } else if (sc.local === "Row") {
-          if ((sc.attr("Del") ?? "").trim() === "1") continue;
           const row: RawRow = {
             t: sc.attr("T"),
             ix: sc.attr("IX"),
             name: sc.attr("N"),
             cells: {}
           };
+          if ((sc.attr("Del") ?? "").trim() === "1") row.del = true;
           for (const rc of sc.children) {
             if (rc.local === "Cell") {
               const n = rc.attr("N");
@@ -352,7 +353,13 @@ function isPlaceholderText(s: string | undefined): boolean {
 
 function isUsableCell(cell: RawCell | undefined): boolean {
   if (!cell) return false;
-  return !isPlaceholderText(cell.v) || !isPlaceholderText(cell.f);
+  if (!isPlaceholderText(cell.v)) return true;
+  const f = cell.f?.trim() ?? "";
+  if (!f || isPlaceholderText(f)) return false;
+  // V='Themed' + THEMEVAL(...) 是样式表的主题占位，没有缓存值时不可直接采用，应继续沿样式链继承
+  const u = f.toUpperCase();
+  if (u.indexOf("THEMEVAL(") === 0 && u.lastIndexOf(")") === u.length - 1) return false;
+  return true;
 }
 
 function parseLiteralValue(v: string | undefined): FormulaValue | undefined {
@@ -652,14 +659,6 @@ export class SheetRuntime {
 
   color(name: string, cat?: "line" | "fill" | "text", fallback?: string): string | undefined {
     const cell = this.lookupCell(name, cat);
-    if (!cell) return fallback;
-    const f = cell.f?.trim() ?? "";
-    const tm = /^\s*(?:GUARD\s*\(\s*)?THEMEVAL\s*\(\s*(-?\d+)?\s*\)\s*\)?\s*$/i.exec(f);
-    if (tm) {
-      const idx = tm[1] !== undefined ? parseInt(tm[1], 10) : 0;
-      const ctx: ColorResolveContext = { palette: this.doc.palette, theme: this.doc.theme };
-      return parseColorValue("THEMEVAL(" + idx + ")", ctx) ?? fallback;
-    }
     return this.colorFromCell(cell, fallback);
   }
 
@@ -667,10 +666,16 @@ export class SheetRuntime {
     if (!cell) return fallback;
     const ctx: ColorResolveContext = { palette: this.doc.palette, theme: this.doc.theme };
     const f = cell.f?.trim() ?? "";
-    const tm = /^\s*(?:GUARD\s*\(\s*)?THEMEVAL\s*\(\s*(-?\d+)?\s*\)\s*\)?\s*$/i.exec(f);
-    if (tm) {
-      const idx = tm[1] !== undefined ? parseInt(tm[1], 10) : 0;
-      return themeColorByIndex(idx, this.doc.theme);
+    // THEMEVAL("Slot", fallback) 的缓存值通常写在 V 中；V 不可用时才尝试公式里的回退值
+    if (isPlaceholderText(cell.v)) {
+      const named = /^\s*(?:GUARD\s*\(\s*)?THEMEVAL\s*\(\s*"([^"]+)"\s*,\s*([^)]+)\)\s*\)?\s*$/i.exec(f);
+      if (named) {
+        const fb = parseColorValue(named[2].trim(), ctx);
+        if (fb) return fb;
+      }
+      const indexed = /^\s*(?:GUARD\s*\(\s*)?THEMEVAL\s*\(\s*(-?\d+)\s*\)\s*\)?\s*$/i.exec(f);
+      if (indexed) return themeColorByIndex(parseInt(indexed[1], 10), this.doc.theme);
+      return fallback;
     }
     const v = this.evalCell(cell);
     if (typeof v === "number") {
@@ -707,6 +712,7 @@ export class SheetRuntime {
       for (const sec of sheet.sections) {
         if (sec.n !== sectionName) continue;
         for (const row of sec.rows) {
+          if (row.del) continue;
           if ((row.ix ?? "0") === rowIx) {
             const c = row.cells[cellName];
             if (c && isUsableCell(c)) return c;
@@ -719,6 +725,7 @@ export class SheetRuntime {
       for (const sec of sheet.sections) {
         if (sec.n !== sectionName) continue;
         for (const row of sec.rows) {
+          if (row.del) continue;
           if ((row.ix ?? "0") === "0") {
             const c = row.cells[cellName];
             if (c && isUsableCell(c)) return c;

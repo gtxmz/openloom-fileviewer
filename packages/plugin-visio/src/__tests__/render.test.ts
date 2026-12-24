@@ -10,6 +10,7 @@ interface Rec {
   strokes: number;
   paths: number;
   fillRects: string[];
+  bgRects: Array<{ x: number; y: number; w: number; h: number; style: string }>;
 }
 
 function makeCtx(rec: Rec): CanvasRenderingContext2D {
@@ -44,8 +45,9 @@ function makeCtx(rec: Rec): CanvasRenderingContext2D {
     stroke() {
       rec.strokes++;
     },
-    fillRect() {
+    fillRect(x: number, y: number, w: number, h: number) {
       rec.fillRects.push(fillStyle);
+      rec.bgRects.push({ x, y, w, h, style: fillStyle });
     },
     clearRect() {},
     setLineDash() {},
@@ -150,7 +152,7 @@ describe("visio 渲染器", () => {
   let rec: Rec;
 
   beforeEach(() => {
-    rec = { fillTexts: [], fills: 0, strokes: 0, paths: 0, fillRects: [] };
+    rec = { fillTexts: [], fills: 0, strokes: 0, paths: 0, fillRects: [], bgRects: [] };
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function () {
       return makeCtx(rec) as unknown as CanvasRenderingContext2D;
     } as never);
@@ -170,13 +172,69 @@ describe("visio 渲染器", () => {
     renderer.render();
 
     expect(container.querySelectorAll(".openloom-fileviewer-visio")).toHaveLength(1);
-    expect(container.querySelector(".openloom-fileviewer-visio-page")?.textContent).toContain("1 / 1");
     expect(container.querySelector(".openloom-fileviewer-visio-holder canvas")).toBeTruthy();
-    expect(container.querySelector(".openloom-fileviewer-visio-goto-input")).toBeTruthy();
     expect(container.querySelector(".openloom-fileviewer-visio-toolbar select")).toBeTruthy();
+    // 底部页签（类似 Excel 工作表标签）而不是连续多页滚动
+    const tabs = container.querySelectorAll(".openloom-fileviewer-visio-tab");
+    expect(tabs).toHaveLength(1);
+    expect(tabs[0].textContent).toBe("Page-1");
+    expect(tabs[0].classList.contains("is-active")).toBe(true);
+    expect(container.querySelectorAll(".openloom-fileviewer-visio-holder")).toHaveLength(1);
+    expect(container.querySelector(".openloom-fileviewer-visio-page")).toBeFalsy();
+    expect(container.querySelector(".openloom-fileviewer-visio-goto-input")).toBeFalsy();
     expect(rec.fills).toBeGreaterThanOrEqual(1);
     expect(rec.strokes).toBeGreaterThanOrEqual(1);
     expect(rec.fillTexts).toContain("Hello Visio");
+  });
+
+  it("多页文档通过底部页签切换，只渲染当前页", () => {
+    const doc = makeDoc();
+    const first = doc.pages[0];
+    const second = JSON.parse(JSON.stringify(first)) as typeof first;
+    second.name = "流程页";
+    second.commands = [
+      {
+        op: "text",
+        matrix: [1, 0, 0, 1, 0, 0],
+        width: 200,
+        height: 60,
+        verticalAlign: "top",
+        margins: { top: 2, right: 2, bottom: 2, left: 2 },
+        paragraphs: [
+          {
+            align: "left",
+            bullet: false,
+            indLeft: 0,
+            indFirst: 0,
+            indRight: 0,
+            spaceBefore: 0,
+            spaceAfter: 0,
+            lineHeight: 1,
+            runs: [{ text: "Second Page", fontFamily: "sans-serif", fontSize: 12, color: "#000000" }]
+          }
+        ]
+      }
+    ];
+    doc.pages.push(second);
+    doc.pageCount = 2;
+    const { host } = makeHost(container);
+    const renderer = createVisioRenderer(doc, host);
+    renderer.render();
+
+    const tabs = Array.from(container.querySelectorAll<HTMLElement>(".openloom-fileviewer-visio-tab"));
+    expect(tabs.map(t => t.textContent)).toEqual(["Page-1", "流程页"]);
+    expect(tabs[0].classList.contains("is-active")).toBe(true);
+    expect(container.querySelectorAll(".openloom-fileviewer-visio-holder")).toHaveLength(1);
+    expect(rec.fillTexts).toContain("Hello Visio");
+    expect(rec.fillTexts).not.toContain("Second Page");
+
+    tabs[1].click();
+    const after = Array.from(container.querySelectorAll<HTMLElement>(".openloom-fileviewer-visio-tab"));
+    expect(after[0].classList.contains("is-active")).toBe(false);
+    expect(after[1].classList.contains("is-active")).toBe(true);
+    expect(after[1].getAttribute("aria-selected")).toBe("true");
+    expect(container.querySelectorAll(".openloom-fileviewer-visio-holder")).toHaveLength(1);
+    expect(rec.fillTexts).toContain("Second Page");
   });
 
   it("文本块背景色填充与多种箭头样式绘制", () => {
@@ -224,9 +282,42 @@ describe("visio 渲染器", () => {
     const renderer = createVisioRenderer(doc, host);
     renderer.render();
     expect(rec.fillRects).toContain("rgba(255,255,0,0.5)");
+    // 背景只贴合文字宽高，不铺满 120×40 的文本框（避免遮住经过文本框的连线）
+    const bg = rec.bgRects.find(r => r.style === "rgba(255,255,0,0.5)");
+    expect(bg).toBeTruthy();
+    if (bg) {
+      expect(bg.w).toBeCloseTo(16, 3);
+      expect(bg.h).toBeCloseTo(14.4, 3);
+      expect(bg.w).toBeLessThan(120);
+      expect(bg.h).toBeLessThan(40);
+    }
     // 端点箭头（5 stealth、7 空心菱形）会额外产生填充/描边
     expect(rec.fills).toBeGreaterThanOrEqual(1);
     expect(rec.strokes).toBeGreaterThanOrEqual(2);
+  });
+
+  it("闭合路径不绘制端点箭头", () => {
+    const doc = makeDoc();
+    doc.pages[0].commands = [
+      {
+        op: "path",
+        cmds: [
+          { c: "M", x: 10, y: 10 },
+          { c: "L", x: 100, y: 10 },
+          { c: "L", x: 100, y: 100 },
+          { c: "L", x: 10, y: 100 },
+          { c: "L", x: 10, y: 10 }
+        ],
+        fill: { kind: "solid", color: "#FFFFFF" },
+        stroke: { color: "#000000", width: 2, endArrow: 4, beginArrow: 4 }
+      }
+    ];
+    const { host } = makeHost(container);
+    const renderer = createVisioRenderer(doc, host);
+    renderer.render();
+    // 仅一次填充与一次描边；闭合形状继承的箭头不得额外产生绘制
+    expect(rec.fills).toBe(1);
+    expect(rec.strokes).toBe(1);
   });
 
   it("旧版占位提示替代画布并展示 notice 文案", () => {
