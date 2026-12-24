@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-notebook",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "OpenLoom FileViewer 笔记本插件：交互式笔记本只读预览",
   "type": "module",
   "license": "Apache-2.0",

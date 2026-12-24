@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-epub",
-  "version": "0.0.3",
+  "version": "0.0.4",
   "description": "OpenLoom FileViewer 电子书插件：EPUB 电子书只读预览",
   "type": "module",
   "license": "Apache-2.0",
