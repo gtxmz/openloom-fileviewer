@@ -582,37 +582,63 @@ readSource → sniffContainer（ZIP / OLE2 / 加密检测）→ PluginRegistry.r
 
 ## 版本日志
 
-### 0.0.3 · 2026-12-22（当前版本）
+### 0.0.4 · 2026-12-24（当前版本）
 
 **新增功能**
 
-- 新增 13 个格式插件包：`plugin-email`（eml 邮件：MIME、正文安全展示与 cid 内嵌图片、附件列表）、`plugin-notebook`（ipynb 笔记本：Markdown / 代码高亮单元格与输出）、`plugin-media`（mp3 / wav / ogg / opus / flac / m4a / aac / weba / mp4 / m4v / webm / mov / ogv 音视频播放）、`plugin-ofd`（OFD 版式文档）、`plugin-xps`（xps / oxps）、`plugin-sqlite`（sqlite / sqlite3 / db / s3db 纯 JS 只读表浏览）、`plugin-odf`（odt / ods / odp）、`plugin-epub`（epub 电子书）、`plugin-binary`（exe / dll / so / dylib / wasm / class 等可执行与字节码头信息，只读不执行）、`plugin-font`（ttf / otf / woff 元数据与字符预览）、`plugin-diagram`（drawio / dio / xmind / excalidraw / bpmn 多页 Canvas 渲染）、`plugin-mesh`（obj / stl / gltf / glb WebGL 交互渲染）、`plugin-dicom`（dcm / dicom 医疗影像标签与像素只读预览，支持窗宽窗位与帧切换）。
 - 新增 Visio 插件 `plugin-visio`：vsdx / vsdm / vssx / vssm / vstx / vstm 绘图文档解析 + Canvas 多页渲染，支持 ShapeSheet 公式求值与样式表继承、母版 / 实例继承与缩放、几何节全部行类型（直线 / 弧线 / 椭圆 / 椭圆弧 / 贝塞尔 / Polyline / NURBS / 样条）、1D 连接线与 Connects glue、富文本排版与文本块背景色、主题色、渐变 / 虚线 / 箭头 / 阴影、嵌入图片（含 EMF / WMF / PICT / TIFF / BMP）与 OLE 预览图提取、背景页与图层可见性；旧版二进制 vsd / vss / vst 族仅识别并提示另存为 .vsdx。
 - 新增 CAD 插件 `plugin-cad`：dxf / dwg 二维图纸只读预览，自研 DXF 文本组码解析（图层 / 线型 / 块与 INSERT 展开、常见二维实体、编码回退与 `\U+XXXX` 转义）与 DWG R13–R2018 二进制解析（AC18 / AC21 容器解压、类节、句柄页、位流对象、字符串流、图层 / 线型 / 块表与常用二维实体含 HATCH / DIMENSION；更高未知版本按 R2018 兼容尝试，失败或加密返回空文档并提示）；按 VPORT 视图扭转角还原图纸方向；单画布 WebGL 绘制并带 Canvas2D 回退，支持视口裁剪、按颜色 / 线宽 / 虚线合批、缩放工具栏（适应窗口 / 50%–800% 预设）、滚轮 50% 等比步进且无缩放上限、拖动平移与双指捏合；图元上限 500000。
-- 新增聚合包 `@open-loom.com/fileviewer-full`：一次安装即含 core、element 与全部 21 个格式插件包；主入口导入即注册 `<openloom-fileviewer>` 并保持按格式懒加载，`/all` 子入口导出全部插件对象与 `ALL_PLUGINS`。
+- 新增 DICOM 插件 `plugin-dicom`：dcm / dicom 医疗影像标签与像素只读预览，解析 DICOM 标签元数据与像素（Explicit / Implicit VR、Deflated、RLE、封装 JPEG Baseline 8 位），Canvas 灰度 / 彩色渲染，支持帧切换、窗宽窗位调节与元数据面板。
 - xlsb 自研解析：在表格插件中从零实现 BIFF12（Excel 二进制工作簿）解析器，不引入第三方重型库；支持共享字符串与富文本、样式、公式（普通 / 共享 / 数组、ptg 解码、跨表与外部表引用、定义名称、1904 日期系统，共用公式引擎求值）、布局、条件格式与差分样式、数据验证、批注，接入虚拟滚动表格渲染器。
-- 图片插件新增 PSD 与 TGA 解码（PSD 支持 8/16 位 RGB / 灰度 / CMYK 合成图（未压缩、PackBits 与 ZIP 含/不含预测压缩），TGA 支持未压缩与 RLE 真彩 / 灰度 / 颜色表）。
-- Office 文档新增宏 / 模板 / 放映变体支持：xlsm / xltx / xltm、pptm / potm / potx / ppsx / pps、docm / dotx / dotm；PDF 插件支持 PDF 兼容的 `.ai`。
-- 文本预览新增 CMake、Terraform (HCL)、Protobuf、GraphQL、Nix、Zig、Solidity、Assembly 语法高亮及对应 Markdown 代码块语言别名；`.gitignore` / `.dockerignore` 等忽略文件按 INI 高亮。
-- 新增根目录静态使用文档页 `index.html`。
-- 新增隐藏页控制：PPTX / PPT / ODP 默认显示全部页面（含隐藏页），支持 core 选项 `hideHiddenPages: true`（`open()` 可单次覆盖）与 element `hide-hidden-pages` 属性按需隐藏；pptx 识别 `p:sld show="0"`、ppt 识别 `SSSlideInfoAtom` 隐藏位、odp 识别 drawing-page 样式 `presentation:visibility="hidden"`；playground 两个演示页顶栏提供「仅显示未隐藏页面」开关，内置样本同步加入隐藏页。
+- 图片插件新增 PSD ZIP 压缩合成图解码：解压 zlib 流并还原行预测（无预测 / 行内 / 行间 / 混合预测）。
+- 图表插件新增 BPMN 2.0 流程图支持：BPMNDI 布局、池 / 泳道、事件、任务、网关、子流程、注释、数据对象与连线；模型新增椭圆 / 菱形 / 符号图元及标签样式渲染。
+- 新增文档超链接安全确认：点击文档内超链接先弹出自绘确认框，确认后再打开，拦截不安全协议。
+- 新增演示文稿隐藏页控制：PPTX / PPT / ODP 默认显示全部页面（含隐藏页），支持 core 选项 `hideHiddenPages: true`（`open()` 可单次覆盖）与 element `hide-hidden-pages` 属性按需隐藏；pptx 识别 `p:sld show="0"`、ppt 识别 `SSSlideInfoAtom` 隐藏位、odp 识别 drawing-page 样式 `presentation:visibility="hidden"`；playground 两个演示页顶栏提供「仅显示未隐藏页面」开关，内置样本同步加入隐藏页。
+- 大文件按需区间读取（稀疏模式）：core 新增 HTTP Range / Blob 分片随机访问源、ZIP 稀疏索引与资产按需加载（`AssetStore.load`），viewer / worker / 各插件接入稀疏上下文，按需读取媒体条目并延迟加载图片资源。
+- PC 端 Ctrl+滚轮缩放统一：PDF / Word / PPT / OFD / XPS / 图表 / 图片与图片灯箱支持按住 Ctrl + 滚轮缩放预览内容（阻止浏览器整页缩放），每次滚动按 10 个百分点步进（如 80% → 90%）并以光标位置为锚点；OFD 原 Ctrl+滚轮预设档位跳转同步改为 10% 步进，图片与灯箱普通滚轮仍保持原有平滑缩放。
+- 幻灯片音视频播放与延迟资源加载：pptx 解析登记音视频资产及 MIME，渲染器新增原生播放器覆盖层（隐藏下载入口、逐页加载提示、缩放变换同步），图片与媒体资产支持延迟按需加载。
+- Word 图表矢量输出与样式还原：core 新增 `paintChartSvg` 矢量输出，完善图表样式解析与绘制（数据标签、图例符号、渐变线条、Y 轴刻度与上限、饼图与散点等），Word 渲染器改用 SVG 绘制内嵌图表并重构图片节点渲染，docx 解析支持图表色彩变换与调色板变体。
 
 **修复与改进**
 
 - Word 渲染与交互改进：修正单倍行高系数（1.2 → 1.3）解决分页位置偏差；已填充页面启用 `filter: opacity(0.999)` 灰度抗锯齿，消除 Windows ClearType 亚像素文字边缘彩边；新增双击页间间隙隐藏 / 显示页边距空白（隐藏时只保留正文区并以 4px 细线分隔、随缩放同步裁剪，支持聚焦后按 Enter / 空格，间隙光标为上下相向双箭头）；表格跨页按单元格内容行带确定切分位置，避免整行粗暴拆断；表格内首段段前距计入行高，修正行高计算与公文样式排版。
+- Word 文档排版与公文样式修复：支持字符缩放、字间距、垂直偏移、制表位、PAGE 域、VML 线条、beforeLines / afterLines 等段落格式；修正 DOC 的 FKP 表位置与 PICF 尺寸偏移，完善 Word 默认样式与超链接样式回退，优化分页、段间距折叠与页眉页脚页码替换。
 - Visio 插件完善 VSDX 解析与渲染：支持母版继承 Del 行删除、THEMEVAL 占位与缓存值回退，修正 1D 形状定位与渐变启用判定，文本按中英文字体栈与 Strikethru 判定渲染，优化箭头、路径与页面渲染；支持矩阵升级为一级。
+- PPT 修复幻灯片表格边框、项目符号颜色与渐变渲染样式：无样式表格不再注入默认网格线与表头底色；支持段落项目符号颜色（`a:buClr`），修正 Wingdings 项目符号映射；渐变线条与渐变文本按有效色标取色。
 - core 滚轮缩放工具新增等比步进模式 `stepMode: "multiplicative"`（放大乘、缩小除，默认 additive 10% 步进保持不变），供 CAD 等需要各缩放倍数下步感一致的插件使用。
 - 多页文档统一为 Word 式连续滚动视图：PDF / PPT / OFD / XPS / ODP / 多页图表改为多页连续排布、纵向原生滚动翻页；双指缩放期间只更新画布显示尺寸不重绘，手势结束后重绘恢复清晰，大幅提升移动端缩放跟手度；纵向滑动不再触发翻页或被外层页面接管，横向边缘手势仍被拦截避免误触返回。PDF / PPT / OFD / XPS / ODP 工具栏去掉上一页 / 下一页按钮（PC 与移动端一致），改由连续滚动、键盘、页码输入与缩放下拉操作，窄屏工具栏收紧为单行。
-- PC 端 Ctrl+滚轮缩放统一：PDF / Word / PPT / OFD / XPS / 图表 / 图片与图片灯箱支持按住 Ctrl + 滚轮缩放预览内容（阻止浏览器整页缩放），每次滚动按 10 个百分点步进（如 80% → 90%）并以光标位置为锚点；OFD 原 Ctrl+滚轮预设档位跳转同步改为 10% 步进，图片与灯箱普通滚轮仍保持原有平滑缩放。
-- 移动端预览体验优化：默认隐藏各预览工具栏（core `mobileToolbar: true` / element `mobile-toolbar` 属性可开启），隐藏时多页文件在预览区左下角显示页码角标；移动端控件尺寸缩小；支持双指捏合缩放预览内容而不缩放整页；修复 PDF / PPT 移动端横向滑动翻页失效（放大后横向拖动平移内容不翻页）。
+- 移动端预览体验优化：默认隐藏各预览工具栏（core `mobileToolbar: true` / element `mobile-toolbar` 属性可开启），隐藏时多页文件在预览区左下角显示页码角标；移动端控件尺寸缩小（窄屏按钮高度 34px → 30px、粗指针 38px → 32px，滚动容器补充 `touch-action: pan-x pan-y`）；支持双指捏合缩放预览内容而不缩放整页；修复 PDF / PPT 移动端横向滑动翻页失效（放大后横向拖动平移内容不翻页）。
 - 调整 `.xlsb` 识别：element 容器探测识别 `xl/workbook.bin` 并返回 `xlsb`，压缩包插件对 xlsb 让位，由表格插件自研 BIFF12 解析器接管预览。
+- 字体预览字号调整为 32px，对齐 8px 像素网格，使常见缩放比例下保持整数设备像素清晰显示。
+- DICOM / Visio / CAD 插件接入 element 与聚合包：element 增加 `mobile-toolbar` 属性与 BPMN 格式声明并按格式懒加载新插件，`@open-loom.com/fileviewer-full` 由 18 个扩展为全部 21 个格式插件包。
+- 移除 13 个新增格式插件 `vite.worker.config.ts` 中多余的 `inlineDynamicImports` 配置，worker 产物构建方式与其余插件保持一致。
+
+**工程与文档**
+
+- playground 新增 BPMN / DICOM 样本与格式分组调整、隐藏页开关、URL 打开与样式调整；新增 xlsb 与 CAD（DXF / R2000 DWG）合成样本及生成脚本，样本生成脚本覆盖范围同步更新。
+- README、`docs/support-matrix.md` 与各插件 README 同步 Visio / CAD / DICOM、移动端交互、稀疏读取与文件大小限额等说明。
+
+### 0.0.3 · 2026-12-22
+
+**新增功能**
+
+- 新增 12 个格式插件包：`plugin-email`（eml 邮件：MIME、正文安全展示与 cid 内嵌图片、附件列表）、`plugin-notebook`（ipynb 笔记本：Markdown / 代码高亮单元格与输出）、`plugin-media`（mp3 / wav / ogg / opus / flac / m4a / aac / weba / mp4 / m4v / webm / mov / ogv 音视频播放）、`plugin-ofd`（OFD 版式文档）、`plugin-xps`（xps / oxps）、`plugin-sqlite`（sqlite / sqlite3 / db / s3db 纯 JS 只读表浏览）、`plugin-odf`（odt / ods / odp）、`plugin-epub`（epub 电子书）、`plugin-binary`（exe / dll / so / dylib / wasm / class 等可执行与字节码头信息，只读不执行）、`plugin-font`（ttf / otf / woff 元数据与字符预览）、`plugin-diagram`（drawio / dio / xmind / excalidraw 多页 Canvas 渲染）、`plugin-mesh`（obj / stl / gltf / glb WebGL 交互渲染）。
+- 新增聚合包 `@open-loom.com/fileviewer-full`：一次安装即含 core、element 与全部 18 个格式插件包；主入口导入即注册 `<openloom-fileviewer>` 并保持按格式懒加载，`/all` 子入口导出全部插件对象与 `ALL_PLUGINS`。
+- 图片插件新增 PSD 与 TGA 解码（PSD 支持 8/16 位 RGB / 灰度 / CMYK 合成图，TGA 支持未压缩与 RLE 真彩 / 灰度 / 颜色表）。
+- Office 文档新增宏 / 模板 / 放映变体支持：xlsm / xltx / xltm、pptm / potm / potx / ppsx / pps、docm / dotx / dotm；PDF 插件支持 PDF 兼容的 `.ai`。
+- 文本预览新增 CMake、Terraform (HCL)、Protobuf、GraphQL、Nix、Zig、Solidity、Assembly 语法高亮及对应 Markdown 代码块语言别名；`.gitignore` / `.dockerignore` 等忽略文件按 INI 高亮。
+- 新增根目录静态使用文档页 `index.html`。
+
+**修复与改进**
+
+- 修正 `.xlsb` 识别：不再由表格插件解析，改由压缩包插件按 ZIP 目录树浏览并提示暂不支持直接预览。
 - 调整压缩包插件格式探测权重（ZIP 容器 90），ODF / EPUB / OFD / XPS 等专用 ZIP 容器格式优先由对应插件接管。
-- element 容器探测新增 ZIP 容器细类识别（ODF / EPUB / OFD / XPS），并接入 13 个新增插件、Visio / CAD 插件与 Office 变体扩展名。
+- element 容器探测新增 ZIP 容器细类识别（ODF / EPUB / OFD / XPS），并接入 12 个新增插件与 Office 变体扩展名。
 - `pnpm pack:all` 打包前自动将所有子包 `package.json` 的版本号同步为根 `package.json` 的版本（升级版本只需改根一处）。
 
 **工程与文档**
 
-- playground 适配全部新增格式与内置样本，改为顶栏 + 样本下拉 + 格式弹层布局；新增 13 个格式的样本生成脚本（含 BPMN 与 DICOM 合成样本）及 CAD 合成样本（DXF / R2000 DWG）。
+- playground 适配全部新增格式与内置样本，改为顶栏 + 样本下拉 + 格式弹层布局；新增 12 个格式的样本生成脚本。
 - README、`docs/support-matrix.md`（新增插件支持矩阵与移动端适配表）及各插件 README 同步更新。
 
 ### 0.0.2 · 2026-12-21
