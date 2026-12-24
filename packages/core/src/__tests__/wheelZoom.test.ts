@@ -27,6 +27,14 @@ describe("stepWheelZoom", () => {
     expect(stepWheelZoom(0.633, 1, 0.1, 4)).toBe(0.73);
   });
 
+  it("等比步进在高倍率下仍保持 50% 倍率且缩放互逆", () => {
+    expect(stepWheelZoom(1, 1, 0.1, 64, 0.5, "multiplicative")).toBe(1.5);
+    expect(stepWheelZoom(20, 1, 0.1, 64, 0.5, "multiplicative")).toBe(30);
+    expect(stepWheelZoom(30, -1, 0.1, 64, 0.5, "multiplicative")).toBe(20);
+    expect(stepWheelZoom(0.1, -1, 0.1, 64, 0.5, "multiplicative")).toBe(0.1);
+    expect(stepWheelZoom(64, 1, 0.1, 64, 0.5, "multiplicative")).toBe(64);
+  });
+
   it("夹取到最小与最大缩放比例", () => {
     expect(stepWheelZoom(0.15, -1, 0.1, 4)).toBe(0.1);
     expect(stepWheelZoom(3.95, 1, 0.1, 4)).toBe(4);
@@ -92,6 +100,53 @@ describe("attachCtrlWheelZoom", () => {
     expect(zero.defaultPrevented).toBe(false);
     expect(onZoom).not.toHaveBeenCalled();
 
+    detach();
+  });
+
+  it("requireCtrl 为 false 时直接响应普通滚轮并阻止页面滚动", () => {
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    const onZoom = vi.fn();
+    const detach = attachCtrlWheelZoom({
+      target,
+      requireCtrl: false,
+      getZoom: () => 1,
+      minZoom: 0.1,
+      maxZoom: 4,
+      step: 0.5,
+      onZoom
+    });
+
+    const up = wheelEv(-100);
+    target.dispatchEvent(up);
+    expect(up.defaultPrevented).toBe(true);
+    expect(onZoom).toHaveBeenCalledTimes(1);
+    expect(onZoom.mock.calls[0][0]).toMatchObject({ zoom: 1.5, direction: 1 });
+
+    const down = wheelEv(100, { ctrlKey: true });
+    target.dispatchEvent(down);
+    expect(down.defaultPrevented).toBe(true);
+    expect(onZoom.mock.calls[1][0]).toMatchObject({ zoom: 0.5, direction: -1 });
+
+    detach();
+  });
+
+  it("stepMode 为 multiplicative 时按倍率缩放", () => {
+    const target = document.createElement("div");
+    document.body.appendChild(target);
+    const onZoom = vi.fn();
+    const detach = attachCtrlWheelZoom({
+      target,
+      requireCtrl: false,
+      getZoom: () => 2,
+      minZoom: 0.1,
+      maxZoom: 64,
+      step: 0.5,
+      stepMode: "multiplicative",
+      onZoom
+    });
+    target.dispatchEvent(wheelEv(-100));
+    expect(onZoom.mock.calls[0][0]).toMatchObject({ zoom: 3, direction: 1 });
     detach();
   });
 

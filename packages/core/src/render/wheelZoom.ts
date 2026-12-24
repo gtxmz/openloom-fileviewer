@@ -5,6 +5,8 @@
 
 export const WHEEL_ZOOM_STEP = 0.1;
 
+export type WheelZoomStepMode = "additive" | "multiplicative";
+
 export interface CtrlWheelZoomInfo {
   /** 本次滚动后的目标缩放比例 */
   zoom: number;
@@ -24,8 +26,12 @@ export interface CtrlWheelZoomOptions {
   getZoom: () => number;
   minZoom: number;
   maxZoom: number;
-  /** 每次滚动增减的缩放比例（绝对值，默认 0.1 即 10 个百分点） */
+  /** 每次滚动增减的缩放比例（默认 0.1；additive 为百分点，multiplicative 为倍率增量） */
   step?: number;
+  /** 步进方式：additive 加减固定值（默认），multiplicative 按倍率等比缩放以保证各倍数下步感一致 */
+  stepMode?: WheelZoomStepMode;
+  /** 是否必须按住 Ctrl 才触发缩放，默认 true；设为 false 时直接响应滚轮 */
+  requireCtrl?: boolean;
   /** 请求把内容缩放到目标比例；调用方负责锚点定位与重绘 */
   onZoom: (info: CtrlWheelZoomInfo) => void;
 }
@@ -36,10 +42,17 @@ export function stepWheelZoom(
   direction: 1 | -1,
   minZoom: number,
   maxZoom: number,
-  step: number = WHEEL_ZOOM_STEP
+  step: number = WHEEL_ZOOM_STEP,
+  stepMode: WheelZoomStepMode = "additive"
 ): number {
-  const delta = direction > 0 ? step : -step;
-  const next = Math.round((currentZoom + delta) * 100) / 100;
+  let next: number;
+  if (stepMode === "multiplicative") {
+    const ratio = 1 + step;
+    next = Math.round((direction > 0 ? currentZoom * ratio : currentZoom / ratio) * 1000) / 1000;
+  } else {
+    const delta = direction > 0 ? step : -step;
+    next = Math.round((currentZoom + delta) * 100) / 100;
+  }
   return Math.min(maxZoom, Math.max(minZoom, next));
 }
 
@@ -47,13 +60,15 @@ export function stepWheelZoom(
 export function attachCtrlWheelZoom(options: CtrlWheelZoomOptions): () => void {
   const { target } = options;
   const step = options.step ?? WHEEL_ZOOM_STEP;
+  const stepMode = options.stepMode ?? "additive";
   const onWheel = (e: WheelEvent): void => {
-    if (!e.ctrlKey || e.deltaY === 0) return;
+    if (options.requireCtrl !== false && !e.ctrlKey) return;
+    if (e.deltaY === 0) return;
     if (options.enabled && !options.enabled()) return;
     if (e.cancelable) e.preventDefault();
     const direction: 1 | -1 = e.deltaY < 0 ? 1 : -1;
     const current = options.getZoom();
-    const zoom = stepWheelZoom(current, direction, options.minZoom, options.maxZoom, step);
+    const zoom = stepWheelZoom(current, direction, options.minZoom, options.maxZoom, step, stepMode);
     if (!(Math.abs(zoom - current) > 1e-6)) return;
     options.onZoom({ zoom, direction, clientX: e.clientX, clientY: e.clientY });
   };
