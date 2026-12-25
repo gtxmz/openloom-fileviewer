@@ -392,6 +392,25 @@ describe("parsePdf 内容流操作符", () => {
     expect(scaled.matrix).toEqual([1, 0, 0, 1, 0, 400]);
   });
 
+  it("缩放文本矩阵下 TD / T* 的平移按文本空间缩放", () => {
+    const pdf = buildPdf([
+      "<< /Type /Catalog /Pages 2 0 R >>",
+      "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 400] /Resources << /Font << /F1 5 0 R >> >> >>",
+      "<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>",
+      streamObj("", "BT /F1 480 Tf 0.05 0 0 0.05 86 348 Tm (s) Tj 240 0 TD (u) Tj 500 TL T* (p) Tj ET"),
+      "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>"
+    ]);
+    const { doc } = parse(pdf);
+    const texts = cmdsOf(doc, 0, "text");
+    expect(texts).toHaveLength(3);
+    // TD 240 在 0.05 缩放后位移 12
+    expect(texts[1].matrix[4]).toBeCloseTo(98, 2);
+    expect(texts[1].matrix[5]).toBeCloseTo(348, 2);
+    // T* 按 leading 500 在缩放后下移 25
+    expect(texts[2].matrix[4]).toBeCloseTo(98, 2);
+    expect(texts[2].matrix[5]).toBeCloseTo(323, 2);
+  });
+
   it("不可见渲染模式（Tr 3/7）不产生文字绘制", () => {
     const pdf = buildPdf([
       "<< /Type /Catalog /Pages 2 0 R >>",

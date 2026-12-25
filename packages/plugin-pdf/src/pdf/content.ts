@@ -601,8 +601,8 @@ export class PdfContentInterpreter {
         cursor += (g.width * s.fontSize + s.charSpace + (g.isSpace ? s.wordSpace : 0)) * s.hScale;
       }
     }
-    // 更新文本矩阵（行进方向沿文本空间 x 轴）
-    this.tm = mulMat([1, 0, 0, 1, cursor, 0], this.tm);
+    // 更新文本矩阵（行进方向沿文本行空间 x 轴，平移量受文本矩阵缩放约束）
+    this.tm = mulMat(this.tm, [1, 0, 0, 1, cursor, 0]);
     if (glyphs.length === 0) return;
     if (s.renderMode === 3 || s.renderMode === 7) return;
     const mode = s.renderMode >= 4 ? s.renderMode - 4 : s.renderMode;
@@ -928,7 +928,7 @@ export class PdfContentInterpreter {
       case "Td": {
         const tx = n(0);
         const ty = n(1);
-        this.tlm = mulMat([1, 0, 0, 1, tx, ty], this.tlm);
+        this.tlm = mulMat(this.tlm, [1, 0, 0, 1, tx, ty]);
         this.tm = this.tlm.slice() as PdfMatrix;
         break;
       }
@@ -936,7 +936,7 @@ export class PdfContentInterpreter {
         s.leading = -n(1);
         const tx = n(0);
         const ty = n(1);
-        this.tlm = mulMat([1, 0, 0, 1, tx, ty], this.tlm);
+        this.tlm = mulMat(this.tlm, [1, 0, 0, 1, tx, ty]);
         this.tm = this.tlm.slice() as PdfMatrix;
         break;
       }
@@ -947,7 +947,7 @@ export class PdfContentInterpreter {
         break;
       }
       case "T*": {
-        this.tlm = mulMat([1, 0, 0, 1, 0, -s.leading], this.tlm);
+        this.tlm = mulMat(this.tlm, [1, 0, 0, 1, 0, -s.leading]);
         this.tm = this.tlm.slice() as PdfMatrix;
         break;
       }
@@ -955,7 +955,7 @@ export class PdfContentInterpreter {
         this.showText(a.slice(0, 1));
         break;
       case "'": {
-        this.tlm = mulMat([1, 0, 0, 1, 0, -s.leading], this.tlm);
+        this.tlm = mulMat(this.tlm, [1, 0, 0, 1, 0, -s.leading]);
         this.tm = this.tlm.slice() as PdfMatrix;
         this.showText(a.slice(0, 1));
         break;
@@ -963,7 +963,7 @@ export class PdfContentInterpreter {
       case '"': {
         s.wordSpace = n(0);
         s.charSpace = n(1);
-        this.tlm = mulMat([1, 0, 0, 1, 0, -s.leading], this.tlm);
+        this.tlm = mulMat(this.tlm, [1, 0, 0, 1, 0, -s.leading]);
         this.tm = this.tlm.slice() as PdfMatrix;
         this.showText([a[2]]);
         break;
