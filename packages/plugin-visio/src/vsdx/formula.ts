@@ -140,6 +140,169 @@ function tokenize(src: string): Token[] | null {
 const INVALID_MARK = Symbol("invalid");
 type EvalValue = FormulaValue | typeof INVALID_MARK | undefined;
 
+const OLE_EPOCH_UTC = Date.UTC(1899, 11, 30);
+const DAY_MS = 86400000;
+const MONTH_NAMES = [
+  "January",
+  "February",
+  "March",
+  "April",
+  "May",
+  "June",
+  "July",
+  "August",
+  "September",
+  "October",
+  "November",
+  "December"
+];
+const MONTH_NAMES_SHORT = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+const DAY_NAMES = ["Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"];
+
+function pad2(v: number): string {
+  return v < 10 ? "0" + v : String(v);
+}
+
+function buildOleDate(y: number, mo: number, d: number, hh: number, mi: number, ss: number): number | undefined {
+  const ms = Date.UTC(y, mo - 1, d);
+  if (!isFinite(ms)) return undefined;
+  const days = Math.floor((ms - OLE_EPOCH_UTC) / DAY_MS);
+  return days + (hh * 3600 + mi * 60 + ss) / 86400;
+}
+
+/** 解析 ISO 日期字符串（YYYY-MM-DD / M/D/YYYY 及可选的本地时间部分）为 OLE 日期序列号 */
+export function parseDateLikeNumber(input: string): number | undefined {
+  const s = input.trim();
+  if (!s) return undefined;
+  const iso = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?/.exec(s);
+  if (iso) {
+    const mo = parseInt(iso[2], 10);
+    const d = parseInt(iso[3], 10);
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return undefined;
+    return buildOleDate(
+      parseInt(iso[1], 10),
+      mo,
+      d,
+      parseInt(iso[4] ?? "0", 10),
+      parseInt(iso[5] ?? "0", 10),
+      parseInt(iso[6] ?? "0", 10) + parseFloat("0." + (iso[7] ?? "0"))
+    );
+  }
+  const us = /^(\d{1,2})\/(\d{1,2})\/(\d{4})(?:[T\s]+(\d{1,2}):(\d{2})(?::(\d{2})(?:\.(\d+))?)?)?/.exec(s);
+  if (us) {
+    const mo = parseInt(us[1], 10);
+    const d = parseInt(us[2], 10);
+    if (mo < 1 || mo > 12 || d < 1 || d > 31) return undefined;
+    return buildOleDate(
+      parseInt(us[3], 10),
+      mo,
+      d,
+      parseInt(us[4] ?? "0", 10),
+      parseInt(us[5] ?? "0", 10),
+      parseInt(us[6] ?? "0", 10) + parseFloat("0." + (us[7] ?? "0"))
+    );
+  }
+  return undefined;
+}
+
+function nowOle(): number {
+  const d = new Date();
+  const days = Math.floor(
+    (Date.UTC(d.getFullYear(), d.getMonth(), d.getDate()) - OLE_EPOCH_UTC) / DAY_MS
+  );
+  const secs = d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds() + d.getMilliseconds() / 1000;
+  return days + secs / 86400;
+}
+
+/** 判断 Visio 格式掩码是否为日期/时间掩码（如 {{yyyy年M月}}、{{M/d}}） */
+export function isDateFormatMask(fmt: string): boolean {
+  if (!fmt) return false;
+  if (/^general$/i.test(fmt.trim())) return false;
+  const stripped = fmt
+    .replace(/"[^"]*"/g, "")
+    .replace(/'[^']*'/g, "")
+    .replace(/\\./g, "")
+    .replace(/\{\{|\}\}/g, "");
+  return /[yMdhnHs]/.test(stripped);
+}
+
+/** 按 Visio 日期掩码格式化 OLE 日期序列号；非日期格式返回 undefined */
+export function formatDateValue(serial: number, fmt: string): string | undefined {
+  if (!isFinite(serial) || !fmt) return undefined;
+  const totalSec = Math.round(serial * 86400);
+  const days = Math.floor(totalSec / 86400);
+  const rem = totalSec - days * 86400;
+  const dt = new Date(OLE_EPOCH_UTC + days * DAY_MS);
+  const year = dt.getUTCFullYear();
+  const month = dt.getUTCMonth() + 1;
+  const day = dt.getUTCDate();
+  const weekday = dt.getUTCDay();
+  const hour = Math.floor(rem / 3600);
+  const minute = Math.floor((rem % 3600) / 60);
+  const second = rem % 60;
+  const hasDatePart = /[yYdD]/.test(fmt);
+  let out = "";
+  let i = 0;
+  let sawHour = false;
+  while (i < fmt.length) {
+    const ch = fmt[i];
+    if (ch === "\\" && i + 1 < fmt.length) {
+      out += fmt[i + 1];
+      i += 2;
+      continue;
+    }
+    if (ch === "'" || ch === '"') {
+      const end = fmt.indexOf(ch, i + 1);
+      if (end < 0) {
+        i++;
+        continue;
+      }
+      out += fmt.slice(i + 1, end);
+      i = end + 1;
+      continue;
+    }
+    if (ch === "{" || ch === "}") {
+      i++;
+      continue;
+    }
+    if (/[A-Za-z]/.test(ch)) {
+      let j = i + 1;
+      while (j < fmt.length && fmt[j] === ch) j++;
+      const n = j - i;
+      const lc = ch.toLowerCase();
+      if (lc === "y") {
+        out += n <= 2 ? pad2(year % 100) : String(year).padStart(4, "0");
+      } else if (lc === "m") {
+        if (sawHour && !hasDatePart) {
+          out += n >= 2 ? pad2(minute) : String(minute);
+        } else if (n >= 4) out += MONTH_NAMES[month - 1];
+        else if (n === 3) out += MONTH_NAMES_SHORT[month - 1];
+        else if (n === 2) out += pad2(month);
+        else out += String(month);
+      } else if (lc === "d") {
+        if (n >= 4) out += DAY_NAMES[weekday];
+        else if (n === 3) out += DAY_NAMES[weekday].slice(0, 3);
+        else if (n === 2) out += pad2(day);
+        else out += String(day);
+      } else if (lc === "h") {
+        sawHour = true;
+        out += n >= 2 ? pad2(hour) : String(hour);
+      } else if (lc === "n") {
+        out += n >= 2 ? pad2(minute) : String(minute);
+      } else if (lc === "s") {
+        out += n >= 2 ? pad2(second) : String(second);
+      } else {
+        out += fmt.slice(i, j);
+      }
+      i = j;
+      continue;
+    }
+    out += ch;
+    i++;
+  }
+  return out;
+}
+
 function toNum(v: EvalValue): number | undefined {
   if (typeof v === "number") return isFinite(v) ? v : undefined;
   if (typeof v === "boolean") return v ? 1 : 0;
@@ -147,7 +310,8 @@ function toNum(v: EvalValue): number | undefined {
     const s = v.trim();
     if (!s) return undefined;
     const num = Number(s);
-    return isFinite(num) ? num : undefined;
+    if (isFinite(num)) return num;
+    return parseDateLikeNumber(s);
   }
   return undefined;
 }
@@ -467,6 +631,26 @@ class Parser {
       if (name === "TRUE") return true;
       if (name === "FALSE") return false;
       if (name === "PI") return Math.PI;
+      if (name === "NOW") return nowOle();
+      if (name === "TODAY") return Math.floor(nowOle());
+      if (name === "DATEVALUE") {
+        const a = args[0];
+        if (a === undefined || a === INVALID_MARK) return INVALID_MARK;
+        if (typeof a === "number") return isFinite(a) ? Math.floor(a) : INVALID_MARK;
+        if (typeof a === "string") {
+          const n = parseDateLikeNumber(a);
+          return n === undefined ? INVALID_MARK : Math.floor(n);
+        }
+        return INVALID_MARK;
+      }
+      if (name === "DATE") {
+        const y = this.argNum(args, 0);
+        const mo = this.argNum(args, 1);
+        const d = this.argNum(args, 2);
+        if (y === undefined || mo === undefined || d === undefined) return INVALID_MARK;
+        const v = buildOleDate(y, mo, d, 0, 0, 0);
+        return v === undefined ? INVALID_MARK : v;
+      }
       if (name === "MIN") {
         let best: number | undefined;
         for (const a of args) {
@@ -563,8 +747,9 @@ class Parser {
         }
       }
       if (name === "ATAN2") {
-        const x = this.argNum(args, 0);
-        const y = this.argNum(args, 1);
+        // Visio 写法为 ATAN2(y, x)（如组 Angle = ATAN2(EndY-BeginY, EndX-BeginX)）
+        const y = this.argNum(args, 0);
+        const x = this.argNum(args, 1);
         return x === undefined || y === undefined ? INVALID_MARK : Math.atan2(y, x);
       }
       if (name === "DEG") {
@@ -919,6 +1104,10 @@ class Parser {
         const n = this.argNum(args, 0);
         const fmt = args[1] === undefined || args[1] === INVALID_MARK ? undefined : this.strOf(args[1]);
         if (n === undefined || fmt === undefined) return INVALID_MARK;
+        if (isDateFormatMask(fmt)) {
+          const formattedDate = formatDateValue(n, fmt);
+          return formattedDate === undefined ? INVALID_MARK : formattedDate;
+        }
         const formatted = formatNumberText(n, fmt);
         return formatted === undefined ? INVALID_MARK : formatted;
       }

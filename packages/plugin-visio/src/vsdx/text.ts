@@ -1,6 +1,7 @@
 /** Visio 形状文本解析：<Text> 混合内容 → 段落 + 富文本 runs（结合 Character/Paragraph 节与样式继承） */
 import { cssFontFamily } from "@open-loom.com/fileviewer-core";
 import type { VisioParagraph, VisioTextRun } from "../model";
+import { formatDateValue, isDateFormatMask, parseDateLikeNumber } from "./formula";
 import { withAlpha } from "./color";
 import { decodeEntitiesLite } from "./xml";
 import type { SheetRuntime } from "./sheet";
@@ -8,6 +9,7 @@ import type { SheetRuntime } from "./sheet";
 interface RawPiece {
   cpIx: string;
   text: string;
+  fieldIx?: string;
 }
 
 interface RawParagraph {
@@ -26,9 +28,10 @@ function attrOf(attrs: string, name: string): string | undefined {
 function parseRawParagraphs(content: string): RawParagraph[] {
   const paras: RawParagraph[] = [{ pieces: [], hasMarker: false }];
   let cpIx = "0";
+  let fieldIx: string | undefined;
   let pos = 0;
   let sawPp = false;
-  const tagRe = /<(pp|cp|tp)\b([^>]*?)(\/?)>/gi;
+  const tagRe = /<\/(?:pp|cp|tp|fld)\s*>|<(pp|cp|tp|fld)\b([^>]*?)(\/?)>/gi;
   let m: RegExpExecArray | null;
   let leading = true;
 
@@ -40,19 +43,27 @@ function parseRawParagraphs(content: string): RawParagraph[] {
       leading = false;
     }
     const prev = cur.pieces.length > 0 ? cur.pieces[cur.pieces.length - 1] : undefined;
-    if (prev && prev.cpIx === cpIx) {
+    if (prev && prev.cpIx === cpIx && prev.fieldIx === fieldIx) {
       prev.text += txt;
     } else {
-      cur.pieces.push({ cpIx, text: txt });
+      cur.pieces.push(fieldIx !== undefined ? { cpIx, text: txt, fieldIx } : { cpIx, text: txt });
     }
   };
 
   while ((m = tagRe.exec(content))) {
     const before = content.slice(pos, m.index);
     if (before) pushText(decodeEntitiesLite(before));
+    pos = m.index + m[0].length;
+    const closing = /^<\s*\/\s*([A-Za-z]+)/.exec(m[0]);
+    if (closing) {
+      if (closing[1].toLowerCase() === "fld") fieldIx = undefined;
+      continue;
+    }
+    if (!m[1]) continue;
     const kind = m[1].toLowerCase();
     const attrs = m[2] ?? "";
     const ix = attrOf(attrs, "IX");
+    const selfClosing = m[3] === "/";
     if (kind === "pp") {
       sawPp = true;
       const cur = paras[paras.length - 1];
@@ -66,12 +77,35 @@ function parseRawParagraphs(content: string): RawParagraph[] {
       leading = false;
     } else if (kind === "cp") {
       cpIx = ix ?? "0";
+    } else if (kind === "fld") {
+      fieldIx = selfClosing ? undefined : ix ?? "0";
     }
-    pos = m.index + m[0].length;
   }
   const tail = content.slice(pos);
   if (tail) pushText(decodeEntitiesLite(tail));
   return paras.filter(p => p.hasMarker || p.pieces.length > 0);
+}
+
+/** 求值 Field 行（Value + Format），失败时回退缓存文本 */
+function resolveFieldText(rt: SheetRuntime, fieldIx: string, cached: string): string {
+  const value = rt.getRowCellValue("Field", fieldIx, "Value");
+  if (value === undefined) return cached;
+  let serial: number | undefined;
+  if (typeof value === "number" && isFinite(value)) {
+    serial = value;
+  } else if (typeof value === "string") {
+    const num = parseDateLikeNumber(value);
+    if (num === undefined) return value;
+    serial = num;
+  }
+  if (serial === undefined) return cached;
+  const fmtRaw = rt.getRowCellValue("Field", fieldIx, "Format");
+  const fmt = typeof fmtRaw === "string" ? fmtRaw.trim() : "";
+  if (fmt && isDateFormatMask(fmt)) {
+    const formatted = formatDateValue(serial, fmt);
+    if (formatted !== undefined) return formatted;
+  }
+  return cached;
 }
 
 function resolveCharFace(rt: SheetRuntime, cpIx: string, cellName: string): string | undefined {
@@ -145,7 +179,7 @@ export function parseShapeText(rt: SheetRuntime, rawXml: string): VisioParagraph
   let hasAnyText = false;
   for (const p of rawParas) {
     for (const piece of p.pieces) {
-      if (piece.text.length > 0) hasAnyText = true;
+      if (piece.fieldIx !== undefined || piece.text.length > 0) hasAnyText = true;
     }
   }
   if (!hasAnyText) return undefined;
@@ -159,7 +193,9 @@ export function parseShapeText(rt: SheetRuntime, rawXml: string): VisioParagraph
       runs.push(buildRun(rt, "", "0"));
     } else {
       for (const piece of rp.pieces) {
-        runs.push(buildRun(rt, piece.text, piece.cpIx));
+        const text =
+          piece.fieldIx !== undefined ? resolveFieldText(rt, piece.fieldIx, piece.text) : piece.text;
+        runs.push(buildRun(rt, text, piece.cpIx));
       }
     }
     if (runs.length === 0) runs.push(buildRun(rt, "", "0"));
@@ -172,15 +208,16 @@ export function parseShapeText(rt: SheetRuntime, rawXml: string): VisioParagraph
     const indRight = rt.rowNum("Paragraph", rowIx, "IndRight", 0) * 96;
     const spaceBefore = rt.rowNum("Paragraph", rowIx, "SpBefore", 0) * 96;
     const spaceAfter = rt.rowNum("Paragraph", rowIx, "SpAfter", 0) * 96;
-    const spLine = rt.rowNum("Paragraph", rowIx, "SpLine", -1);
-    let lineHeight = 1;
+    const spLine = rt.rowNum("Paragraph", rowIx, "SpLine", -1.2);
     const baseSize = runs[0]?.fontSize ?? 16;
+    // lineHeight 为相对字号的倍数（Visio 默认 120% 行距）
+    let lineHeight = 1.2;
     if (spLine < 0) {
-      lineHeight = -spLine > 0.05 ? -spLine : 1;
+      lineHeight = -spLine > 0.05 ? -spLine : 1.2;
     } else if (spLine > 0) {
-      lineHeight = (spLine * 96) / (baseSize * 1.2);
+      lineHeight = (spLine * 96) / baseSize;
     }
-    if (!isFinite(lineHeight) || lineHeight <= 0.1) lineHeight = 1;
+    if (!isFinite(lineHeight) || lineHeight <= 0.1) lineHeight = 1.2;
     lineHeight = Math.max(0.5, Math.min(5, lineHeight));
 
     let bullet = false;

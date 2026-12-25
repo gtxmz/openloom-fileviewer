@@ -404,7 +404,7 @@
 |---|---|---|
 | 格式识别 | 一级 | ZIP 容器含 `visio/document.xml`（或 `visio/` 部件）权重 100；CFB 容器含 `VisioDocument` 流权重 100（旧版 VSD 族）；扩展名兜底权重 1；加密与损坏输入分别抛 `ENCRYPTED` / `CORRUPT` |
 | 旧版二进制 | 三级（占位 + 提示） | `.vsd` / `.vss` / `.vst` 族仅识别 CFB 结构并返回占位模型，渲染器展示「请在 Visio 中另存为 .vsdx」提示 |
-| 文档结构 | 一级 | 读取 `visio/document.xml`（Colors / StyleSheets / DocumentSettings / FaceNames / DocumentSheet）、`pages.xml` 与页面部件、母版（`masters.xml` 与 MasterContents）、主题（`theme*.xml` DrawingML 配色）、`docProps/core.xml` 标题与作者 |
+| 文档结构 | 一级 | 读取 `visio/document.xml`（Colors / StyleSheets / DocumentSettings / FaceNames / DocumentSheet）、`pages.xml` 与页面部件、母版（`masters.xml` 与 MasterContents）、主题（`theme*.xml` DrawingML 配色）、`windows.xml` 与 `pages.xml` 中的保存视图（活动页、ViewScale、ViewCenterX/Y，用于初始页签、缩放与视口定位，回退 TopPage）、`docProps/core.xml` 标题与作者 |
 | ShapeSheet 与样式 | 一级 | 形状本地单元格 + 样式表继承链（LineStyle / FillStyle / TextStyle 及其父链）+ 文档默认样式；内置公式求值器覆盖数值单位、字符串、比较、逻辑、算术、数学 / 文本 / 类型判断 / 格式化（TEXT / FIXED）/ 颜色（RGB）/ 几何辅助（POLYLINE / NURBS）/ SETATREF · GETVAL 等函数与 THEMEVAL，未覆盖函数回退缓存值 V |
 | 几何 | 一级 | 支持 MoveTo / LineTo / RelMoveTo / RelLineTo / ArcTo / EllipticalArcTo / Ellipse / CubBezTo / QuadBezTo / RelCubBezTo / RelQuadBezTo；PolylineTo 按点列精确输出，NURBSTo 按节点 / 控制点 / 权重 de Boor 求值采样，SplineStart / SplineKnot / SplineEnd 按 Catmull-Rom 经过点生成贝塞尔段；1D 连接线按 Begin / End 端点与角度变换定位，支持页面 `Connects` glue（连接点 `Connections.Xn` 解算，两轮迭代处理级联粘附） |
 | 母版与分组 | 一级 | 实例形状合并母版根与子形状（按 MasterShape / ID 匹配），递归组合变换与翻转，实例缩放与局部坐标系重映射 |

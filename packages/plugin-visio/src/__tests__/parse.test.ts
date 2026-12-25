@@ -150,6 +150,63 @@ describe("visio 格式识别与解析", () => {
     }
   });
 
+  it("优先读取 windows.xml 绘图窗口保存的活动页、缩放与视口中心", async () => {
+    const windowsXml = `<?xml version="1.0" encoding="UTF-8"?>
+<Windows xmlns="http://schemas.microsoft.com/office/visio/2012/main" ClientWidth="1280" ClientHeight="720">
+  <Window ID="1" WindowType="Stencil" ViewScale="2" ViewCenterX="4" ViewCenterY="4"/>
+  <Window ID="0" WindowType="Drawing" Page="0" ViewScale="0.98" ViewCenterX="2" ViewCenterY="3"/>
+</Windows>`;
+    const doc = await parseVisio(
+      toBuf(minimalVsdx({ "visio/windows.xml": windowsXml })),
+      makeCtx()
+    );
+    expect(doc.initialView).toEqual({
+      pageIndex: 0,
+      zoom: 0.98,
+      centerX: 2 * 96,
+      centerY: (11 - 3) * 96
+    });
+  });
+
+  it("无 windows.xml 时回退到 Page 元素上的视图属性并定位活动页", async () => {
+    const pagesXml = `<?xml version="1.0" encoding="UTF-8"?>
+<Pages xmlns="http://schemas.microsoft.com/office/visio/2012/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <Page ID="0" NameU="Page-1">
+    <PageSheet><Cell N="PageWidth" V="8.5"/><Cell N="PageHeight" V="11"/></PageSheet>
+    <Rel r:id="rId1"/>
+  </Page>
+  <Page ID="1" NameU="Page-2" ViewScale="2" ViewCenterX="4" ViewCenterY="6">
+    <PageSheet><Cell N="PageWidth" V="8"/><Cell N="PageHeight" V="10"/></PageSheet>
+    <Rel r:id="rId1"/>
+  </Page>
+</Pages>`;
+    const z = buildZip({
+      "visio/document.xml": DOCUMENT_XML.replace('TopPage="0"', 'TopPage="1"'),
+      "visio/pages/pages.xml": pagesXml,
+      "visio/pages/_rels/pages.xml.rels": PAGES_RELS,
+      "visio/pages/page1.xml": PAGE_XML
+    });
+    const doc = await parseVisio(toBuf(z), makeCtx());
+    expect(doc.initialView).toEqual({
+      pageIndex: 1,
+      zoom: 2,
+      centerX: 4 * 96,
+      centerY: (10 - 6) * 96
+    });
+  });
+
+  it("无效或越界的视图值被忽略", async () => {
+    const windowsXml = `<?xml version="1.0" encoding="UTF-8"?>
+<Windows xmlns="http://schemas.microsoft.com/office/visio/2012/main">
+  <Window ID="0" WindowType="Drawing" Page="0" ViewScale="0" ViewCenterX="99" ViewCenterY="99"/>
+</Windows>`;
+    const doc = await parseVisio(
+      toBuf(minimalVsdx({ "visio/windows.xml": windowsXml })),
+      makeCtx()
+    );
+    expect(doc.initialView).toBeUndefined();
+  });
+
   it("旧版 VSD（CFB）识别并返回另存提示", async () => {
     const cfb = buildCfb([{ name: "VisioDocument", data: new Uint8Array(64) }]);
     const ctx = makeCtx({ format: "vsd" });
@@ -550,5 +607,195 @@ describe("visio 格式识别与解析", () => {
     const fills = doc.pages[0].commands.filter(c => c.op === "path").map(c => (c.fill && c.fill.kind === "solid" ? c.fill.color : ""));
     expect(fills).toContain("#EEEEEE");
     expect(fills).toContain("#123456");
+  });
+
+  it("解析 <fld> 字段占位内的缓存文本并丢弃字段标签", async () => {
+    const page = `<?xml version="1.0" encoding="UTF-8"?>
+<PageContents xmlns="http://schemas.microsoft.com/office/visio/2012/main">
+  <Shapes>
+    <Shape ID="1" Type="Shape">
+      <Cell N="PinX" V="2"/><Cell N="PinY" V="2"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/>
+      <Text><cp IX="0"/><fld IX="0">10/17</fld>\r\n</Text>
+      <Section N="Character"><Row IX="0"><Cell N="Size" V="0.1667"/></Row></Section>
+      <Section N="Paragraph"><Row IX="0"><Cell N="HorzAlign" V="1"/></Row></Section>
+    </Shape>
+    <Shape ID="2" Type="Shape">
+      <Cell N="PinX" V="5"/><Cell N="PinY" V="2"/><Cell N="Width" V="2"/><Cell N="Height" V="1"/>
+      <Text><cp IX="0"/><fld IX="0">2月</fld><fld IX="0">2025年</fld></Text>
+    </Shape>
+  </Shapes>
+</PageContents>`;
+    const zip = minimalVsdx({ "visio/pages/page1.xml": page });
+    const doc = await parseVisio(toBuf(zip), makeCtx());
+    const texts = doc.pages[0].commands.filter(c => c.op === "text");
+    expect(texts).toHaveLength(2);
+    if (texts[0].op === "text" && texts[1].op === "text") {
+      const t0 = texts[0].paragraphs.map(p => p.runs.map(r => r.text).join("")).join("");
+      const t1 = texts[1].paragraphs.map(p => p.runs.map(r => r.text).join("")).join("");
+      expect(t0).toContain("10/17");
+      expect(t0).not.toContain("fld");
+      expect(t1).toBe("2月2025年");
+    }
+  });
+
+  it("1D 组端点与 Width 一致时按端点定向，不沿用母版过期的 90° Angle", async () => {
+    const mastersXml = `<?xml version="1.0" encoding="UTF-8"?>
+<Masters xmlns="http://schemas.microsoft.com/office/visio/2012/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships">
+  <Master ID="6" NameU="Block timeline"><Rel r:id="rId1"/></Master>
+</Masters>`;
+    const mastersRels = `<?xml version="1.0" encoding="UTF-8"?>
+<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">
+  <Relationship Id="rId1" Type="http://schemas.microsoft.com/office/visio/2012/relationships/master" Target="master1.xml"/>
+</Relationships>`;
+    const masterXml = `<?xml version="1.0" encoding="UTF-8"?>
+<MasterContents xmlns="http://schemas.microsoft.com/office/visio/2012/main">
+  <Shapes>
+    <Shape ID="1" Type="Group">
+      <Cell N="PinX" V="1"/><Cell N="PinY" V="1"/>
+      <Cell N="Width" V="1"/><Cell N="Height" V="0.2"/>
+      <Cell N="Angle" V="1.5707963267948966"/>
+      <Cell N="BeginX" V="0"/><Cell N="BeginY" V="1"/><Cell N="EndX" V="1"/><Cell N="EndY" V="1"/>
+      <Cell N="FillForegnd" V="#00B0F0"/><Cell N="FillPattern" V="1"/>
+      <Section N="Geometry" IX="0">
+        <Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+        <Row T="LineTo" IX="2"><Cell N="X" V="1"/><Cell N="Y" V="0"/></Row>
+        <Row T="LineTo" IX="3"><Cell N="X" V="1"/><Cell N="Y" V="0.2"/></Row>
+        <Row T="LineTo" IX="4"><Cell N="X" V="0"/><Cell N="Y" V="0.2"/></Row>
+        <Row T="LineTo" IX="5"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+      </Section>
+    </Shape>
+  </Shapes>
+</MasterContents>`;
+    const page = `<?xml version="1.0" encoding="UTF-8"?>
+<PageContents xmlns="http://schemas.microsoft.com/office/visio/2012/main">
+  <Shapes>
+    <Shape ID="9" Type="Group" Master="6">
+      <Cell N="PinX" V="5"/><Cell N="PinY" V="5"/>
+      <Cell N="Width" V="4"/><Cell N="Height" V="0.2"/>
+      <Cell N="LocPinX" V="2"/><Cell N="LocPinY" V="0.1"/>
+      <Cell N="BeginX" V="3"/><Cell N="BeginY" V="5"/>
+      <Cell N="EndX" V="7"/><Cell N="EndY" V="5"/>
+      <Section N="Geometry" IX="0">
+        <Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+        <Row T="LineTo" IX="2"><Cell N="X" V="4"/><Cell N="Y" V="0"/></Row>
+        <Row T="LineTo" IX="3"><Cell N="X" V="4"/><Cell N="Y" V="0.2"/></Row>
+        <Row T="LineTo" IX="4"><Cell N="X" V="0"/><Cell N="Y" V="0.2"/></Row>
+        <Row T="LineTo" IX="5"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+      </Section>
+    </Shape>
+  </Shapes>
+</PageContents>`;
+    const zip = buildZip({
+      "visio/document.xml": DOCUMENT_XML,
+      "visio/pages/pages.xml": PAGES_XML,
+      "visio/pages/_rels/pages.xml.rels": PAGES_RELS,
+      "visio/pages/page1.xml": page,
+      "visio/masters/masters.xml": mastersXml,
+      "visio/masters/_rels/masters.xml.rels": mastersRels,
+      "visio/masters/master1.xml": masterXml
+    });
+    const doc = await parseVisio(toBuf(zip), makeCtx());
+    const path = doc.pages[0].commands.find(c => c.op === "path");
+    expect(path).toBeTruthy();
+    if (path && path.op === "path") {
+      // 端点水平 (3,5)→(7,5)，Width=4 与端点距离一致，应保持水平而不是按母版 Angle=90° 竖直
+      const xs = path.cmds.map(c => (c.c === "M" || c.c === "L" ? c.x : NaN));
+      const ys = path.cmds.map(c => (c.c === "M" || c.c === "L" ? c.y : NaN));
+      expect(Math.min(...xs)).toBeCloseTo(3 * 96, 2);
+      expect(Math.max(...xs)).toBeCloseTo(7 * 96, 2);
+      expect(Math.min(...ys)).toBeCloseTo((11 - 5.1) * 96, 2);
+      expect(Math.max(...ys)).toBeCloseTo((11 - 4.9) * 96, 2);
+    }
+  });
+
+  it("时间轴 Field 日期求值、跨形状引用与 Scratch 1-based 访问", async () => {
+    const page = `<?xml version="1.0" encoding="UTF-8"?>
+<PageContents xmlns="http://schemas.microsoft.com/office/visio/2012/main">
+  <Shapes>
+    <Shape ID="219" Type="Shape">
+      <Cell N="PinX" V="5"/><Cell N="PinY" V="8"/><Cell N="Width" V="10"/><Cell N="Height" V="1"/>
+      <Section N="User">
+        <Row N="visBeginDate"><Cell N="Value" V="45658"/></Row>
+        <Row N="visEndDate"><Cell N="Value" V="46022.99998842592"/></Row>
+        <Row N="visBEMask"><Cell N="Value" V="{{yyyy年M月}}"/></Row>
+      </Section>
+      <Section N="Scratch">
+        <Row IX="0"><Cell N="X" V="3"/><Cell N="Y" V="0"/></Row>
+      </Section>
+    </Shape>
+    <Shape ID="289" Type="Shape">
+      <Cell N="PinX" F="Sheet.219!Scratch.X1*2"/>
+      <Cell N="PinY" V="5"/><Cell N="Width" V="1"/><Cell N="Height" V="1"/>
+      <Cell N="FillForegnd" V="#00FF00"/>
+      <Section N="Geometry" IX="0">
+        <Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+        <Row T="LineTo" IX="2"><Cell N="X" V="1"/><Cell N="Y" V="0"/></Row>
+        <Row T="LineTo" IX="3"><Cell N="X" V="1"/><Cell N="Y" V="1"/></Row>
+        <Row T="LineTo" IX="4"><Cell N="X" V="0"/><Cell N="Y" V="1"/></Row>
+        <Row T="LineTo" IX="5"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+      </Section>
+    </Shape>
+    <Shape ID="290" Type="Shape">
+      <Cell N="PinX" F="Scratch.X1+1"/>
+      <Cell N="PinY" V="5"/><Cell N="Width" V="1"/><Cell N="Height" V="1"/>
+      <Cell N="FillForegnd" V="#00FF00"/>
+      <Section N="Scratch">
+        <Row IX="0"><Cell N="X" V="9"/><Cell N="Y" V="0"/></Row>
+      </Section>
+      <Section N="Geometry" IX="0">
+        <Row T="MoveTo" IX="1"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+        <Row T="LineTo" IX="2"><Cell N="X" V="1"/><Cell N="Y" V="0"/></Row>
+        <Row T="LineTo" IX="3"><Cell N="X" V="1"/><Cell N="Y" V="1"/></Row>
+        <Row T="LineTo" IX="4"><Cell N="X" V="0"/><Cell N="Y" V="1"/></Row>
+        <Row T="LineTo" IX="5"><Cell N="X" V="0"/><Cell N="Y" V="0"/></Row>
+      </Section>
+    </Shape>
+    <Shape ID="30" Type="Shape">
+      <Cell N="PinX" V="2"/><Cell N="PinY" V="2"/><Cell N="Width" V="2"/><Cell N="Height" V="0.5"/>
+      <Text><cp IX="0"/><fld IX="0">2/10</fld></Text>
+      <Section N="Field">
+        <Row IX="0"><Cell N="Value" F="Sheet.219!User.visBeginDate"/><Cell N="Format" F="Sheet.219!User.visBEMask"/></Row>
+      </Section>
+      <Section N="Character"><Row IX="0"><Cell N="Size" V="0.1667"/></Row></Section>
+      <Section N="Paragraph"><Row IX="0"><Cell N="SpLine" V="-1.5"/></Row></Section>
+    </Shape>
+    <Shape ID="31" Type="Shape">
+      <Cell N="PinX" V="6"/><Cell N="PinY" V="2"/><Cell N="Width" V="2"/><Cell N="Height" V="0.5"/>
+      <Text><cp IX="0"/><fld IX="0">8/11</fld></Text>
+      <Section N="Field">
+        <Row IX="0"><Cell N="Value" F="Sheet.219!User.visEndDate"/><Cell N="Format" F="Sheet.219!User.visBEMask"/></Row>
+      </Section>
+      <Section N="Character"><Row IX="0"><Cell N="Size" V="0.1667"/></Row></Section>
+    </Shape>
+  </Shapes>
+</PageContents>`;
+    const doc = await parseVisio(toBuf(minimalVsdx({ "visio/pages/page1.xml": page })), makeCtx());
+
+    const paths = doc.pages[0].commands.filter(c => c.op === "path");
+    expect(paths).toHaveLength(2);
+    const bboxes = paths.map(p => {
+      if (p.op !== "path") throw new Error("expected path");
+      const xs = p.cmds.map(c => (c.c === "M" || c.c === "L" ? c.x : NaN));
+      const ys = p.cmds.map(c => (c.c === "M" || c.c === "L" ? c.y : NaN));
+      return { minX: Math.min(...xs), maxX: Math.max(...xs), minY: Math.min(...ys), maxY: Math.max(...ys) };
+    });
+    // Sheet.219!Scratch.X1 = Scratch 行 IX=0 的 X = 3 → PinX = 6
+    expect(bboxes[0].minX).toBeCloseTo(5.5 * 96, 2);
+    expect(bboxes[0].maxX).toBeCloseTo(6.5 * 96, 2);
+    expect(bboxes[0].minY).toBeCloseTo((11 - 5.5) * 96, 2);
+    expect(bboxes[0].maxY).toBeCloseTo((11 - 4.5) * 96, 2);
+    // 本地 Scratch.X1 = 9 → PinX = 10
+    expect(bboxes[1].minX).toBeCloseTo(9.5 * 96, 2);
+    expect(bboxes[1].maxX).toBeCloseTo(10.5 * 96, 2);
+
+    const texts = doc.pages[0].commands.filter(c => c.op === "text");
+    expect(texts).toHaveLength(2);
+    if (texts[0].op === "text" && texts[1].op === "text") {
+      expect(texts[0].paragraphs[0].runs.map(r => r.text).join("")).toBe("2025年1月");
+      expect(texts[1].paragraphs[0].runs.map(r => r.text).join("")).toBe("2025年12月");
+      // SpLine 为负数时直接是行距倍数；未配置 Paragraph 时默认 120%
+      expect(texts[0].paragraphs[0].lineHeight).toBeCloseTo(1.5, 5);
+      expect(texts[1].paragraphs[0].lineHeight).toBeCloseTo(1.2, 5);
+    }
   });
 });

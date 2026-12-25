@@ -130,6 +130,18 @@ export interface VisioPage {
   isBackground?: boolean;
 }
 
+/** 文件保存时的初始视图（visio/windows.xml 或 pages.xml 中的窗口状态） */
+export interface VisioInitialView {
+  /** 保存时活动页在 pages 中的索引（0 起） */
+  pageIndex: number;
+  /** 缩放比例，1 = 100% */
+  zoom?: number;
+  /** 视口中心（页面坐标，px，左上原点、y 向下） */
+  centerX?: number;
+  /** 视口中心（页面坐标，px，左上原点、y 向下） */
+  centerY?: number;
+}
+
 export interface VisioDoc {
   format: string;
   pageCount: number;
@@ -137,6 +149,8 @@ export interface VisioDoc {
   images: Record<string, VisioImageAsset>;
   title?: string;
   creator?: string;
+  /** 文件保存时的初始页、缩放与视口中心 */
+  initialView?: VisioInitialView;
   /** 旧版二进制等暂不支持格式的提示文案（存在时无页面，渲染器展示占位说明） */
   notice?: string;
 }

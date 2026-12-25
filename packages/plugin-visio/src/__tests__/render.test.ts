@@ -11,6 +11,8 @@ interface Rec {
   paths: number;
   fillRects: string[];
   bgRects: Array<{ x: number; y: number; w: number; h: number; style: string }>;
+  clips: number;
+  fillTextYs: number[];
 }
 
 function makeCtx(rec: Rec): CanvasRenderingContext2D {
@@ -38,7 +40,9 @@ function makeCtx(rec: Rec): CanvasRenderingContext2D {
     bezierCurveTo() {},
     quadraticCurveTo() {},
     rect() {},
-    clip() {},
+    clip() {
+      rec.clips++;
+    },
     fill() {
       rec.fills++;
     },
@@ -51,8 +55,9 @@ function makeCtx(rec: Rec): CanvasRenderingContext2D {
     },
     clearRect() {},
     setLineDash() {},
-    fillText(text: string) {
+    fillText(text: string, _x: number, y: number) {
       rec.fillTexts.push(text);
+      rec.fillTextYs.push(y);
     },
     measureText(text: string) {
       return { width: text.length * 8 };
@@ -125,7 +130,7 @@ function makeDoc(overrides: Partial<VisioDoc> = {}): VisioDoc {
                 indRight: 0,
                 spaceBefore: 0,
                 spaceAfter: 0,
-                lineHeight: 1,
+                lineHeight: 1.2,
                 runs: [
                   {
                     text: "Hello Visio",
@@ -152,7 +157,7 @@ describe("visio 渲染器", () => {
   let rec: Rec;
 
   beforeEach(() => {
-    rec = { fillTexts: [], fills: 0, strokes: 0, paths: 0, fillRects: [], bgRects: [] };
+    rec = { fillTexts: [], fills: 0, strokes: 0, paths: 0, fillRects: [], bgRects: [], clips: 0, fillTextYs: [] };
     vi.spyOn(HTMLCanvasElement.prototype, "getContext").mockImplementation(function () {
       return makeCtx(rec) as unknown as CanvasRenderingContext2D;
     } as never);
@@ -209,7 +214,7 @@ describe("visio 渲染器", () => {
             indRight: 0,
             spaceBefore: 0,
             spaceAfter: 0,
-            lineHeight: 1,
+            lineHeight: 1.2,
             runs: [{ text: "Second Page", fontFamily: "sans-serif", fontSize: 12, color: "#000000" }]
           }
         ]
@@ -235,6 +240,48 @@ describe("visio 渲染器", () => {
     expect(after[1].getAttribute("aria-selected")).toBe("true");
     expect(container.querySelectorAll(".openloom-fileviewer-visio-holder")).toHaveLength(1);
     expect(rec.fillTexts).toContain("Second Page");
+  });
+
+  it("按文件保存的初始视图定位活动页、缩放与视口中心", () => {
+    const doc = makeDoc();
+    const second = JSON.parse(JSON.stringify(doc.pages[0])) as (typeof doc.pages)[number];
+    second.name = "第二页";
+    doc.pages.push(second);
+    doc.pageCount = 2;
+    doc.initialView = { pageIndex: 1, zoom: 2, centerX: 800, centerY: 600 };
+    const { host } = makeHost(container);
+    const renderer = createVisioRenderer(doc, host);
+    renderer.render();
+
+    const scroll = container.querySelector<HTMLElement>(".openloom-fileviewer-visio-scroll");
+    expect(scroll).toBeTruthy();
+    if (!scroll) return;
+    Object.defineProperty(scroll, "clientWidth", { configurable: true, value: 1000 });
+    Object.defineProperty(scroll, "clientHeight", { configurable: true, value: 800 });
+    renderer.resize?.(1000, 800);
+
+    const tabs = Array.from(container.querySelectorAll<HTMLElement>(".openloom-fileviewer-visio-tab"));
+    expect(tabs[1].classList.contains("is-active")).toBe(true);
+    const select = container.querySelector<HTMLSelectElement>(".openloom-fileviewer-visio-toolbar select");
+    expect(select?.value).toBe("2");
+    expect(scroll.scrollLeft).toBe(1100);
+    expect(scroll.scrollTop).toBe(800);
+  });
+
+  it("大尺寸页面在桌面端保持 1x 画布分辨率，不被像素上限降采样", () => {
+    const doc = makeDoc();
+    doc.pages[0].width = 9449;
+    doc.pages[0].height = 7559;
+    doc.initialView = { pageIndex: 0, zoom: 0.98 };
+    const { host } = makeHost(container);
+    const renderer = createVisioRenderer(doc, host);
+    renderer.render();
+
+    const canvas = container.querySelector<HTMLCanvasElement>(".openloom-fileviewer-visio-holder canvas");
+    expect(canvas).toBeTruthy();
+    // 0.98 缩放下 CSS 宽约 9260px；桌面端应保留 1x 像素（此前 24M 像素上限会降到约 0.59x 导致明显模糊）
+    expect(canvas?.width).toBeGreaterThanOrEqual(9200);
+    expect(canvas?.height).toBeGreaterThanOrEqual(7400);
   });
 
   it("文本块背景色填充与多种箭头样式绘制", () => {
@@ -272,7 +319,7 @@ describe("visio 渲染器", () => {
             indRight: 0,
             spaceBefore: 0,
             spaceAfter: 0,
-            lineHeight: 1,
+            lineHeight: 1.2,
             runs: [{ text: "Hi", fontFamily: "sans-serif", fontSize: 12, color: "#000000" }]
           }
         ]
@@ -346,6 +393,42 @@ describe("visio 渲染器", () => {
     renderer.render();
     expect(container.querySelector(".openloom-fileviewer-visio-empty")?.textContent).toContain("没有可显示的页面");
     renderer.destroy?.();
+  });
+
+  it("文本不裁剪到文本框，并按行高倍数排布多行", () => {
+    const doc = makeDoc();
+    doc.pages[0].commands = [
+      {
+        op: "text",
+        matrix: [1, 0, 0, 1, 100, 100],
+        width: 300,
+        height: 26,
+        verticalAlign: "middle",
+        margins: { top: 4, right: 4, bottom: 4, left: 4 },
+        paragraphs: [
+          {
+            align: "center",
+            bullet: false,
+            indLeft: 0,
+            indFirst: 0,
+            indRight: 0,
+            spaceBefore: 0,
+            spaceAfter: 0,
+            lineHeight: 1.2,
+            runs: [{ text: "标题不被裁剪", fontFamily: "sans-serif", fontSize: 26.67, color: "#000000" }]
+          }
+        ]
+      }
+    ];
+    const { host } = makeHost(container);
+    const renderer = createVisioRenderer(doc, host);
+    renderer.render();
+    // 文本框高度 26 小于行高 26.67*1.2=32，Visio 不裁剪到文本框，浏览器也不再 clip
+    expect(rec.clips).toBe(0);
+    expect(rec.fillTexts).toContain("标题不被裁剪");
+    const titleY = rec.fillTextYs[0];
+    // 垂直居中时首行中心超出文本框上下边距范围，仍按行高居中绘制
+    expect(titleY).toBeCloseTo(4 + (26 - 8 - 26.67 * 1.2) / 2 + (26.67 * 1.2) / 2, 1);
   });
 
   it("destroy 清理挂载内容且幂等", () => {

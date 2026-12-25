@@ -37,7 +37,13 @@ import type {
 
 const STYLE_ID = "openloom-fileviewer-visio-style";
 const MAX_CANVAS_PIXELS = 24_000_000;
+/** 桌面端画布像素上限：大型 Visio 图纸（如 90×80 英寸）在 100% 缩放时可达数千万像素，需保留 1x 清晰度 */
+const MAX_CANVAS_PIXELS_DESKTOP = 96_000_000;
+/** 浏览器画布单边上限，超出会被截断或分配失败 */
+const MAX_CANVAS_EDGE = 16384;
 const BG_COLOR = "#e9edf2";
+const MIN_ZOOM = 0.1;
+const MAX_ZOOM = 4;
 
 type Ctx = CanvasRenderingContext2D;
 
@@ -631,7 +637,7 @@ function layoutText(cmd: Extract<VisioCommand, { op: "text" }>): LayoutLine[] {
   const lines: LayoutLine[] = [];
   for (const p of paragraphs) {
     const tokens = tokenizeParagraph(p);
-    const lineHeightFactor = Math.max(0.5, p.lineHeight || 1);
+    const lineHeightFactor = Math.max(0.5, p.lineHeight || 1.2);
     const rightPad = Math.max(0, p.indRight);
     const indentFor = (first: boolean): number =>
       Math.max(0, Math.min(contentW - 4, p.indLeft + (first ? p.indFirst : 0)));
@@ -646,7 +652,7 @@ function layoutText(cmd: Extract<VisioCommand, { op: "text" }>): LayoutLine[] {
       paraLines.push({
         frags: cur,
         width: curW,
-        height: size * 1.2 * lineHeightFactor,
+        height: size * lineHeightFactor,
         baseX: margins.left + lineIndent,
         avail: Math.max(4, contentW - lineIndent - rightPad),
         align: p.align,
@@ -703,16 +709,12 @@ function drawTextCommand(ctx: Ctx, cmd: Extract<VisioCommand, { op: "text" }>): 
   let y = cmd.margins.top;
   if (cmd.verticalAlign === "middle") y += (innerH - total) / 2;
   else if (cmd.verticalAlign === "bottom") y += innerH - total;
-  if (y < 0) y = 0;
 
   const m = cmd.matrix;
   ctx.save();
   try {
     ctx.transform(m[0], m[1], m[2], m[3], m[4], m[5]);
-    // 文本裁剪到文本框内，避免溢出到形状外
-    ctx.beginPath();
-    ctx.rect(0, 0, cmd.width, cmd.height);
-    ctx.clip();
+    // 与 Visio 一致：文本不裁剪到文本框内，超出部分照常显示（如标题文本框高度小于字号时）
     if (cmd.background) {
       // Visio 的 TextBkgnd 只填充文字实际占据的区域（紧贴文字宽高与对齐位置），
       // 不填满整个文本框；否则窄文本会在文本框宽度方向遮住经过的连线或相邻图形。
@@ -902,6 +904,8 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
   let current = 0;
   let zoomMode: "fit" | number = 1;
   let zoomInitialized = false;
+  /** 文件初始视口中心（页面坐标 px），等待滚动容器有尺寸后应用一次 */
+  let pendingView: { x: number; y: number } | null = null;
   let frameHandle: number | null = null;
   let ro: ResizeObserver | null = null;
   let pinching = false;
@@ -1114,7 +1118,9 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
       typeof window !== "undefined" && window.devicePixelRatio ? Math.min(Math.max(window.devicePixelRatio, 1), 2) : 1;
     const pixels = w * h;
     if (!(pixels > 0)) return dpr;
-    return Math.max(0.5, Math.min(dpr, Math.sqrt(MAX_CANVAS_PIXELS / pixels)));
+    const maxPixels = isMobileViewport() ? MAX_CANVAS_PIXELS : MAX_CANVAS_PIXELS_DESKTOP;
+    const cap = Math.min(Math.sqrt(maxPixels / pixels), MAX_CANVAS_EDGE / Math.max(w, h));
+    return Math.max(0.5, Math.min(dpr, cap));
   }
 
   function pageBaseSize(page: VisioPage): { w: number; h: number } {
@@ -1137,7 +1143,7 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
     const zw = avail.w > 0 ? avail.w / s.w : Infinity;
     const zh = avail.h > 0 ? avail.h / s.h : Infinity;
     const z = Math.min(zw, zh);
-    return isFinite(z) && z > 0 ? Math.min(4, Math.max(0.1, z)) : 1;
+    return isFinite(z) && z > 0 ? Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, z)) : 1;
   }
 
   function initDefaultZoom(): void {
@@ -1152,7 +1158,20 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
     )
       ? "fit"
       : 1;
-    zoomSelect.value = zoomMode === "fit" ? "fit" : "1";
+    syncZoomSelect(zoomSelect, zoomMode);
+  }
+
+  /** 按文件保存的视口中心定位滚动位置；容器尚无布局尺寸时保留到下次 resize */
+  function applyPendingView(): void {
+    if (!pendingView || !holder) return;
+    const avail = availableSpace();
+    if (!(avail.w > 0 && avail.h > 0)) return;
+    const z = currentZoom();
+    const left = holder.offsetLeft + pendingView.x * z - scroll.clientWidth / 2;
+    const top = holder.offsetTop + pendingView.y * z - scroll.clientHeight / 2;
+    pendingView = null;
+    scroll.scrollLeft = Math.max(0, left);
+    scroll.scrollTop = Math.max(0, top);
   }
 
   /** 仅更新页面容器与画布的 CSS 尺寸（捏合过程中手势即时生效，不重绘像素） */
@@ -1266,6 +1285,7 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
       return;
     }
     current = next;
+    pendingView = null;
     updateTabs();
     scroll.scrollTop = 0;
     scroll.scrollLeft = 0;
@@ -1313,6 +1333,7 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
       return;
     }
     zoomInitialized = true;
+    pendingView = null;
     zoomMode = v === "fit" ? "fit" : parseFloat(v);
     applyZoom();
     syncZoomSelect(zoomSelect, zoomMode);
@@ -1347,14 +1368,12 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
     return holder || scroll;
   }
 
-  const PINCH_MIN_ZOOM = 0.1;
-  const PINCH_MAX_ZOOM = 4;
   const detachPinch = attachPinchZoom({
     target: scroll,
     enabled: () => !destroyed && pages.length > 0,
     getZoom: () => currentZoom(),
-    minZoom: PINCH_MIN_ZOOM,
-    maxZoom: PINCH_MAX_ZOOM,
+    minZoom: MIN_ZOOM,
+    maxZoom: MAX_ZOOM,
     onStart: () => {
       pinching = true;
     },
@@ -1363,7 +1382,8 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
       const anchor = pageHolderAt();
       zoomAroundContent(scroll, anchor, info.clientX, info.clientY, () => {
         zoomInitialized = true;
-        zoomMode = Math.min(PINCH_MAX_ZOOM, Math.max(PINCH_MIN_ZOOM, next));
+        pendingView = null;
+        zoomMode = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, next));
         applyZoom();
         syncZoomSelect(zoomSelect, zoomMode);
       });
@@ -1379,13 +1399,14 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
     target: scroll,
     enabled: () => !destroyed && pages.length > 0,
     getZoom: () => currentZoom(),
-    minZoom: PINCH_MIN_ZOOM,
-    maxZoom: PINCH_MAX_ZOOM,
+    minZoom: MIN_ZOOM,
+    maxZoom: MAX_ZOOM,
     onZoom: info => {
       if (destroyed || pages.length === 0) return;
       const anchor = pageHolderAt();
       zoomAroundContent(scroll, anchor, info.clientX, info.clientY, () => {
         zoomInitialized = true;
+        pendingView = null;
         zoomMode = info.zoom;
         applyZoom();
         syncZoomSelect(zoomSelect, zoomMode);
@@ -1408,6 +1429,7 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
     if (!zoomInitialized) initDefaultZoom();
     applyZoom();
     repaintStale();
+    applyPendingView();
   };
   if (typeof ResizeObserver !== "undefined") {
     ro = new ResizeObserver(onResize);
@@ -1432,6 +1454,9 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
     clearChildren(tabsBar);
     tabEls.length = 0;
     current = 0;
+    zoomMode = 1;
+    zoomInitialized = false;
+    pendingView = null;
     if (pages.length === 0) {
       const emptyHolder = document.createElement("div");
       emptyHolder.className = "openloom-fileviewer-visio-holder openloom-fileviewer-visio-holder-empty";
@@ -1457,11 +1482,29 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
       tabEls.push(tab);
       tabsBar.appendChild(tab);
     });
+    const initial = doc.initialView;
+    if (initial) {
+      current = Math.max(0, Math.min(pages.length - 1, Math.trunc(initial.pageIndex) || 0));
+      if (initial.zoom !== undefined && Number.isFinite(initial.zoom) && initial.zoom > 0) {
+        zoomMode = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, initial.zoom));
+        zoomInitialized = true;
+        syncZoomSelect(zoomSelect, zoomMode);
+      }
+      if (
+        initial.centerX !== undefined &&
+        initial.centerY !== undefined &&
+        Number.isFinite(initial.centerX) &&
+        Number.isFinite(initial.centerY)
+      ) {
+        pendingView = { x: initial.centerX, y: initial.centerY };
+      }
+    }
     updateTabs();
     initDefaultZoom();
     applyZoom();
     renderCurrentPage();
     refreshPageLoading();
+    applyPendingView();
   }
 
   function cleanup(): void {
@@ -1506,6 +1549,7 @@ export function createVisioRenderer(doc: VisioDoc, host: RenderHost): Renderer {
       if (!zoomInitialized) initDefaultZoom();
       applyZoom();
       repaintStale();
+      applyPendingView();
     },
     destroy() {
       destroyed = true;

@@ -14,6 +14,7 @@ import type {
   VisioDoc,
   VisioFill,
   VisioImageAsset,
+  VisioInitialView,
   VisioPage,
   VisioParagraph,
   VisioPathCommand,
@@ -127,6 +128,12 @@ interface MasterDef {
   rels: Map<string, Relationship>;
 }
 
+interface PageViewAttrs {
+  scale?: number;
+  cx?: number;
+  cy?: number;
+}
+
 interface PageEntry {
   id: string;
   name: string;
@@ -134,6 +141,18 @@ interface PageEntry {
   backPage?: string;
   pageSheet: RawSheet;
   part?: string;
+  view?: PageViewAttrs;
+}
+
+function parseFiniteAttr(value: string | undefined): number | undefined {
+  if (value === undefined) return undefined;
+  const n = parseFloat(value);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+function parsePositiveAttr(value: string | undefined): number | undefined {
+  const n = parseFiniteAttr(value);
+  return n !== undefined && n > 0 ? n : undefined;
 }
 
 function cellPlaceholder(cell: RawCell | undefined): boolean {
@@ -320,34 +339,36 @@ function mergeInstanceNode(
 
   const includeMasterChildren =
     masterNode.children.length > 0 && (instance.type === "Group" || instance.children.length > 0);
-  const used = new Set<RawShapeNode>();
   if (includeMasterChildren) {
-    for (const mc of masterNode.children) {
+    const used = new Set<RawShapeNode>();
+    const ordered: EffectiveNode[] = [];
+    // 实例子形状的 XML 顺序即层叠顺序（后面的绘制在上层），需按实例顺序输出而不是母版顺序
+    for (const ic of instance.children) {
       let match: RawShapeNode | undefined;
-      for (const ic of instance.children) {
-        if (used.has(ic)) continue;
-        if (ic.masterShape && ic.masterShape === mc.id) {
-          match = ic;
-          break;
-        }
-        if (ic.id && ic.id === mc.id) {
-          match = ic;
-          break;
-        }
+      if (ic.masterShape) {
+        match = masterNode.children.find(mc => !used.has(mc) && mc.id === ic.masterShape);
+      }
+      if (!match && ic.id) {
+        match = masterNode.children.find(mc => !used.has(mc) && mc.id === ic.id);
       }
       if (match) {
         used.add(match);
-        node.children.push(
-          mergeInstanceNode(match, mc, masterRels, masterDefs, pageRels, synth, warnState, ctx)
-        );
+        ordered.push(mergeInstanceNode(ic, match, masterRels, masterDefs, pageRels, synth, warnState, ctx));
       } else {
-        node.children.push(makeInheritedNode(mc, mRels, masterDefs, pageRels, synth, warnState, ctx));
+        ordered.push(buildInstanceNode(ic, masterDefs, pageRels, synth, warnState, ctx));
       }
     }
-  }
-  for (const ic of instance.children) {
-    if (used.has(ic)) continue;
-    node.children.push(buildInstanceNode(ic, masterDefs, pageRels, synth, warnState, ctx));
+    // 母版中未被实例覆盖的子形状保留在底层
+    const inherited: EffectiveNode[] = [];
+    for (const mc of masterNode.children) {
+      if (used.has(mc)) continue;
+      inherited.push(makeInheritedNode(mc, mRels, masterDefs, pageRels, synth, warnState, ctx));
+    }
+    node.children = inherited.concat(ordered);
+  } else {
+    for (const ic of instance.children) {
+      node.children.push(buildInstanceNode(ic, masterDefs, pageRels, synth, warnState, ctx));
+    }
   }
   return node;
 }
@@ -394,6 +415,7 @@ function linkRuntimes(
   if (node.real) {
     scope[node.id] = rt;
     realMap.set(node.id, rt);
+    pageLookup.setShapeRuntime?.(node.id, rt);
   }
   for (const ch of node.children) linkRuntimes(ch, pageLookup, docCtx, scope, realMap);
 }
@@ -575,8 +597,9 @@ function shapeLocalMatrix(rt: SheetRuntime, glue?: GlueEnds): Mat {
   const flipX = rt.bool("FlipX", false);
   const flipY = rt.bool("FlipY", false);
   const hasPin = rt.hasOwnCell("PinX") || rt.hasOwnCell("PinY");
-  if (is1DShape(rt) && !hasPin) {
-    // 缺少 Pin 缓存时，用 1D 端点推导位置、朝向与长度（本地 x 轴从 Begin 指向 End）
+  if (is1DShape(rt)) {
+    // 缺少 Pin 缓存，或 Width 与端点距离一致（说明缓存 Angle 可能来自母版残留，如旋转 90° 的模板）时，
+    // 用 1D 端点推导位置与朝向；带 Pin 且 Width/Height 已带符号表达方向的连接线沿用标准 Pin/Angle/LocPin 变换
     const bx = glue?.begin ? glue.begin[0] : rt.num("BeginX", NaN);
     const by = glue?.begin ? glue.begin[1] : rt.num("BeginY", NaN);
     const ex = glue?.end ? glue.end[0] : rt.num("EndX", NaN);
@@ -586,14 +609,19 @@ function shapeLocalMatrix(rt: SheetRuntime, glue?: GlueEnds): Mat {
       const dy = ey - by;
       const len = Math.sqrt(dx * dx + dy * dy);
       if (len > 1e-9) {
-        const angle = -Math.atan2(dy, dx);
-        const locPinX = rt.numOpt("LocPinX") ?? len / 2;
-        const locPinY = rt.numOpt("LocPinY") ?? height / 2;
-        return mulAll(
-          translate((bx + ex) / 2, (by + ey) / 2),
-          rotateCw(angle),
-          translate(-locPinX, -locPinY)
-        );
+        const width = rt.num("Width", NaN);
+        const endMatchesWidth =
+          !isFinite(width) || Math.abs(len - width) <= Math.max(1e-6, Math.abs(width) * 0.02);
+        if (!hasPin || endMatchesWidth) {
+          const angle = -Math.atan2(dy, dx);
+          const locPinX = rt.numOpt("LocPinX") ?? len / 2;
+          const locPinY = rt.numOpt("LocPinY") ?? height / 2;
+          return mulAll(
+            translate((bx + ex) / 2, (by + ey) / 2),
+            rotateCw(angle),
+            translate(-locPinX, -locPinY)
+          );
+        }
       }
     }
   }
@@ -956,9 +984,50 @@ function parsePageEntries(
       const guess = `visio/pages/page${i + 1}.xml`;
       part = guess;
     }
-    out.push({ id, name, background, backPage, pageSheet, part });
+    const scale = parsePositiveAttr(el.attr("ViewScale"));
+    const cx = parseFiniteAttr(el.attr("ViewCenterX"));
+    const cy = parseFiniteAttr(el.attr("ViewCenterY"));
+    const view =
+      scale !== undefined || (cx !== undefined && cy !== undefined)
+        ? { scale, cx, cy }
+        : undefined;
+    out.push({ id, name, background, backPage, pageSheet, part, view });
   }
   return out;
+}
+
+interface DrawingWindowView extends PageViewAttrs {
+  pageId?: string;
+}
+
+/** 读取 visio/windows.xml 中绘图窗口保存的视图状态（活动页、缩放、视口中心） */
+function readDrawingWindow(
+  zip: ZipArchive,
+  docRels: Map<string, Relationship>,
+  limits: { maxXmlDepth: number; maxXmlBytes: number }
+): DrawingWindowView | undefined {
+  let part = relsByType(docRels, "/windows")?.target;
+  if (!part && zipHas(zip, "visio/windows.xml")) part = "visio/windows.xml";
+  if (!part || !zipHas(zip, part)) return undefined;
+  let root: XmlElement | undefined;
+  try {
+    root = readRoot(zip, part, limits, true);
+  } catch {
+    return undefined;
+  }
+  if (!root) return undefined;
+  for (const w of root.findAll("Window")) {
+    const type = (w.attr("WindowType") ?? "").trim();
+    if (type && type !== "Drawing") continue;
+    const scale = parsePositiveAttr(w.attr("ViewScale"));
+    const cx = parseFiniteAttr(w.attr("ViewCenterX"));
+    const cy = parseFiniteAttr(w.attr("ViewCenterY"));
+    const pageId = w.attr("Page");
+    if (scale !== undefined || (cx !== undefined && cy !== undefined) || pageId) {
+      return { pageId, scale, cx, cy };
+    }
+  }
+  return undefined;
 }
 
 function readMasterDefs(
@@ -1062,6 +1131,9 @@ function buildPageLookup(entry: PageEntry, docCtx: DocContext): PageLookup {
     getShapeRuntime(id: string): SheetRuntime | undefined {
       return shapeMap.get(id);
     },
+    setShapeRuntime(id: string, rt: SheetRuntime): void {
+      shapeMap.set(id, rt);
+    },
     pageSheet: undefined as unknown as SheetRuntime,
     doc: docCtx
   };
@@ -1133,12 +1205,9 @@ function resolveGlue(
       if (!targetRt || !targetM) continue;
       let local: [number, number] | undefined;
       const m = /^(?:Connections\.)?([XY])(\d+)$/i.exec(c.toCell);
+      // 仅 Connections.Xn/Yn 是明确连接点；ToCell=PinX 等动态粘附沿用连接线自身缓存的端点
       if (m) local = targetRt.connectionPoint(m[2]);
-      if (!local) {
-        const tw = targetRt.num("Width", 0);
-        const th = targetRt.num("Height", 0);
-        local = [targetRt.numOpt("LocPinX") ?? tw / 2, targetRt.numOpt("LocPinY") ?? th / 2];
-      }
+      if (!local) continue;
       const [px, py] = applyPoint(targetM, local[0], local[1]);
       let entry = next.get(c.fromSheet);
       if (!entry) {
@@ -1331,6 +1400,15 @@ export async function parseVsdx(deps: VsdxParseDeps): Promise<VisioDoc> {
   const pages: VisioPage[] = [];
   const synth = { seq: 0 };
 
+  const windowView = readDrawingWindow(zip, docRels, limits);
+  const activeEntryId = windowView?.pageId ?? docRoot.find("DocumentSettings")?.attr("TopPage");
+  let activeIndex = 0;
+  if (activeEntryId) {
+    const idx = visible.findIndex(e => e.id === activeEntryId);
+    if (idx >= 0) activeIndex = idx;
+  }
+  let initialView: VisioInitialView | undefined;
+
   for (let i = 0; i < visible.length; i++) {
     ctx.throwIfAborted();
     const entry = visible[i];
@@ -1377,6 +1455,22 @@ export async function parseVsdx(deps: VsdxParseDeps): Promise<VisioDoc> {
       commands,
       isBackground: false
     });
+    if (i === activeIndex) {
+      const entryView = entry.view;
+      const zoom = windowView?.scale ?? entryView?.scale;
+      const cx = windowView?.cx ?? entryView?.cx;
+      const cy = windowView?.cy ?? entryView?.cy;
+      if (zoom !== undefined || (cx !== undefined && cy !== undefined)) {
+        const view: VisioInitialView = { pageIndex: i };
+        if (zoom !== undefined) view.zoom = zoom;
+        // ViewCenter 以页面左下角为原点、Y 向上；超出页面范围视为不可信，忽略视口中心
+        if (cx !== undefined && cy !== undefined && cx >= 0 && cy >= 0 && cx <= widthIn && cy <= heightIn) {
+          view.centerX = cx * 96;
+          view.centerY = (heightIn - cy) * 96;
+        }
+        if (view.zoom !== undefined || view.centerX !== undefined) initialView = view;
+      }
+    }
     ctx.progress((i + 1) / visible.length, `正在解析 Visio 页面 ${i + 1}/${visible.length}`);
   }
 
@@ -1386,6 +1480,7 @@ export async function parseVsdx(deps: VsdxParseDeps): Promise<VisioDoc> {
     pages,
     images,
     title,
-    creator
+    creator,
+    ...(initialView ? { initialView } : {})
   };
 }

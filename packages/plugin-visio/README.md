@@ -2,7 +2,7 @@
 
 ## 作用
 
-OpenLoom FileViewer 的 Visio 插件，导出 `visioPlugin`：使用自研 VSDX（OPC + ShapeSheet）解析器解析绘图结构，并在主线程通过 Canvas 渲染器完成多页只读预览，支持母版继承、主题色、文本排版、图片与图元文件、背景页与缩放。解析在 Worker 中执行，无 Worker 环境自动回退主线程。旧版二进制 `.vsd` 仅做结构识别并提示另存为 `.vsdx`。
+OpenLoom FileViewer 的 Visio 插件，导出 `visioPlugin`：使用自研 VSDX（OPC + ShapeSheet）解析器解析绘图结构，并在主线程通过 Canvas 渲染器完成多页只读预览，支持母版继承、主题色、文本排版、图片与图元文件、背景页与缩放；打开时按文件保存的初始页、缩放与视口中心定位（读取 `visio/windows.xml` 与 `pages.xml`）。解析在 Worker 中执行，无 Worker 环境自动回退主线程。旧版二进制 `.vsd` 仅做结构识别并提示另存为 `.vsdx`。
 
 ## 用法与文档
 

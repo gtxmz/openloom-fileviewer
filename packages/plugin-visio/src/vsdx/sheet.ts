@@ -351,6 +351,10 @@ function isPlaceholderText(s: string | undefined): boolean {
   return u === "INH" || u === "THEMED" || u === "NO FORMULA";
 }
 
+function nameEq(a: string | undefined, b: string | undefined): boolean {
+  return !!a && !!b && a.toLowerCase() === b.toLowerCase();
+}
+
 function isUsableCell(cell: RawCell | undefined): boolean {
   if (!cell) return false;
   if (!isPlaceholderText(cell.v)) return true;
@@ -381,6 +385,7 @@ function parseLiteralValue(v: string | undefined): FormulaValue | undefined {
 
 export interface PageLookup {
   getShapeRuntime(id: string): SheetRuntime | undefined;
+  setShapeRuntime?(id: string, rt: SheetRuntime): void;
   pageSheet: SheetRuntime;
   doc: DocContext;
 }
@@ -492,6 +497,8 @@ export class SheetRuntime {
 
   getLocalValue(name: string): FormulaValue | undefined {
     if (this.depth > 32) return undefined;
+    // 本地点号引用（Scratch.X1 / Controls.Row_1.Y / Geometry1.X1 等）
+    if (name.indexOf(".") > 0) return this.getRefValue(name);
     const key = "v|" + name;
     if (this.cache.has(key)) return this.cache.get(key);
     if (this.evaluating.has(key)) return undefined;
@@ -541,70 +548,139 @@ export class SheetRuntime {
     }
   }
 
-  /** 支持简单单元格名、Geometry1.X1、Controls.TextPosition.Y、Character.Size 等引用 */
+  /** 支持简单单元格名、Geometry1.X1、Controls.TextPosition.Y、Character.Size、User.visBeginDate 等引用 */
   getRefValue(refName: string): FormulaValue | undefined {
     if (this.depth > 32) return undefined;
+    const key = "r|" + refName;
+    if (this.cache.has(key)) return this.cache.get(key);
+    if (this.evaluating.has(key)) return undefined;
+    this.evaluating.add(key);
     this.depth++;
     try {
-      const direct = this.own.cells[refName];
-      if (direct && isUsableCell(direct)) return this.evalCell(direct);
-      const parts = refName.split(".");
-      if (parts.length >= 2) {
-        const head = parts[0];
-        let sectionBase = head.replace(/\d+$/, "");
-        let sectionIx = head.match(/(\d+)$/) ? parseInt(head.match(/(\d+)$/)![1], 10) - 1 : 0;
-        const lower = sectionBase.toLowerCase();
-        if (lower === "controls" || lower === "control") {
-          const sections = this.own.sections.filter(s => s.n === "Control");
-          const rowName = parts[1];
-          const cellName = parts[2] ?? parts[1];
-          for (const sec of sections) {
-            for (const row of sec.rows) {
-              if (row.name === rowName && row.cells[cellName]) return this.evalCell(row.cells[cellName]);
-            }
-          }
-          return undefined;
+      const v = this.resolveRefValue(refName);
+      this.cache.set(key, v);
+      return v;
+    } finally {
+      this.depth--;
+      this.evaluating.delete(key);
+    }
+  }
+
+  private resolveRefValue(refName: string): FormulaValue | undefined {
+    const direct = this.own.cells[refName];
+    if (direct && isUsableCell(direct)) return this.evalCell(direct);
+    const parts = refName.split(".");
+    if (parts.length < 2) return undefined;
+    const head = parts[0];
+    const hm = /^([A-Za-z_]+?)(\d*)$/.exec(head);
+    const base = (hm ? hm[1] : head).toLowerCase();
+    const sectionNo = hm && hm[2] ? parseInt(hm[2], 10) : 0;
+    const rest = parts.slice(1).join(".");
+
+    if (base === "controls" || base === "control") {
+      const rowName = parts[1];
+      const cellName = parts[2] ?? "X";
+      for (const sec of this.own.sections) {
+        if (sec.n.toLowerCase() !== "control") continue;
+        for (const row of sec.rows) {
+          if (!nameEq(row.name, rowName) && row.ix !== rowName) continue;
+          const cell = row.cells[cellName];
+          if (cell) return this.evalCell(cell);
         }
-        if (lower === "character" || lower === "paragraph") {
-          const sectionName = lower === "character" ? "Character" : "Paragraph";
-          return this.getRowCellValue(sectionName, "0", parts[1]);
-        }
-        if (lower === "user" || lower === "prop" || lower === "property" || lower === "field" || lower === "action" || lower === "geometry" || lower === "fillgradient" || lower === "linegradient") {
-          const rest = parts.slice(1).join(".");
-          const m = /^([A-Za-z]+?)(\d*)$/.exec(rest);
-          if (!m) return undefined;
-          const cellName = m[1];
-          const rowIx = m[2] || "0";
-          const sections = this.own.sections.filter(s => s.n.toLowerCase() === lower.replace(/^prop$/, "property"));
-          for (const sec of sections) {
-            if (sectionIx >= 0 && (sec.ix ?? "0") !== String(sectionIx)) continue;
-            for (const row of sec.rows) {
-              if ((row.ix ?? "0") === rowIx && row.cells[cellName]) {
-                return this.evalCell(row.cells[cellName]);
-              }
-            }
-          }
-          // Geometry1.X1 这类：section 可能有多个同 N 的 Geometry 节
-          if (lower === "geometry") {
-            let gi = 0;
-            for (const sec of this.own.sections) {
-              if (sec.n !== "Geometry") continue;
-              if (gi !== sectionIx) {
-                gi++;
-                continue;
-              }
-              for (const row of sec.rows) {
-                if ((row.ix ?? "0") === rowIx && row.cells[cellName]) return this.evalCell(row.cells[cellName]);
-              }
-              gi++;
-            }
+      }
+      return undefined;
+    }
+
+    if (base === "scratch") {
+      // Scratch.X1 / Scratch.Y1 / Scratch.A1：行号从 1 开始，对应 Row IX=0
+      const m = /^([A-Za-z]+)(\d*)$/.exec(parts[1]);
+      if (!m) return undefined;
+      const cellName = m[1];
+      const n = m[2] ? parseInt(m[2], 10) : 1;
+      const rowIxs = m[2] ? [String(n - 1), String(n)] : ["0"];
+      for (const sec of this.own.sections) {
+        if (sec.n.toLowerCase() !== "scratch") continue;
+        for (const ix of rowIxs) {
+          for (const row of sec.rows) {
+            if ((row.ix ?? "0") !== ix) continue;
+            const cell = row.cells[cellName] ?? row.cells[cellName.toUpperCase()];
+            if (cell) return this.evalCell(cell);
           }
         }
       }
       return undefined;
-    } finally {
-      this.depth--;
     }
+
+    if (base === "character" || base === "char" || base === "paragraph" || base === "para") {
+      const sectionName = base === "character" || base === "char" ? "Character" : "Paragraph";
+      const rowIx = parts.length >= 3 ? parts[1] : "0";
+      const cellName = parts[parts.length - 1];
+      return this.getRowCellValue(sectionName, rowIx, cellName);
+    }
+
+    if (base === "geometry") {
+      // Geometry1.X1 / Geometry1.NoFill：Geometry 节编号与行号均从 1 开始
+      const geometrySections = this.own.sections.filter(s => s.n === "Geometry");
+      const targetIx = Math.max(0, sectionNo - 1);
+      const sec = geometrySections[targetIx];
+      if (!sec) return undefined;
+      if (sec.cells[parts[1]]) return this.evalCell(sec.cells[parts[1]]);
+      const m = /^([A-Za-z]+?)(\d*)$/.exec(rest);
+      if (m) {
+        const cellName = m[1];
+        const rowIx = m[2] || "0";
+        for (const row of sec.rows) {
+          if ((row.ix ?? "0") === rowIx && row.cells[cellName]) return this.evalCell(row.cells[cellName]);
+        }
+      }
+      return undefined;
+    }
+
+    if (
+      base === "user" ||
+      base === "prop" ||
+      base === "property" ||
+      base === "field" ||
+      base === "action" ||
+      base === "fillgradient" ||
+      base === "linegradient"
+    ) {
+      const sectionName =
+        base === "user"
+          ? "User"
+          : base === "field"
+            ? "Field"
+            : base === "action"
+              ? "Actions"
+              : base === "fillgradient"
+                ? "FillGradient"
+                : base === "linegradient"
+                  ? "LineGradient"
+                  : "Property";
+      const rowName = parts[1];
+      const defaultCell = base === "action" ? "Action" : "Value";
+      const cellName = parts.length >= 3 ? parts[2] : defaultCell;
+      const sections = this.own.sections.filter(s => s.n === sectionName || s.n === sectionName.replace(/s$/, ""));
+      for (const sec of sections) {
+        for (const row of sec.rows) {
+          if (!nameEq(row.name, rowName)) continue;
+          const cell = row.cells[cellName];
+          if (cell) return this.evalCell(cell);
+        }
+      }
+      // 兼容旧写法：User.Xxx1 按行 IX + 单元格名解析
+      const m = /^([A-Za-z]+?)(\d*)$/.exec(rest);
+      if (m) {
+        const legacyCell = m[1];
+        const rowIx = m[2] || "0";
+        for (const sec of sections) {
+          for (const row of sec.rows) {
+            if ((row.ix ?? "0") === rowIx && row.cells[legacyCell]) return this.evalCell(row.cells[legacyCell]);
+          }
+        }
+      }
+    }
+    return undefined;
   }
 
   // ---- 基础访问器 ----
@@ -803,28 +879,35 @@ export class SheetRuntime {
     return !!c && isUsableCell(c);
   }
 
-  /** 读取 Connection 节指定行的连接点局部坐标（英寸）；行号兼容 0 起与 1 起 */
+  /** 读取 Connection 节指定行的连接点局部坐标（英寸）；Connections.Xn/Yn 的 n 从 1 起对应 Connection 行序号 */
   connectionPoint(rowIx: string): [number, number] | undefined {
     const sections = this.own.sections.filter(s => s.n === "Connection");
     if (sections.length === 0) return undefined;
+    const rows: RawRow[] = [];
+    for (const sec of sections) {
+      for (const row of sec.rows) if (!row.del) rows.push(row);
+    }
+    const readPoint = (row: RawRow): [number, number] | undefined => {
+      const xv = this.evalCell(row.cells["X"]);
+      const yv = this.evalCell(row.cells["Y"]);
+      const x = typeof xv === "number" ? xv : typeof xv === "string" ? parseFloat(xv) : NaN;
+      const y = typeof yv === "number" ? yv : typeof yv === "string" ? parseFloat(yv) : NaN;
+      return isFinite(x) && isFinite(y) ? [x, y] : undefined;
+    };
+    const direct = rows.find(row => (row.ix ?? "") === rowIx);
+    if (direct) {
+      const p = readPoint(direct);
+      if (p) return p;
+    }
     const num = parseInt(rowIx, 10);
-    const candidates: string[] = [rowIx];
-    if (isFinite(num)) {
-      candidates.push(String(num - 1), String(num + 1), String(num), String(num >= 1 ? num - 1 : 0));
+    if (!isFinite(num) || num < 1) return undefined;
+    const byIx = rows.find(row => (row.ix ?? "") === String(num - 1));
+    if (byIx) {
+      const p = readPoint(byIx);
+      if (p) return p;
     }
-    for (const ix of candidates) {
-      for (const sec of sections) {
-        for (const row of sec.rows) {
-          if ((row.ix ?? "") !== ix) continue;
-          const xv = this.evalCell(row.cells["X"]);
-          const yv = this.evalCell(row.cells["Y"]);
-          const x = typeof xv === "number" ? xv : typeof xv === "string" ? parseFloat(xv) : NaN;
-          const y = typeof yv === "number" ? yv : typeof yv === "string" ? parseFloat(yv) : NaN;
-          if (isFinite(x) && isFinite(y)) return [x, y];
-        }
-      }
-    }
-    return undefined;
+    const positional = rows[num - 1];
+    return positional ? readPoint(positional) : undefined;
   }
 }
 
