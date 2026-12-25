@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { beforeEach, describe, expect, it, vi } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { createSheetRenderer, fillToCss, patternMask } from "../render";
 import type { WorkbookDoc } from "../model";
 import {
@@ -1382,5 +1382,966 @@ describe("sheet 渲染器", () => {
 
     renderer.destroy?.();
     container.remove();
+  });
+});
+
+describe("单元格选择与右键复制", () => {
+  const GRID_SEL = '[data-openloom-fileviewer-grid="1"]';
+  const BOX_SEL = '[data-openloom-fileviewer-selection="1"]';
+  const FILL_SEL = '[data-openloom-fileviewer-selection-fill="1"]';
+  const MENU_SEL = '[data-openloom-fileviewer-menu="1"]';
+  const COPY_SEL = '[data-openloom-fileviewer-menu-copy="1"]';
+
+  // jsdom 无 canvas 2d：默认让 getContext 返回 null，避免逐次打印 Not implemented 噪音
+  let originalGetContext: typeof HTMLCanvasElement.prototype.getContext;
+  beforeEach(() => {
+    originalGetContext = HTMLCanvasElement.prototype.getContext;
+    HTMLCanvasElement.prototype.getContext = (() => null) as typeof HTMLCanvasElement.prototype.getContext;
+  });
+  afterEach(() => {
+    HTMLCanvasElement.prototype.getContext = originalGetContext;
+  });
+
+  function stubMultiClipboard(): {
+    write: ReturnType<typeof vi.fn>;
+    writeText: ReturnType<typeof vi.fn>;
+    items: Array<Record<string, unknown>>;
+    restore: () => void;
+  } {
+    const originalClipboard = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const originalItem = Object.getOwnPropertyDescriptor(window, "ClipboardItem");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    const write = vi.fn().mockResolvedValue(undefined);
+    const items: Array<Record<string, unknown>> = [];
+    class FakeClipboardItem {
+      constructor(data: Record<string, unknown>) {
+        items.push(data);
+      }
+    }
+    Object.defineProperty(navigator, "clipboard", { value: { write, writeText }, configurable: true });
+    Object.defineProperty(window, "ClipboardItem", {
+      value: FakeClipboardItem,
+      configurable: true,
+      writable: true
+    });
+    return {
+      write,
+      writeText,
+      items,
+      restore: () => {
+        if (originalClipboard) Object.defineProperty(navigator, "clipboard", originalClipboard);
+        else delete (navigator as unknown as { clipboard?: unknown }).clipboard;
+        if (originalItem) Object.defineProperty(window, "ClipboardItem", originalItem);
+        else {
+          try {
+            delete (window as unknown as { ClipboardItem?: unknown }).ClipboardItem;
+          } catch {
+            /* ignore */
+          }
+        }
+      }
+    };
+  }
+
+  function stubClipboard(): { writeText: ReturnType<typeof vi.fn>; restore: () => void } {
+    const original = Object.getOwnPropertyDescriptor(navigator, "clipboard");
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    return {
+      writeText,
+      restore: () => {
+        if (original) Object.defineProperty(navigator, "clipboard", original);
+        else delete (navigator as unknown as { clipboard?: unknown }).clipboard;
+      }
+    };
+  }
+
+  function mount(doc: WorkbookDoc): {
+    container: HTMLDivElement;
+    grid: HTMLDivElement;
+    renderer: ReturnType<typeof createSheetRenderer>;
+  } {
+    const container = document.createElement("div");
+    document.body.appendChild(container);
+    const renderer = createSheetRenderer(doc, makeHost(container));
+    renderer.render();
+    const grid = container.querySelector(GRID_SEL) as HTMLDivElement;
+    return { container, grid, renderer };
+  }
+
+  function point(c: number, r: number, colW = 80, rowH = 22): { clientX: number; clientY: number } {
+    return { clientX: 46 + c * colW + 10, clientY: 22 + r * rowH + 5 };
+  }
+
+  function boxes(container: HTMLElement): HTMLDivElement[] {
+    return Array.from(container.querySelectorAll(BOX_SEL)) as HTMLDivElement[];
+  }
+
+  function edge(box: ParentNode, side: "top" | "right" | "bottom" | "left"): HTMLElement | null {
+    return box.querySelector(`[data-openloom-fileviewer-selection-edge="${side}"]`) as HTMLElement | null;
+  }
+
+  function fillsOf(box: ParentNode): HTMLDivElement[] {
+    return Array.from(box.querySelectorAll(FILL_SEL)) as HTMLDivElement[];
+  }
+
+  function copyViaMenu(grid: HTMLDivElement, pos: { clientX: number; clientY: number }): void {
+    const ev = new MouseEvent("contextmenu", {
+      bubbles: true,
+      cancelable: true,
+      button: 2,
+      clientX: pos.clientX,
+      clientY: pos.clientY
+    });
+    grid.dispatchEvent(ev);
+    const item = document.querySelector(COPY_SEL) as HTMLDivElement;
+    expect(item).toBeTruthy();
+    item.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+  }
+
+  function makeGridDoc(): WorkbookDoc {
+    return {
+      format: "xlsx",
+      styles: [{}],
+      sheets: [
+        {
+          name: "数据",
+          rows: {
+            0: { 0: { v: "a", type: "s" }, 1: { v: "b", type: "s" }, 2: { v: "c", type: "s" } },
+            1: { 0: { v: "1", type: "n" }, 1: { v: "2", type: "n" }, 2: { v: "3", type: "n" } }
+          },
+          defaultColWidthPx: 80,
+          defaultRowHeightPx: 22,
+          maxRow: 1,
+          maxCol: 2
+        }
+      ]
+    };
+  }
+
+  it("单击选中、拖动多选、右键菜单复制 TSV，点击菜单项后关闭", () => {
+    const clip = stubClipboard();
+    const { container, grid, renderer } = mount(makeGridDoc());
+    try {
+      // 单击 A1
+      grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, ...point(0, 0) }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      let sel = boxes(container);
+      expect(sel).toHaveLength(1);
+      // 选区高亮层左上多伸出 2px，块坐标相应 +2（视觉上仍与单元格对齐）
+      expect([sel[0].style.left, sel[0].style.top, sel[0].style.width, sel[0].style.height]).toEqual([
+        "2px",
+        "2px",
+        "80px",
+        "22px"
+      ]);
+      // 选区为 2px 粗绿色外框：原网格线位于边界内侧 1px，粗框覆盖原线并统一向外扩 1px
+      for (const side of ["top", "right", "bottom", "left"] as const) {
+        const e = edge(sel[0], side);
+        expect(e).toBeTruthy();
+        expect(e!.style.background).toMatch(/217346|33,\s*115,\s*70/);
+      }
+      // 上/左粗框落在 [边界-2, 边界]（原线 + 向左/上外扩 1px）
+      const topEdge = edge(sel[0], "top") as HTMLElement;
+      expect([topEdge.style.top, topEdge.style.height, topEdge.style.left, topEdge.style.right]).toEqual([
+        "-2px",
+        "2px",
+        "-2px",
+        "-1px"
+      ]);
+      const leftEdge = edge(sel[0], "left") as HTMLElement;
+      expect([leftEdge.style.left, leftEdge.style.width, leftEdge.style.top, leftEdge.style.bottom]).toEqual([
+        "-2px",
+        "2px",
+        "-2px",
+        "-1px"
+      ]);
+      // 右/下粗框落在 [边界-1, 边界+1]（原线 + 向右/下外扩 1px）
+      const rightEdge = edge(sel[0], "right") as HTMLElement;
+      expect([rightEdge.style.right, rightEdge.style.width, rightEdge.style.top, rightEdge.style.bottom]).toEqual([
+        "-1px",
+        "2px",
+        "-2px",
+        "-1px"
+      ]);
+      const bottomEdge = edge(sel[0], "bottom") as HTMLElement;
+      expect([bottomEdge.style.bottom, bottomEdge.style.height, bottomEdge.style.left, bottomEdge.style.right]).toEqual([
+        "-1px",
+        "2px",
+        "-2px",
+        "-1px"
+      ]);
+      // 单选：整个选区就是活动单元格，不画选中底色
+      expect(fillsOf(sel[0])).toHaveLength(0);
+
+      grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, ...point(0, 0) }));
+      document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, ...point(1, 1) }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      sel = boxes(container);
+      expect(sel).toHaveLength(1);
+      expect([sel[0].style.left, sel[0].style.top, sel[0].style.width, sel[0].style.height]).toEqual([
+        "2px",
+        "2px",
+        "160px",
+        "44px"
+      ]);
+      // 多选 A1:B2：活动单元格 A1 不画选中底色，其余三格填充
+      const multiFills = fillsOf(sel[0]).map(f => [f.style.left, f.style.top, f.style.width, f.style.height]);
+      expect(multiFills).toHaveLength(2);
+      expect(multiFills).toContainEqual(["80px", "0px", "80px", "22px"]);
+      expect(multiFills).toContainEqual(["0px", "22px", "160px", "22px"]);
+
+      // 选区内右键 → 阻止原生菜单并弹出 [复制]
+      const ctx = new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        button: 2,
+        ...point(1, 1)
+      });
+      grid.dispatchEvent(ctx);
+      expect(ctx.defaultPrevented).toBe(true);
+      const menu = document.querySelector(MENU_SEL) as HTMLDivElement;
+      expect(menu).toBeTruthy();
+      expect(menu.textContent).toBe("复制");
+      (menu.querySelector(COPY_SEL) as HTMLDivElement).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(clip.writeText).toHaveBeenCalledTimes(1);
+      expect(clip.writeText).toHaveBeenCalledWith("a\tb\r\n1\t2");
+      expect(document.querySelector(MENU_SEL)).toBeNull();
+
+      // Ctrl+C 复制当前选区
+      grid.dispatchEvent(new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true, cancelable: true }));
+      expect(clip.writeText).toHaveBeenCalledTimes(2);
+      expect(clip.writeText).toHaveBeenLastCalledWith("a\tb\r\n1\t2");
+
+      // Esc 关闭菜单
+      grid.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, ...point(0, 0) }));
+      expect(document.querySelector(MENU_SEL)).toBeTruthy();
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(document.querySelector(MENU_SEL)).toBeNull();
+
+      // 表头上右键不拦截（保留原生菜单、不弹自定义菜单）
+      const headerCtx = new MouseEvent("contextmenu", {
+        bubbles: true,
+        cancelable: true,
+        button: 2,
+        clientX: 10,
+        clientY: 10
+      });
+      grid.dispatchEvent(headerCtx);
+      expect(headerCtx.defaultPrevented).toBe(false);
+      expect(document.querySelector(MENU_SEL)).toBeNull();
+    } finally {
+      renderer.destroy?.();
+      container.remove();
+      clip.restore();
+    }
+  });
+
+  it("合并单元格选区扩展到整块，复制时从格为空；Shift 扩展并右键切换选区", () => {
+    const clip = stubClipboard();
+    const { container, grid, renderer } = mount(makeDoc());
+    try {
+      // 点击合并区域内的从格 B3（合并 A2:B3），选区扩展为完整合并矩形
+      grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, ...point(1, 2) }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      let sel = boxes(container);
+      expect(sel).toHaveLength(1);
+      expect([sel[0].style.left, sel[0].style.top, sel[0].style.width, sel[0].style.height]).toEqual([
+        "2px",
+        "24px",
+        "160px",
+        "44px"
+      ]);
+      // 选区即活动合并块本身，不画选中底色
+      expect(fillsOf(sel[0])).toHaveLength(0);
+      copyViaMenu(grid, point(1, 2));
+      expect(clip.writeText).toHaveBeenLastCalledWith("合并内容\t\r\n\t");
+
+      // Shift+单击扩展：A1 → B1
+      grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, ...point(0, 0) }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      grid.dispatchEvent(
+        new MouseEvent("mousedown", { bubbles: true, button: 0, shiftKey: true, ...point(1, 0) })
+      );
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      sel = boxes(container);
+      expect([sel[0].style.width, sel[0].style.height]).toEqual(["160px", "22px"]);
+      copyViaMenu(grid, point(0, 0));
+      expect(clip.writeText).toHaveBeenLastCalledWith("标题\t123");
+
+      // 在选区外右键（A2 属于合并区）：先选中该格所在合并区再弹菜单
+      grid.dispatchEvent(new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, ...point(0, 1) }));
+      const item = document.querySelector(COPY_SEL) as HTMLDivElement;
+      item.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(clip.writeText).toHaveBeenLastCalledWith("合并内容\t\r\n\t");
+      sel = boxes(container);
+      expect([sel[0].style.left, sel[0].style.top, sel[0].style.width, sel[0].style.height]).toEqual([
+        "2px",
+        "24px",
+        "160px",
+        "44px"
+      ]);
+    } finally {
+      renderer.destroy?.();
+      container.remove();
+      clip.restore();
+    }
+  });
+
+  it("多选时活动单元格（锚点）无选中底色，切换锚点后填充区域随之变化", () => {
+    const { container, grid, renderer } = mount(makeGridDoc());
+    try {
+      // 先选 B2，再 Shift 选 A1 → 锚点为 B2（右下格）
+      grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, ...point(1, 1) }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      grid.dispatchEvent(
+        new MouseEvent("mousedown", { bubbles: true, button: 0, shiftKey: true, ...point(0, 0) })
+      );
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      const sel = boxes(container);
+      expect(sel).toHaveLength(1);
+      expect([sel[0].style.left, sel[0].style.top, sel[0].style.width, sel[0].style.height]).toEqual([
+        "2px",
+        "2px",
+        "160px",
+        "44px"
+      ]);
+      // 挖掉 B2（80..160 × 22..44）后剩余上侧 160×22 与左下 80×22 两块
+      const fills = fillsOf(sel[0]).map(f => [f.style.left, f.style.top, f.style.width, f.style.height]);
+      expect(fills).toEqual([
+        ["0px", "0px", "160px", "22px"],
+        ["0px", "22px", "80px", "22px"]
+      ]);
+    } finally {
+      renderer.destroy?.();
+      container.remove();
+    }
+  });
+
+  it("格内按住拖动选中划过的文字，不触发多选，Ctrl+C 与右键复制所选文本", () => {
+    const clip = stubClipboard();
+    const restoreRects = stubCharRects();
+    const { container, grid, renderer } = mount(makeTextDoc());
+    try {
+      // 从 "hello world" 的 h 左侧按下拖到 o 右半：选中 "hello"
+      drag(grid, { clientX: 49 + 1, clientY: 22 + 4 + 7 }, { clientX: 49 + 4 * 8 + 6, clientY: 22 + 4 + 7 });
+      expect(window.getSelection()?.toString()).toBe("hello");
+      const sel = boxes(container);
+      expect(sel).toHaveLength(1);
+      expect([sel[0].style.left, sel[0].style.top, sel[0].style.width, sel[0].style.height]).toEqual([
+        "2px",
+        "2px",
+        "80px",
+        "22px"
+      ]);
+
+      // Ctrl+C 有文本选区时交给浏览器原生复制，不复制整格
+      const ev = new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true, cancelable: true });
+      grid.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(false);
+      expect(clip.writeText).not.toHaveBeenCalled();
+
+      // 右键菜单“复制”复制所选文本
+      grid.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 56, clientY: 27 })
+      );
+      const item = document.querySelector(COPY_SEL) as HTMLDivElement;
+      expect(item).toBeTruthy();
+      item.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(clip.writeText).toHaveBeenCalledWith("hello");
+
+      // 再在格内拖选后单击其他格：文本选区清除并切换选中单元格
+      drag(grid, { clientX: 49 + 1, clientY: 33 }, { clientX: 49 + 5 * 8 + 6, clientY: 33 });
+      expect(window.getSelection()?.toString()).toBe("hello ");
+      grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, ...point(1, 0) }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      expect(window.getSelection()?.toString() || "").toBe("");
+      expect(boxes(container)).toHaveLength(1);
+    } finally {
+      window.getSelection()?.removeAllRanges();
+      restoreRects();
+      renderer.destroy?.();
+      container.remove();
+      clip.restore();
+    }
+  });
+
+  it("按住拖出单元格切换为多选单元格并清除文本选区，拖出后 Ctrl+C 复制单元格", () => {
+    const clip = stubClipboard();
+    const restoreRects = stubCharRects();
+    const { container, grid, renderer } = mount(makeTextDoc());
+    try {
+      // 先在 A1 格内拖动选中文字，再拖出到 B2
+      grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 50, clientY: 33 }));
+      document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 87, clientY: 33 }));
+      expect(window.getSelection()?.toString()).toBe("hello");
+      const out = point(1, 1);
+      document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, ...out }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      expect(window.getSelection()?.toString() || "").toBe("");
+      const sel = boxes(container);
+      expect(sel).toHaveLength(1);
+      expect([sel[0].style.left, sel[0].style.top, sel[0].style.width, sel[0].style.height]).toEqual([
+        "2px",
+        "2px",
+        "160px",
+        "44px"
+      ]);
+
+      const ev = new KeyboardEvent("keydown", { key: "c", ctrlKey: true, bubbles: true, cancelable: true });
+      grid.dispatchEvent(ev);
+      expect(ev.defaultPrevented).toBe(true);
+      expect(clip.writeText).toHaveBeenCalledWith("hello world\tb\r\n1\t2");
+    } finally {
+      window.getSelection()?.removeAllRanges();
+      restoreRects();
+      renderer.destroy?.();
+      container.remove();
+      clip.restore();
+    }
+  });
+
+  // 用字符宽 8px、高 14px 的假矩形驱动文本插入点定位（jsdom 无布局，Range.getClientRects 默认返回空）
+  function stubCharRects(): () => void {
+    const original = Object.getOwnPropertyDescriptor(Range.prototype, "getClientRects");
+    Object.defineProperty(Range.prototype, "getClientRects", {
+      configurable: true,
+      writable: true,
+      value: function (this: Range) {
+        const node = this.startContainer;
+        if (!node || node.nodeType !== 3) return [] as unknown as DOMRectList;
+        let cell = (node as Text).parentElement;
+        while (cell && !(cell.style.width && cell.style.height)) cell = cell.parentElement;
+        if (!cell) return [] as unknown as DOMRectList;
+        const left = 46 + parseFloat(cell.style.left || "0") + 3 + (this.startOffset || 0) * 8;
+        const top = 22 + parseFloat(cell.style.top || "0") + 4;
+        const rect = {
+          left,
+          top,
+          right: left + 8,
+          bottom: top + 14,
+          width: 8,
+          height: 14,
+          x: left,
+          y: top,
+          toJSON: () => ({})
+        };
+        return [rect] as unknown as DOMRectList;
+      }
+    });
+    return () => {
+      if (original) Object.defineProperty(Range.prototype, "getClientRects", original);
+      else delete (Range.prototype as unknown as { getClientRects?: unknown }).getClientRects;
+    };
+  }
+
+  function drag(
+    grid: HTMLDivElement,
+    start: { clientX: number; clientY: number },
+    end: { clientX: number; clientY: number }
+  ): void {
+    grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, ...start }));
+    document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, ...end }));
+    document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+  }
+
+  function makeTextDoc(): WorkbookDoc {
+    return {
+      format: "xlsx",
+      styles: [{}],
+      sheets: [
+        {
+          name: "文本",
+          rows: {
+            0: { 0: { v: "hello world", type: "s" }, 1: { v: "b", type: "s" } },
+            1: { 0: { v: "1", type: "n" }, 1: { v: "2", type: "n" } }
+          },
+          defaultColWidthPx: 80,
+          defaultRowHeightPx: 22,
+          maxRow: 1,
+          maxCol: 1
+        }
+      ]
+    };
+  }
+
+  it("复制时转义制表符/换行/双引号、保留空单元格并跳过隐藏列", () => {
+    const clip = stubClipboard();
+    const doc: WorkbookDoc = {
+      format: "xlsx",
+      styles: [{}],
+      sheets: [
+        {
+          name: "转义",
+          rows: {
+            0: {
+              0: { v: 'he said "hi"', type: "s" },
+              1: { v: "hidden", type: "s" },
+              2: { v: "a\tb\nc", type: "s" },
+              3: { v: "", type: "s" }
+            }
+          },
+          hiddenCols: [1],
+          defaultColWidthPx: 80,
+          defaultRowHeightPx: 22,
+          maxRow: 0,
+          maxCol: 3
+        }
+      ]
+    };
+    const { container, grid, renderer } = mount(doc);
+    try {
+      // 隐藏列 B（宽 0）：列位置 A=0..80, B=80..80, C=80..160, D=160..240
+      grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, ...point(0, 0) }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      grid.dispatchEvent(
+        new MouseEvent("mousedown", {
+          bubbles: true,
+          button: 0,
+          shiftKey: true,
+          clientX: 46 + 160 + 10,
+          clientY: 27
+        })
+      );
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      // 选区宽度不含隐藏列：A+C+D = 240
+      const sel = boxes(container);
+      expect(sel[0].style.width).toBe("240px");
+      copyViaMenu(grid, point(0, 0));
+      expect(clip.writeText).toHaveBeenLastCalledWith('"he said ""hi"""\t"a\tb\nc"\t');
+    } finally {
+      renderer.destroy?.();
+      container.remove();
+      clip.restore();
+    }
+  });
+
+  it("冻结窗格下选区按冻结边界拆块并随滚动更新", () => {
+    const clip = stubClipboard();
+    const doc: WorkbookDoc = {
+      format: "xlsx",
+      styles: [{}],
+      sheets: [
+        {
+          name: "冻结",
+          rows: {
+            0: { 0: { v: "A1", type: "s" }, 1: { v: "B1", type: "s" } },
+            1: { 0: { v: "A2", type: "s" }, 1: { v: "B2", type: "s" } }
+          },
+          freeze: { rows: 1, cols: 1 },
+          defaultColWidthPx: 80,
+          defaultRowHeightPx: 22,
+          maxRow: 1,
+          maxCol: 1
+        }
+      ]
+    };
+    const { container, grid, renderer } = mount(doc);
+    try {
+      // 冻结列 A 内点击 A2（垂直方向非冻结）：命中 row 1, col 0
+      grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, ...point(0, 1) }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      let sel = boxes(container);
+      expect(sel).toHaveLength(1);
+      expect([sel[0].style.left, sel[0].style.top]).toEqual(["2px", "24px"]);
+
+      // 选区 A1:B2 跨冻结行列边界 → 拆成 4 块
+      grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, ...point(0, 0) }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      grid.dispatchEvent(
+        new MouseEvent("mousedown", { bubbles: true, button: 0, shiftKey: true, ...point(1, 1) })
+      );
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      sel = boxes(container);
+      expect(sel).toHaveLength(4);
+
+      // 跨冻结分块只在选区外缘描边，内部冻结分界线不重复描边
+      const block = (l: string, t: string): HTMLDivElement =>
+        sel.find(b => b.style.left === l && b.style.top === t) as HTMLDivElement;
+      const hasEdge = (b: HTMLDivElement, side: "top" | "right" | "bottom" | "left"): boolean => edge(b, side) !== null;
+      const edgesOf = (b: HTMLDivElement): boolean[] => [
+        hasEdge(b, "top"),
+        hasEdge(b, "right"),
+        hasEdge(b, "bottom"),
+        hasEdge(b, "left")
+      ];
+      const topLeft = block("2px", "2px");
+      expect(edgesOf(topLeft)).toEqual([true, false, false, true]);
+      const topRight = block("82px", "2px");
+      expect(edgesOf(topRight)).toEqual([true, true, false, false]);
+      const bottomLeft = block("2px", "24px");
+      expect(edgesOf(bottomLeft)).toEqual([false, false, true, true]);
+      const bottomRight = block("82px", "24px");
+      expect(edgesOf(bottomRight)).toEqual([false, true, true, false]);
+      // 锚点为 A1：左上冻结块整体是活动单元格不填充，其余三块各自填充
+      expect(fillsOf(topLeft)).toHaveLength(0);
+      expect(fillsOf(topRight).map(f => [f.style.left, f.style.top, f.style.width, f.style.height])).toEqual([
+        ["0px", "0px", "80px", "22px"]
+      ]);
+      expect(fillsOf(bottomLeft).map(f => [f.style.left, f.style.top, f.style.width, f.style.height])).toEqual([
+        ["0px", "0px", "80px", "22px"]
+      ]);
+      expect(fillsOf(bottomRight).map(f => [f.style.left, f.style.top, f.style.width, f.style.height])).toEqual([
+        ["0px", "0px", "80px", "22px"]
+      ]);
+
+      // 横向滚动 20px：冻结列部分位置不变，非冻结列部分左移并被冻结列遮挡裁剪
+      grid.scrollLeft = 20;
+      grid.dispatchEvent(new Event("scroll"));
+      sel = boxes(container);
+      const rects = sel.map(b => [b.style.left, b.style.top, b.style.width, b.style.height]);
+      expect(rects).toContainEqual(["2px", "2px", "80px", "22px"]);
+      expect(rects).toContainEqual(["82px", "2px", "60px", "22px"]);
+      expect(rects).toContainEqual(["2px", "24px", "80px", "22px"]);
+      expect(rects).toContainEqual(["82px", "24px", "60px", "22px"]);
+      // 被冻结列遮挡的非冻结块不再画左侧内部边
+      const clippedRight = block("82px", "2px");
+      expect(hasEdge(clippedRight, "left")).toBe(false);
+      expect(fillsOf(clippedRight).map(f => [f.style.left, f.style.top, f.style.width, f.style.height])).toEqual([
+        ["0px", "0px", "60px", "22px"]
+      ]);
+
+      copyViaMenu(grid, point(1, 1));
+      expect(clip.writeText).toHaveBeenLastCalledWith("A1\tB1\r\nA2\tB2");
+    } finally {
+      renderer.destroy?.();
+      container.remove();
+      clip.restore();
+    }
+  });
+
+  it("复制写入多格式剪贴板（text/plain、text/html、image/png）", async () => {
+    const clip = stubMultiClipboard();
+    const fakeCtx = new Proxy({} as Record<string, unknown>, {
+      get: (_target, key) => {
+        const k = String(key);
+        if (k === "createLinearGradient" || k === "createRadialGradient") {
+          return () => ({ addColorStop: () => undefined });
+        }
+        return () => undefined;
+      },
+      set: () => true
+    });
+    HTMLCanvasElement.prototype.getContext = (() => fakeCtx) as unknown as typeof HTMLCanvasElement.prototype.getContext;
+    const originalToBlob = HTMLCanvasElement.prototype.toBlob;
+    HTMLCanvasElement.prototype.toBlob = function (cb: BlobCallback): void {
+      cb(new Blob(["png"], { type: "image/png" }));
+    } as typeof HTMLCanvasElement.prototype.toBlob;
+    const { container, grid, renderer } = mount(makeDoc());
+    try {
+      grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, ...point(0, 0) }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      copyViaMenu(grid, point(0, 0));
+      expect(clip.write).toHaveBeenCalledTimes(1);
+      expect(clip.items).toHaveLength(1);
+      const data = clip.items[0];
+      expect(Object.keys(data).sort()).toEqual(["image/png", "text/html", "text/plain"]);
+      const plain = data["text/plain"] as Blob;
+      expect(plain.type).toBe("text/plain");
+      expect(await plain.text()).toBe("标题");
+      const html = data["text/html"] as Blob;
+      expect(html.type).toBe("text/html");
+      const htmlText = await html.text();
+      expect(htmlText).toContain("<table");
+      expect(htmlText).toContain("标题");
+      const png = await (data["image/png"] as Promise<Blob>);
+      expect(png.type).toBe("image/png");
+      expect(clip.writeText).not.toHaveBeenCalled();
+    } finally {
+      renderer.destroy?.();
+      container.remove();
+      clip.restore();
+      HTMLCanvasElement.prototype.toBlob = originalToBlob;
+    }
+  });
+
+  it("HTML 剪贴板内容生成合并跨行跨列、转义特殊字符、换行转 <br> 并跳过隐藏列", async () => {
+    const clip = stubMultiClipboard();
+    const merged = mount(makeDoc());
+    try {
+      // 选择合并区域 A2:B3（点击从格 B3 扩展到整块）
+      merged.grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, ...point(1, 2) }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      copyViaMenu(merged.grid, point(1, 2));
+      expect(clip.write).toHaveBeenCalledTimes(1);
+      const mergedData = clip.items[0];
+      // 无 canvas 2d 时不写 image/png
+      expect(Object.keys(mergedData).sort()).toEqual(["text/html", "text/plain"]);
+      const mergedHtml = await (mergedData["text/html"] as Blob).text();
+      expect(mergedHtml).toContain('colspan="2"');
+      expect(mergedHtml).toContain('rowspan="2"');
+      expect(mergedHtml).toContain("合并内容");
+    } finally {
+      merged.renderer.destroy?.();
+      merged.container.remove();
+    }
+
+    const doc: WorkbookDoc = {
+      format: "xlsx",
+      styles: [{}],
+      sheets: [
+        {
+          name: "转义",
+          rows: {
+            0: {
+              0: { v: 'he said "hi"', type: "s" },
+              1: { v: "hidden", type: "s" },
+              2: { v: "a\tb\nc", type: "s" },
+              3: { v: "", type: "s" }
+            }
+          },
+          hiddenCols: [1],
+          defaultColWidthPx: 80,
+          defaultRowHeightPx: 22,
+          maxRow: 0,
+          maxCol: 3
+        }
+      ]
+    };
+    const escaped = mount(doc);
+    try {
+      escaped.grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, ...point(0, 0) }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      escaped.grid.dispatchEvent(
+        new MouseEvent("mousedown", { bubbles: true, button: 0, shiftKey: true, clientX: 46 + 160 + 10, clientY: 27 })
+      );
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      copyViaMenu(escaped.grid, point(0, 0));
+      expect(clip.write).toHaveBeenCalledTimes(2);
+      const data = clip.items[1];
+      const htmlText = await (data["text/html"] as Blob).text();
+      expect(htmlText).toContain("he said &quot;hi&quot;");
+      expect(htmlText).toContain("a\tb<br>c");
+      expect(htmlText).not.toContain("hidden");
+      expect((data["text/plain"] as Blob).size).toBeGreaterThan(0);
+    } finally {
+      escaped.renderer.destroy?.();
+      escaped.container.remove();
+      clip.restore();
+    }
+  });
+
+  it("列标/行号边界拖拽调整列宽与行高，悬停光标反馈，Esc 取消恢复原尺寸", () => {
+    const { container, grid, renderer } = mount(makeGridDoc());
+    const header = (kind: "col" | "row", index: number): HTMLDivElement =>
+      container.querySelector(`[data-openloom-fileviewer-header-${kind}="${index}"]`) as HTMLDivElement;
+    try {
+      // 悬停边界显示调整光标；悬停表头可点击区域显示方向箭头；其他区域恢复默认
+      grid.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 126, clientY: 10 }));
+      expect(grid.style.cursor).toBe("col-resize");
+      grid.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 10, clientY: 44 }));
+      expect(grid.style.cursor).toBe("row-resize");
+      grid.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 70, clientY: 10 }));
+      const colArrow = grid.style.cursor;
+      expect(colArrow).toContain("data:image/svg+xml;base64,");
+      expect(colArrow).toContain("8 14");
+      grid.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 10, clientY: 55 }));
+      const rowArrow = grid.style.cursor;
+      expect(rowArrow).toContain("data:image/svg+xml;base64,");
+      expect(rowArrow).toContain("14 8");
+      expect(rowArrow).not.toBe(colArrow);
+      grid.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 56, clientY: 27 }));
+      expect(grid.style.cursor).toBe("");
+      grid.dispatchEvent(new MouseEvent("mouseleave"));
+      expect(grid.style.cursor).toBe("");
+
+      // 拖拽列 A 右边界 +40px：列宽 80 → 120，后续列右移
+      grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 126, clientY: 10 }));
+      const guide = container.querySelector('[data-openloom-fileviewer-resize-guide="1"]') as HTMLDivElement;
+      expect(guide).toBeTruthy();
+      expect(guide.style.display).toBe("block");
+      expect(grid.style.cursor).toBe("col-resize");
+      document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 166, clientY: 10 }));
+      expect(header("col", 0).style.width).toBe("120px");
+      expect(header("col", 1).style.left).toBe("120px");
+      expect(guide.style.left).toBe("165px");
+      const cellA = Array.from(container.querySelectorAll("div")).find(d => d.textContent === "a") as HTMLDivElement;
+      expect(cellA.style.width).toBe("120px");
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      expect(grid.style.cursor).toBe("");
+      expect(guide.style.display).toBe("none");
+
+      // 再次拖动列 A 到 150，Esc 取消恢复为上一次提交的 120
+      grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 166, clientY: 10 }));
+      document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 196, clientY: 10 }));
+      expect(header("col", 0).style.width).toBe("150px");
+      grid.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(header("col", 0).style.width).toBe("120px");
+      expect(guide.style.display).toBe("none");
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+
+      // 拖拽行 1 下边界 +18px：行高 22 → 40，后续行下移
+      grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 44 }));
+      document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 10, clientY: 62 }));
+      expect(header("row", 0).style.height).toBe("40px");
+      expect(header("row", 1).style.top).toBe("40px");
+      expect(guide.style.top).toBe("61px");
+      const cellA2 = Array.from(container.querySelectorAll("div")).find(d => d.textContent === "a") as HTMLDivElement;
+      expect(cellA2.style.height).toBe("40px");
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      expect(grid.style.cursor).toBe("");
+      expect(guide.style.display).toBe("none");
+    } finally {
+      renderer.destroy?.();
+      container.remove();
+    }
+  });
+
+  it("表头点选/拖动/Shift 选择整行整列，右键设置列宽/行高并应用到所选范围", () => {
+    const { container, grid, renderer } = mount(makeGridDoc());
+    const header = (kind: "col" | "row", index: number): HTMLDivElement =>
+      container.querySelector(`[data-openloom-fileviewer-header-${kind}="${index}"]`) as HTMLDivElement;
+    const headerSelection = (kind: "col" | "row"): HTMLDivElement[] =>
+      Array.from(container.querySelectorAll(`[data-openloom-fileviewer-header-selection="${kind}"]`)) as HTMLDivElement[];
+    const fillCovers = (box: ParentNode, x: number, y: number): boolean =>
+      fillsOf(box).some(f => {
+        const l = parseFloat(f.style.left) || 0;
+        const t = parseFloat(f.style.top) || 0;
+        const w = parseFloat(f.style.width) || 0;
+        const h = parseFloat(f.style.height) || 0;
+        return x > l && x < l + w && y > t && y < t + h;
+      });
+    const click = (clientX: number, clientY: number, shiftKey = false): void => {
+      grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, shiftKey, clientX, clientY }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+    };
+    try {
+      // 先选单元格 A1，再点列标 A：单元格选区清除并高亮整列 A
+      click(56, 27);
+      expect(boxes(container)).toHaveLength(1);
+      click(70, 10);
+      expect(boxes(container)).toHaveLength(0);
+      let colOverlay = headerSelection("col");
+      expect(colOverlay).toHaveLength(1);
+      expect([colOverlay[0].style.left, colOverlay[0].style.top, colOverlay[0].style.width]).toEqual([
+        "2px",
+        "2px",
+        "80px"
+      ]);
+      // 整列选中与多选单元格一致：四边粗框 + 首格（活动格 A1）不画底色，其余行有底色
+      for (const side of ["top", "right", "bottom", "left"] as const) {
+        expect(edge(colOverlay[0], side)).toBeTruthy();
+      }
+      expect(fillCovers(colOverlay[0], 40, 11)).toBe(false);
+      expect(fillCovers(colOverlay[0], 40, 33)).toBe(true);
+      expect(header("col", 0).style.fontWeight).toBe("600");
+      expect(header("col", 1).style.fontWeight).toBe("400");
+      expect(header("row", 0).style.fontWeight).toBe("400");
+
+      // Shift+点击列标 B：扩展为 A:B
+      click(150, 10, true);
+      colOverlay = headerSelection("col");
+      expect(colOverlay).toHaveLength(1);
+      expect(colOverlay[0].style.width).toBe("160px");
+      // 活动格 A1 保持无底色，B1 与 A2 落入选区底色
+      expect(fillCovers(colOverlay[0], 40, 11)).toBe(false);
+      expect(fillCovers(colOverlay[0], 120, 11)).toBe(true);
+      expect(fillCovers(colOverlay[0], 40, 33)).toBe(true);
+      expect(header("col", 1).style.fontWeight).toBe("600");
+      expect(header("col", 2).style.fontWeight).toBe("400");
+
+      // 右键列标弹出「设置列宽…」，Esc 关闭菜单保留选区
+      grid.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 70, clientY: 10 })
+      );
+      let item = document.querySelector('[data-openloom-fileviewer-menu-size="col"]') as HTMLDivElement;
+      expect(item).toBeTruthy();
+      expect(item.textContent).toBe("设置列宽…");
+      document.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true }));
+      expect(document.querySelector("[data-openloom-fileviewer-menu]")).toBeNull();
+      expect(headerSelection("col")).toHaveLength(1);
+
+      // 右键选中列范围内的单元格 A2 同样弹出设置列宽；确定后 A/B 均设为 120px
+      grid.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 56, clientY: 49 })
+      );
+      item = document.querySelector('[data-openloom-fileviewer-menu-size="col"]') as HTMLDivElement;
+      expect(item).toBeTruthy();
+      item.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(document.querySelector('[data-openloom-fileviewer-size-dialog="col"]')).toBeTruthy();
+      const input = document.querySelector('[data-openloom-fileviewer-size-input="1"]') as HTMLInputElement;
+      expect(input.value).toBe("80");
+      input.value = "120";
+      (
+        document.querySelector('[data-openloom-fileviewer-size-ok="1"]') as HTMLButtonElement
+      ).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(document.querySelector('[data-openloom-fileviewer-size-overlay="1"]')).toBeNull();
+      expect(header("col", 0).style.width).toBe("120px");
+      expect(header("col", 1).style.width).toBe("120px");
+      expect(header("col", 2).style.left).toBe("240px");
+      expect(headerSelection("col")[0].style.width).toBe("240px");
+      expect(header("col", 0).style.fontWeight).toBe("600");
+
+      // 拖动列标 C → D：选中列 C:D（索引 2,3）
+      grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 326, clientY: 10 }));
+      document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 406, clientY: 10 }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      colOverlay = headerSelection("col");
+      expect(colOverlay).toHaveLength(1);
+      expect([colOverlay[0].style.left, colOverlay[0].style.width]).toEqual(["242px", "160px"]);
+      expect(header("col", 2).style.fontWeight).toBe("600");
+      expect(header("col", 3).style.fontWeight).toBe("600");
+      expect(header("col", 0).style.fontWeight).toBe("400");
+      expect(boxes(container)).toHaveLength(0);
+
+      // 拖动行号 2 → 3：选中行 2:3（索引 1,2），清空列选区高亮
+      grid.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, button: 0, clientX: 10, clientY: 55 }));
+      document.dispatchEvent(new MouseEvent("mousemove", { bubbles: true, clientX: 10, clientY: 77 }));
+      document.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+      expect(headerSelection("col")).toHaveLength(0);
+      const rowOverlay = headerSelection("row");
+      expect(rowOverlay).toHaveLength(1);
+      expect([
+        rowOverlay[0].style.left,
+        rowOverlay[0].style.top,
+        rowOverlay[0].style.width,
+        rowOverlay[0].style.height
+      ]).toEqual(["2px", "24px", "880px", "44px"]);
+      // 整行选中：四边粗框 + 首格（活动格 A2）不画底色，B2 与 A3 有底色
+      for (const side of ["top", "right", "bottom", "left"] as const) {
+        expect(edge(rowOverlay[0], side)).toBeTruthy();
+      }
+      // 此时列 A/B 已被设为 120px：首格 A2（0..120）无底色，B2 与 A3 有底色
+      expect(fillCovers(rowOverlay[0], 60, 11)).toBe(false);
+      expect(fillCovers(rowOverlay[0], 180, 11)).toBe(true);
+      expect(fillCovers(rowOverlay[0], 60, 33)).toBe(true);
+      expect(header("row", 1).style.fontWeight).toBe("600");
+      expect(header("row", 2).style.fontWeight).toBe("600");
+      expect(header("row", 3).style.fontWeight).toBe("400");
+      expect(header("col", 2).style.fontWeight).toBe("400");
+
+      // 右键行号 2 弹出「设置行高…」；设为 36px 后两行均为 36，第 4 行下移
+      grid.dispatchEvent(
+        new MouseEvent("contextmenu", { bubbles: true, cancelable: true, button: 2, clientX: 10, clientY: 55 })
+      );
+      item = document.querySelector('[data-openloom-fileviewer-menu-size="row"]') as HTMLDivElement;
+      expect(item).toBeTruthy();
+      expect(item.textContent).toBe("设置行高…");
+      item.dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(document.querySelector('[data-openloom-fileviewer-size-dialog="row"]')).toBeTruthy();
+      const rowInput = document.querySelector('[data-openloom-fileviewer-size-input="1"]') as HTMLInputElement;
+      expect(rowInput.value).toBe("22");
+      rowInput.value = "36";
+      (
+        document.querySelector('[data-openloom-fileviewer-size-ok="1"]') as HTMLButtonElement
+      ).dispatchEvent(new MouseEvent("click", { bubbles: true }));
+      expect(header("row", 0).style.height).toBe("22px");
+      expect(header("row", 1).style.height).toBe("36px");
+      expect(header("row", 2).style.height).toBe("36px");
+      expect(header("row", 3).style.top).toBe("94px");
+      const rowOverlay2 = headerSelection("row");
+      expect(rowOverlay2).toHaveLength(1);
+      expect([rowOverlay2[0].style.top, rowOverlay2[0].style.height]).toEqual(["24px", "72px"]);
+
+      // 点击单元格：清空表头选区并恢复单元格单选，表头样式复原
+      click(56, 27);
+      expect(headerSelection("row")).toHaveLength(0);
+      expect(boxes(container)).toHaveLength(1);
+      expect(header("row", 1).style.fontWeight).toBe("400");
+      expect(header("col", 2).style.fontWeight).toBe("400");
+    } finally {
+      renderer.destroy?.();
+      container.remove();
+    }
   });
 });

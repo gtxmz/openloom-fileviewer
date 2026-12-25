@@ -52,6 +52,21 @@ const MAX_COLS = 16384;
 const MAX_ROWS = MAX_SHEET_ROWS;
 const SLACK_PX = 80;
 const COL_KEY_STRIDE = 16384;
+/** Excel 选区外轮廓框：2px 绿色实线，以选区边界线为中心（与单元格边框同一条中心线） */
+const SELECTION_BORDER_COLOR = "#217346";
+const SELECTION_BORDER_WIDTH = 2;
+/** 表头拖拽调尺寸：边界命中容差与列宽/行高上下限 */
+const HEADER_RESIZE_TOLERANCE = 5;
+const MIN_COL_WIDTH = 12;
+const MAX_COL_WIDTH = 1600;
+const MIN_ROW_HEIGHT = 12;
+const MAX_ROW_HEIGHT = 1000;
+const HEADER_SELECTED_BG = "#d5e6da";
+const HEADER_SELECTED_TEXT = "#1d5c38";
+/** 复制为图片的上限：单元格数量、单边像素与总像素（超出只写文本/HTML） */
+const MAX_IMAGE_CELLS = 5000;
+const MAX_IMAGE_DIM = 4096;
+const MAX_IMAGE_PIXELS = 4000000;
 
 /** 清空子节点（不依赖 Element.replaceChildren，兼容 Safari 13 及更老内核） */
 function clearChildren(el: Element): void {
@@ -208,6 +223,54 @@ function findFirstIndex(prefix: Float64Array, value: number, count: number): num
     else hi = mid;
   }
   return lo;
+}
+
+interface CellPos {
+  r: number;
+  c: number;
+}
+
+interface CellRange {
+  r1: number;
+  c1: number;
+  r2: number;
+  c2: number;
+}
+
+type HeaderAxis = "col" | "row";
+
+/** 表头可点击区域悬停光标：列标向下箭头、行号向右箭头 */
+const HEADER_ARROW_CURSOR: Record<HeaderAxis, string> = {
+  col: 'url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNiIgaGVpZ2h0PSIxNiIgdmlld0JveD0iMCAwIDE2IDE2Ij48cGF0aCBkPSJNNyAyaDJ2Nmg0bC01IDYtNS02aDR6IiBmaWxsPSIjZmZmIiBzdHJva2U9IiMxZjIzMjkiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjwvc3ZnPg==") 8 14, pointer',
+  row: 'url("data:image/svg+xml;base64,PHN2ZyB4bWxucz0iaHR0cDovL3d3dy53My5vcmcvMjAwMC9zdmciIHdpZHRoPSIxNiIgaGVpZ2h0PSIxNiIgdmlld0JveD0iMCAwIDE2IDE2Ij48cGF0aCBkPSJNMiA3aDZWM2w2IDUtNiA1di00SDJ6IiBmaWxsPSIjZmZmIiBzdHJva2U9IiMxZjIzMjkiIHN0cm9rZS13aWR0aD0iMSIgc3Ryb2tlLWxpbmVqb2luPSJyb3VuZCIvPjwvc3ZnPg==") 14 8, pointer'
+};
+
+interface HeaderSelection {
+  kind: HeaderAxis;
+  anchor: number;
+  a: number;
+  b: number;
+}
+
+interface ResizeDragState {
+  kind: HeaderAxis;
+  index: number;
+  startPos: number;
+  startSize: number;
+  prevOverride: number | undefined;
+}
+
+/** 返回包含 (r,c) 的合并区域（0-based 闭区间），无合并时返回 null */
+function mergeRectAt(L: SheetLayout, r: number, c: number): CellRange | null {
+  const merges = L.sheet.merges;
+  if (!merges || merges.length === 0) return null;
+  for (let i = 0; i < merges.length; i++) {
+    const m = merges[i];
+    if (r >= m.r1 && r <= m.r2 && c >= m.c1 && c <= m.c2) {
+      return { r1: m.r1, c1: m.c1, r2: m.r2, c2: m.c2 };
+    }
+  }
+  return null;
 }
 
 const BORDER_STYLE_MAP: Record<string, [string, number]> = {
@@ -534,6 +597,345 @@ function resolveCellBorderCss(
     if (db.left) out.left = borderSideCss(db.left);
   }
   return out;
+}
+
+interface SelectionRect {
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+}
+
+/** 从 base 矩形中挖掉 cut 矩形，返回剩余部分（最多 4 块；不相交时原样返回） */
+function subtractSelectionRect(base: SelectionRect, cut: SelectionRect): SelectionRect[] {
+  const ix1 = Math.max(base.x, cut.x);
+  const iy1 = Math.max(base.y, cut.y);
+  const ix2 = Math.min(base.x + base.w, cut.x + cut.w);
+  const iy2 = Math.min(base.y + base.h, cut.y + cut.h);
+  if (ix2 <= ix1 || iy2 <= iy1) return [base];
+  const out: SelectionRect[] = [];
+  if (iy1 > base.y) out.push({ x: base.x, y: base.y, w: base.w, h: iy1 - base.y });
+  if (iy2 < base.y + base.h) out.push({ x: base.x, y: iy2, w: base.w, h: base.y + base.h - iy2 });
+  const midH = iy2 - iy1;
+  if (ix1 > base.x) out.push({ x: base.x, y: iy1, w: ix1 - base.x, h: midH });
+  if (ix2 < base.x + base.w) out.push({ x: ix2, y: iy1, w: base.x + base.w - ix2, h: midH });
+  return out;
+}
+
+interface CellTextPos {
+  node: Text;
+  offset: number;
+}
+
+interface CellCharBox {
+  node: Text;
+  index: number;
+  left: number;
+  top: number;
+  right: number;
+  bottom: number;
+}
+
+/** 采集单元格元素内每个可见字符的视口矩形，用于按鼠标位置定位文本插入点 */
+function collectCellCharBoxes(el: HTMLElement): CellCharBox[] {
+  const out: CellCharBox[] = [];
+  if (typeof document === "undefined") return out;
+  const doc = el.ownerDocument || document;
+  const walker = doc.createTreeWalker(el, 4 /* NodeFilter.SHOW_TEXT */, null);
+  let node = walker.nextNode();
+  while (node) {
+    const text = node as Text;
+    const data = text.data;
+    for (let i = 0; i < data.length; i++) {
+      const code = data.charCodeAt(i);
+      if (code === 10 || code === 13) continue;
+      const range = doc.createRange();
+      range.setStart(text, i);
+      range.setEnd(text, i + 1);
+      let rect: { left: number; top: number; right: number; bottom: number; width: number; height: number } | null = null;
+      try {
+        const rects = typeof range.getClientRects === "function" ? range.getClientRects() : null;
+        rect = rects && rects.length > 0 ? rects[0] : range.getBoundingClientRect();
+      } catch {
+        rect = null;
+      }
+      if (!rect || (rect.width <= 0 && rect.height <= 0)) continue;
+      out.push({
+        node: text,
+        index: i,
+        left: rect.left,
+        top: rect.top,
+        right: rect.right,
+        bottom: rect.bottom
+      });
+    }
+    node = walker.nextNode();
+  }
+  return out;
+}
+
+/** 按视口坐标在字符矩形中定位最近的插入点（行内取最近字符，落在字符中线左右决定前后） */
+function cellTextPosAt(boxes: CellCharBox[], x: number, y: number): CellTextPos | null {
+  if (boxes.length === 0) return null;
+  const lines: Array<{ boxes: CellCharBox[]; top: number; bottom: number }> = [];
+  for (let i = 0; i < boxes.length; i++) {
+    const b = boxes[i];
+    let line = lines.length > 0 ? lines[lines.length - 1] : null;
+    if (line) {
+      const overlap = Math.min(b.bottom, line.bottom) - Math.max(b.top, line.top);
+      const minH = Math.max(1, Math.min(b.bottom - b.top, line.bottom - line.top));
+      if (overlap < minH * 0.4) line = null;
+    }
+    if (!line) {
+      line = { boxes: [], top: b.top, bottom: b.bottom };
+      lines.push(line);
+    }
+    line.boxes.push(b);
+    if (b.top < line.top) line.top = b.top;
+    if (b.bottom > line.bottom) line.bottom = b.bottom;
+  }
+  let chosen = lines[0];
+  let bestLineScore = Infinity;
+  for (let i = 0; i < lines.length; i++) {
+    const ln = lines[i];
+    const cy = (ln.top + ln.bottom) / 2;
+    let d = 0;
+    if (y < ln.top) d = ln.top - y;
+    else if (y > ln.bottom) d = y - ln.bottom;
+    const score = d * 1000 + Math.abs(y - cy);
+    if (score < bestLineScore) {
+      bestLineScore = score;
+      chosen = ln;
+    }
+  }
+  let bestBox = chosen.boxes[0];
+  let bestBoxScore = Infinity;
+  for (let i = 0; i < chosen.boxes.length; i++) {
+    const b = chosen.boxes[i];
+    const dx = x < b.left ? b.left - x : x > b.right ? x - b.right : 0;
+    const score = dx * 1000 + Math.abs(x - (b.left + b.right) / 2);
+    if (score < bestBoxScore) {
+      bestBoxScore = score;
+      bestBox = b;
+    }
+  }
+  const mid = (bestBox.left + bestBox.right) / 2;
+  return { node: bestBox.node, offset: x < mid ? bestBox.index : bestBox.index + 1 };
+}
+
+/** 在 canvas 上按 CSS 边框字符串绘制矩形的一条边 */
+function drawCanvasBorderSide(
+  ctx: CanvasRenderingContext2D,
+  cssSide: string | undefined,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  side: "top" | "right" | "bottom" | "left"
+): void {
+  if (!cssSide || cssSide === "none") return;
+  const m = /^([\d.]+)px\s+(\S+)\s+(.+)$/.exec(cssSide.trim());
+  if (!m) return;
+  const lw = Number(m[1]);
+  if (!(lw > 0)) return;
+  const lineStyle = m[2];
+  const color = m[3].trim();
+  ctx.save();
+  ctx.strokeStyle = color;
+  ctx.setLineDash(lineStyle === "dashed" ? [lw * 3, lw * 2] : lineStyle === "dotted" ? [lw, lw * 2] : []);
+  ctx.beginPath();
+  if (lineStyle === "double" && lw >= 2) {
+    ctx.lineWidth = 1;
+    if (side === "top") {
+      ctx.moveTo(x, y + 0.5);
+      ctx.lineTo(x + w, y + 0.5);
+      ctx.moveTo(x, y + lw - 0.5);
+      ctx.lineTo(x + w, y + lw - 0.5);
+    } else if (side === "bottom") {
+      ctx.moveTo(x, y + h - 0.5);
+      ctx.lineTo(x + w, y + h - 0.5);
+      ctx.moveTo(x, y + h - lw + 0.5);
+      ctx.lineTo(x + w, y + h - lw + 0.5);
+    } else if (side === "left") {
+      ctx.moveTo(x + 0.5, y);
+      ctx.lineTo(x + 0.5, y + h);
+      ctx.moveTo(x + lw - 0.5, y);
+      ctx.lineTo(x + lw - 0.5, y + h);
+    } else {
+      ctx.moveTo(x + w - 0.5, y);
+      ctx.lineTo(x + w - 0.5, y + h);
+      ctx.moveTo(x + w - lw + 0.5, y);
+      ctx.lineTo(x + w - lw + 0.5, y + h);
+    }
+  } else {
+    ctx.lineWidth = lw;
+    if (side === "top") {
+      ctx.moveTo(x, y + lw / 2);
+      ctx.lineTo(x + w, y + lw / 2);
+    } else if (side === "bottom") {
+      ctx.moveTo(x, y + h - lw / 2);
+      ctx.lineTo(x + w, y + h - lw / 2);
+    } else if (side === "left") {
+      ctx.moveTo(x + lw / 2, y);
+      ctx.lineTo(x + lw / 2, y + h);
+    } else {
+      ctx.moveTo(x + w - lw / 2, y);
+      ctx.lineTo(x + w - lw / 2, y + h);
+    }
+  }
+  ctx.stroke();
+  ctx.restore();
+}
+
+/** 在 canvas 上绘制单元格填充（纯色 / 渐变 / 8px 平铺图案） */
+function paintCellFillOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  style: SheetStyle | undefined,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+): void {
+  const fill = style?.fill;
+  if (!fill) return;
+  if (typeof fill === "string") {
+    ctx.fillStyle = fill;
+    ctx.fillRect(x, y, w, h);
+    return;
+  }
+  if (fill.kind === "solid") {
+    ctx.fillStyle = fill.color;
+    ctx.fillRect(x, y, w, h);
+    return;
+  }
+  if (fill.kind === "gradient") {
+    if (fill.stops.length === 0) return;
+    const stops = fill.stops.slice().sort((a, b) => a.pos - b.pos);
+    const cx = x + w / 2;
+    const cy = y + h / 2;
+    let grad: CanvasGradient;
+    if (fill.gradientType === "path") {
+      grad = ctx.createRadialGradient(cx, cy, 0, cx, cy, Math.max(w, h) / 2);
+    } else {
+      const rad = ((((fill.degree % 360) + 360 + 90) % 360) * Math.PI) / 180;
+      const dx = Math.sin(rad);
+      const dy = -Math.cos(rad);
+      const len = Math.abs(w * dx) + Math.abs(h * dy);
+      grad = ctx.createLinearGradient(cx - (dx * len) / 2, cy - (dy * len) / 2, cx + (dx * len) / 2, cy + (dy * len) / 2);
+    }
+    for (let i = 0; i < stops.length; i++) {
+      const pos = Math.max(0, Math.min(1, stops[i].pos));
+      grad.addColorStop(pos, stops[i].color);
+    }
+    ctx.fillStyle = grad;
+    ctx.fillRect(x, y, w, h);
+    return;
+  }
+  const fg = fill.fg ?? "#000000";
+  const bg = fill.bg ?? "#ffffff";
+  if (fill.pattern === "solid") {
+    ctx.fillStyle = fg;
+    ctx.fillRect(x, y, w, h);
+    return;
+  }
+  ctx.fillStyle = bg;
+  ctx.fillRect(x, y, w, h);
+  const mask = patternMask(fill.pattern);
+  ctx.fillStyle = fg;
+  if (!mask || mask.length === 0) {
+    ctx.fillRect(x, y, w, h);
+    return;
+  }
+  const tileH = mask.length;
+  const tileW = mask[0].length;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+  for (let ty = 0; ty < h; ty += tileH) {
+    for (let tx = 0; tx < w; tx += tileW) {
+      for (let py = 0; py < tileH && ty + py < h; py++) {
+        const line = mask[py];
+        for (let px = 0; px < tileW && tx + px < w; px++) {
+          if (line[px] === "#") ctx.fillRect(x + tx + px, y + ty + py, 1, 1);
+        }
+      }
+    }
+  }
+  ctx.restore();
+}
+
+/** 在 canvas 上绘制单个单元格的文本（含对齐、自动换行、旋转） */
+function drawCellTextOnCanvas(
+  ctx: CanvasRenderingContext2D,
+  cell: SheetCell,
+  style: SheetStyle | undefined,
+  x: number,
+  y: number,
+  w: number,
+  h: number
+): void {
+  const text = cell.v;
+  if (!text) return;
+  const f = style?.font;
+  const fontSizePx = f?.sizePt && f.sizePt > 0 ? Math.round(f.sizePt * (4 / 3) * 100) / 100 : DEFAULT_FONT_PX;
+  const wrap = !!style?.wrap;
+  const padLeft = CELL_PAD_X + (style?.indent ? style.indent * 9 : 0);
+  const padRight = CELL_PAD_X;
+  let alignH = style?.alignH;
+  if (!alignH) {
+    if (cell.type === "n") alignH = "right";
+    else if (cell.type === "b" || cell.type === "e") alignH = "center";
+  }
+  const alignV = style?.alignV;
+  const innerW = Math.max(1, w - padLeft - padRight);
+  let lines: string[];
+  if (wrap) {
+    const wrapped = wrapText(text, innerW, {
+      fontFamily: cssFontFamily(f?.name),
+      fontSizePx,
+      bold: !!f?.bold,
+      italic: !!f?.italic
+    });
+    lines = wrapped.map(line => line.text);
+  } else {
+    lines = text.split(/\r\n|\r|\n/);
+  }
+  if (lines.length === 0) return;
+  const lineHeight = fontSizePx * (wrap ? WRAP_LINE_HEIGHT : 1.25);
+  const blockH = lines.length * lineHeight;
+  let top = y + (h - blockH) / 2;
+  if (alignV === "top") top = y + CELL_PAD_Y;
+  else if (alignV === "bottom") top = y + h - blockH - CELL_PAD_Y;
+  const rotation = style?.rotation ?? 0;
+  ctx.save();
+  ctx.beginPath();
+  ctx.rect(x, y, w, h);
+  ctx.clip();
+  ctx.font = `${f?.italic ? "italic " : ""}${f?.bold ? "700" : "400"} ${fontSizePx}px ${cssFontFamily(f?.name)}`;
+  ctx.fillStyle = f?.color ?? "#1f2329";
+  ctx.textBaseline = "middle";
+  if (rotation) {
+    ctx.translate(x + w / 2, y + h / 2);
+    ctx.rotate((-rotation * Math.PI) / 180);
+    ctx.textAlign = "center";
+    ctx.fillText(lines.join(" "), 0, 0);
+  } else {
+    let tx = x + padLeft;
+    if (alignH === "center") {
+      ctx.textAlign = "center";
+      tx = x + w / 2;
+    } else if (alignH === "right") {
+      ctx.textAlign = "right";
+      tx = x + w - padRight;
+    } else {
+      ctx.textAlign = "left";
+    }
+    for (let i = 0; i < lines.length; i++) {
+      ctx.fillText(lines[i], tx, top + lineHeight * (i + 0.5));
+    }
+  }
+  ctx.restore();
 }
 
 interface CellDecor {
@@ -929,6 +1331,39 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
   let frozenRowHeaderInner: HTMLDivElement | null = null;
   const tabEls: HTMLDivElement[] = [];
 
+  // 单元格选区与右键复制菜单
+  let selLayer: HTMLDivElement | null = null;
+  let selAnchor: CellPos | null = null;
+  let selFocus: CellPos | null = null;
+  let selRange: CellRange | null = null;
+  let selecting = false;
+  // 拖动模式：待判定 / 单元格内文本选择 / 划出单元格后多选单元格
+  let dragMode: "none" | "pending" | "text" | "cell" = "none";
+  let dragStartX = 0;
+  let dragStartY = 0;
+  let dragAnchorRect: CellRange | null = null;
+  let dragTextBoxes: CellCharBox[] | null = null;
+  let dragTextAnchor: CellTextPos | null = null;
+  let menuEl: HTMLDivElement | null = null;
+  let sizeDialogEl: HTMLDivElement | null = null;
+  // 表头整行/整列选择与拖拽调整列宽/行高
+  let headerSel: HeaderSelection | null = null;
+  let headerSelecting: { kind: HeaderAxis; anchor: number } | null = null;
+  let resizeDrag: ResizeDragState | null = null;
+  let resizeGuideEl: HTMLDivElement | null = null;
+  let onGridMouseMove: ((e: MouseEvent) => void) | null = null;
+  let onGridMouseLeave: (() => void) | null = null;
+  // 每张工作表上的用户列宽/行高覆盖（不修改解析出的模型，切换工作表后保留）
+  const sheetColOverrides: Array<Map<number, number>> = doc.sheets.map(() => new Map());
+  const sheetRowOverrides: Array<Map<number, number>> = doc.sheets.map(() => new Map());
+  let onGridMouseDown: ((e: MouseEvent) => void) | null = null;
+  let onGridContextMenu: ((e: MouseEvent) => void) | null = null;
+  let onGridKeyDown: ((e: KeyboardEvent) => void) | null = null;
+  let onDocMouseMove: ((e: MouseEvent) => void) | null = null;
+  let onDocMouseUp: (() => void) | null = null;
+  let onDocMouseDown: ((e: MouseEvent) => void) | null = null;
+  let onDocKeyDown: ((e: KeyboardEvent) => void) | null = null;
+
   let layout: SheetLayout | null = null;
   let activeIdx = 0;
   let destroyed = false;
@@ -984,7 +1419,8 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     colWidths: Float64Array,
     rowHeights: Float64Array,
     cols: number,
-    hiddenCols: Set<number> | null
+    hiddenCols: Set<number> | null,
+    rowOverrides: Map<number, number> | null
   ): void {
     const autoRows = sheet.autoRows;
     if (!autoRows || autoRows.length === 0) return;
@@ -992,6 +1428,8 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     for (let ai = 0; ai < autoRows.length; ai++) {
       const r = autoRows[ai];
       if (r < 0 || r >= rowHeights.length || rowHeights[r] <= 0) continue;
+      // 用户手动设置过行高的行不再按换行文本撑高
+      if (rowOverrides && rowOverrides.has(r)) continue;
       const row = sheet.rows[r];
       if (!row) continue;
       let need = 0;
@@ -1021,7 +1459,11 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     }
   }
 
-  function buildLayout(sheet: SheetData): SheetLayout {
+  function buildLayout(
+    sheet: SheetData,
+    colOverrides?: Map<number, number> | null,
+    rowOverrides?: Map<number, number> | null
+  ): SheetLayout {
     const cols = Math.min(MAX_COLS, Math.max(sheet.maxCol + 1, MIN_COLS));
     const rows = Math.min(MAX_ROWS, Math.max(sheet.maxRow + 1, MIN_ROWS));
     if (sheet.maxRow + 1 > MAX_ROWS && !truncatedWarned) {
@@ -1034,7 +1476,7 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     const colWidths = new Float64Array(cols);
     const colX = new Float64Array(cols + 1);
     for (let c = 0; c < cols; c++) {
-      let w = sheet.colWidths ? sheet.colWidths[c] : undefined;
+      let w = colOverrides?.has(c) ? colOverrides.get(c) : sheet.colWidths ? sheet.colWidths[c] : undefined;
       if (w === undefined || w <= 0) w = sheet.defaultColWidthPx || 64;
       if (hiddenCols?.has(c)) w = 0;
       colWidths[c] = w;
@@ -1042,12 +1484,12 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     }
     const rowHeights = new Float64Array(rows);
     for (let r = 0; r < rows; r++) {
-      let h = sheet.rowHeights ? sheet.rowHeights[r] : undefined;
+      let h = rowOverrides?.has(r) ? rowOverrides.get(r) : sheet.rowHeights ? sheet.rowHeights[r] : undefined;
       if (h === undefined || h <= 0) h = sheet.defaultRowHeightPx || 20;
       if (hiddenRows?.has(r)) h = 0;
       rowHeights[r] = h;
     }
-    fitAutoRowHeights(sheet, colWidths, rowHeights, cols, hiddenCols);
+    fitAutoRowHeights(sheet, colWidths, rowHeights, cols, hiddenCols, rowOverrides ?? null);
     const rowY = new Float64Array(rows + 1);
     for (let r = 0; r < rows; r++) rowY[r + 1] = rowY[r] + rowHeights[r];
     return {
@@ -1891,6 +2333,7 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       } else if (node.parentNode !== colHeaderInner) {
         colFrag.appendChild(node);
       }
+      node.setAttribute("data-openloom-fileviewer-header-col", String(c));
     }
     removeStaleNodes(colHeaderPool, liveCols, node => {
       if (node.parentNode) node.parentNode.removeChild(node);
@@ -1919,6 +2362,7 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       } else if (node.parentNode !== rowHeaderInner) {
         rowFrag.appendChild(node);
       }
+      node.setAttribute("data-openloom-fileviewer-header-row", String(r));
     }
     removeStaleNodes(rowHeaderPool, liveRows, node => {
       if (node.parentNode) node.parentNode.removeChild(node);
@@ -1931,6 +2375,7 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     if (destroyed || !layout || !scrollEl || !cellsLayer || !colHeaderInner || !rowHeaderInner) return;
     const L = layout;
     const sheet = L.sheet;
+    updateSelectionOverlay();
     if (sheet.chartSheet) {
       renderChartSheet(sheet.chartSheet);
       return;
@@ -2065,7 +2510,9 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
           for (let c = 0; c < fc; c++) {
             const cw = L.colWidths[c];
             if (cw <= 0) continue;
-            hf.appendChild(buildHeaderNode(colName(c), L.colX[c], 0, cw, HEADER_H));
+            const node = buildHeaderNode(colName(c), L.colX[c], 0, cw, HEADER_H);
+            node.setAttribute("data-openloom-fileviewer-header-col", String(c));
+            hf.appendChild(node);
           }
           replaceChildrenWith(frozenColHeaderInner, hf);
         }
@@ -2088,6 +2535,7 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
             if (rh <= 0) continue;
             const node = buildHeaderNode(String(r + 1), 0, L.rowY[r], HEADER_W, rh);
             node.style.borderRight = "none";
+            node.setAttribute("data-openloom-fileviewer-header-row", String(r));
             hf.appendChild(node);
           }
           replaceChildrenWith(frozenRowHeaderInner, hf);
@@ -2105,6 +2553,7 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     // 4) 浮动图片
     renderImages(L);
 
+    applyHeaderSelectionVisuals();
     syncHeaders(sl, st);
   }
 
@@ -2114,6 +2563,1421 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       rafId = 0;
       renderVisible();
     });
+  }
+
+  function hitTestCell(clientX: number, clientY: number): CellPos | null {
+    if (destroyed || !layout || !scrollEl) return null;
+    const L = layout;
+    if (L.sheet.chartSheet) return null;
+    const rect = scrollEl.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    // 排除滚动条与表头区域
+    if (scrollEl.clientWidth > 0 && sx >= scrollEl.clientWidth) return null;
+    if (scrollEl.clientHeight > 0 && sy >= scrollEl.clientHeight) return null;
+    if (sx < HEADER_W || sy < HEADER_H) return null;
+    const vx = sx - HEADER_W;
+    const vy = sy - HEADER_H;
+    const sheet = L.sheet;
+    const fr = Math.max(0, Math.min(sheet.freeze?.rows ?? 0, L.rows));
+    const fc = Math.max(0, Math.min(sheet.freeze?.cols ?? 0, L.cols));
+    const frozenH = fr > 0 ? L.rowY[fr] : 0;
+    const frozenW = fc > 0 ? L.colX[fc] : 0;
+    const sl = scrollEl.scrollLeft || 0;
+    const st = scrollEl.scrollTop || 0;
+    const x = frozenW > 0 && vx < frozenW ? vx : vx + sl;
+    const y = frozenH > 0 && vy < frozenH ? vy : vy + st;
+    const c = findFirstIndex(L.colX, x, L.cols);
+    const r = findFirstIndex(L.rowY, y, L.rows);
+    if (c >= L.cols || r >= L.rows) return null;
+    return { r, c };
+  }
+
+  function expandCellRect(L: SheetLayout, r: number, c: number): CellRange {
+    const rr = Math.max(0, Math.min(L.rows - 1, r));
+    const cc = Math.max(0, Math.min(L.cols - 1, c));
+    const m = mergeRectAt(L, rr, cc);
+    if (m) return m;
+    return { r1: rr, c1: cc, r2: rr, c2: cc };
+  }
+
+  interface HeaderCoord {
+    kind: HeaderAxis;
+    vx: number;
+    vy: number;
+    L: SheetLayout;
+    sl: number;
+    st: number;
+    fc: number;
+    fr: number;
+    frozenW: number;
+    frozenH: number;
+  }
+
+  function headerCoord(clientX: number, clientY: number): HeaderCoord | null {
+    if (destroyed || !layout || !scrollEl || layout.sheet.chartSheet) return null;
+    const L = layout;
+    const rect = scrollEl.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    if (scrollEl.clientWidth > 0 && sx >= scrollEl.clientWidth) return null;
+    if (scrollEl.clientHeight > 0 && sy >= scrollEl.clientHeight) return null;
+    const inCol = sy >= 0 && sy < HEADER_H && sx >= HEADER_W;
+    const inRow = sx >= 0 && sx < HEADER_W && sy >= HEADER_H;
+    if (!inCol && !inRow) return null;
+    const sheet = L.sheet;
+    const fr = Math.max(0, Math.min(sheet.freeze?.rows ?? 0, L.rows));
+    const fc = Math.max(0, Math.min(sheet.freeze?.cols ?? 0, L.cols));
+    return {
+      kind: inCol ? "col" : "row",
+      vx: sx - HEADER_W,
+      vy: sy - HEADER_H,
+      L,
+      sl: scrollEl.scrollLeft || 0,
+      st: scrollEl.scrollTop || 0,
+      fc,
+      fr,
+      frozenW: fc > 0 ? L.colX[fc] : 0,
+      frozenH: fr > 0 ? L.rowY[fr] : 0
+    };
+  }
+
+  function headerIndexFromCoord(m: HeaderCoord): number {
+    if (m.kind === "col") {
+      const x = m.fc > 0 && m.vx < m.frozenW ? Math.max(0, m.vx) : Math.max(0, m.vx) + m.sl;
+      return Math.max(0, Math.min(m.L.cols - 1, findFirstIndex(m.L.colX, x, m.L.cols)));
+    }
+    const y = m.fr > 0 && m.vy < m.frozenH ? Math.max(0, m.vy) : Math.max(0, m.vy) + m.st;
+    return Math.max(0, Math.min(m.L.rows - 1, findFirstIndex(m.L.rowY, y, m.L.rows)));
+  }
+
+  /** 表头中靠近列/行边界时返回待调整的列/行索引（列按该列右边界调整，行按该行下边界调整） */
+  function hitHeaderResize(clientX: number, clientY: number): { kind: HeaderAxis; index: number } | null {
+    const m = headerCoord(clientX, clientY);
+    if (!m) return null;
+    const L = m.L;
+    const tol = HEADER_RESIZE_TOLERANCE;
+    if (m.kind === "col") {
+      const vx = m.vx;
+      const { fc, frozenW, sl } = m;
+      let best = -1;
+      let bestDist = tol + 1;
+      const consider = (c: number): void => {
+        if (c < 0 || c >= L.cols || L.colWidths[c] <= 0) return;
+        let bx: number;
+        if (fc > 0 && c < fc) bx = L.colX[c + 1];
+        else {
+          bx = L.colX[c + 1] - sl;
+          if (fc > 0 && bx < frozenW - 0.5) return;
+        }
+        const dist = Math.abs(vx - bx);
+        if (dist <= tol && dist < bestDist) {
+          bestDist = dist;
+          best = c;
+        }
+      };
+      if (fc > 0 && Math.abs(vx - frozenW) <= tol) consider(fc - 1);
+      const contentX = fc > 0 && vx < frozenW ? Math.max(0, vx) : Math.max(0, vx) + sl;
+      const idx = findFirstIndex(L.colX, contentX, L.cols);
+      consider(idx - 1);
+      consider(idx);
+      return best >= 0 ? { kind: "col", index: best } : null;
+    }
+    const vy = m.vy;
+    const { fr, frozenH, st } = m;
+    let best = -1;
+    let bestDist = tol + 1;
+    const consider = (r: number): void => {
+      if (r < 0 || r >= L.rows || L.rowHeights[r] <= 0) return;
+      let by: number;
+      if (fr > 0 && r < fr) by = L.rowY[r + 1];
+      else {
+        by = L.rowY[r + 1] - st;
+        if (fr > 0 && by < frozenH - 0.5) return;
+      }
+      const dist = Math.abs(vy - by);
+      if (dist <= tol && dist < bestDist) {
+        bestDist = dist;
+        best = r;
+      }
+    };
+    if (fr > 0 && Math.abs(vy - frozenH) <= tol) consider(fr - 1);
+    const contentY = fr > 0 && vy < frozenH ? Math.max(0, vy) : Math.max(0, vy) + st;
+    const idx = findFirstIndex(L.rowY, contentY, L.rows);
+    consider(idx - 1);
+    consider(idx);
+    return best >= 0 ? { kind: "row", index: best } : null;
+  }
+
+  /** 拖动选择整行/整列时，按指针位置换算对应索引（可在内容区内继续拖动扩展） */
+  function headerAxisIndexAtClient(kind: HeaderAxis, clientX: number, clientY: number): number | null {
+    if (destroyed || !layout || !scrollEl) return null;
+    const L = layout;
+    const rect = scrollEl.getBoundingClientRect();
+    const sx = clientX - rect.left;
+    const sy = clientY - rect.top;
+    const sheet = L.sheet;
+    if (kind === "col") {
+      const fc = Math.max(0, Math.min(sheet.freeze?.cols ?? 0, L.cols));
+      const frozenW = fc > 0 ? L.colX[fc] : 0;
+      const vx = sx - HEADER_W;
+      const x = fc > 0 && vx < frozenW ? Math.max(0, vx) : Math.max(0, vx) + (scrollEl.scrollLeft || 0);
+      const c = findFirstIndex(L.colX, x, L.cols);
+      return Math.max(0, Math.min(L.cols - 1, c));
+    }
+    const fr = Math.max(0, Math.min(sheet.freeze?.rows ?? 0, L.rows));
+    const frozenH = fr > 0 ? L.rowY[fr] : 0;
+    const vy = sy - HEADER_H;
+    const y = fr > 0 && vy < frozenH ? Math.max(0, vy) : Math.max(0, vy) + (scrollEl.scrollTop || 0);
+    const r = findFirstIndex(L.rowY, y, L.rows);
+    return Math.max(0, Math.min(L.rows - 1, r));
+  }
+
+  function recomputeSelection(): void {
+    if (!layout || !selAnchor || !selFocus) {
+      selRange = null;
+      return;
+    }
+    const a = expandCellRect(layout, selAnchor.r, selAnchor.c);
+    const b = expandCellRect(layout, selFocus.r, selFocus.c);
+    selRange = {
+      r1: Math.min(a.r1, b.r1),
+      c1: Math.min(a.c1, b.c1),
+      r2: Math.max(a.r2, b.r2),
+      c2: Math.max(a.c2, b.c2)
+    };
+  }
+
+  function clearNativeSelection(): void {
+    if (typeof window === "undefined") return;
+    try {
+      const sel = window.getSelection();
+      if (sel && sel.rangeCount > 0) sel.removeAllRanges();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  /** 当前原生文本选区（限定在表格区域内）的文本；无选区或空选区返回空串 */
+  function getGridSelectedText(): string {
+    if (!gridArea || typeof window === "undefined") return "";
+    try {
+      const sel = window.getSelection();
+      if (!sel || sel.rangeCount === 0) return "";
+      const range = sel.getRangeAt(0);
+      if (range.collapsed) return "";
+      if (!gridArea.contains(range.commonAncestorContainer)) return "";
+      return sel.toString() || range.toString();
+    } catch {
+      return "";
+    }
+  }
+
+  function setNativeSelection(anchor: CellTextPos, focus: CellTextPos): void {
+    if (typeof window === "undefined" || typeof document === "undefined") return;
+    try {
+      const sel = window.getSelection();
+      if (!sel) return;
+      const anySel = sel as unknown as {
+        setBaseAndExtent?: (anchorNode: Node, anchorOffset: number, focusNode: Node, focusOffset: number) => void;
+      };
+      if (typeof anySel.setBaseAndExtent === "function") {
+        anySel.setBaseAndExtent(anchor.node, anchor.offset, focus.node, focus.offset);
+        return;
+      }
+      const startRange = document.createRange();
+      startRange.setStart(anchor.node, anchor.offset);
+      startRange.collapse(true);
+      const endRange = document.createRange();
+      endRange.setStart(focus.node, focus.offset);
+      endRange.collapse(true);
+      let start = anchor;
+      let end = focus;
+      try {
+        if (endRange.compareBoundaryPoints(0 /* START_TO_START */, startRange) < 0) {
+          start = focus;
+          end = anchor;
+        }
+      } catch {
+        if (anchor.node === focus.node && anchor.offset > focus.offset) {
+          start = focus;
+          end = anchor;
+        }
+      }
+      const range = document.createRange();
+      range.setStart(start.node, start.offset);
+      range.setEnd(end.node, end.offset);
+      sel.removeAllRanges();
+      sel.addRange(range);
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function resetDragText(): void {
+    dragTextBoxes = null;
+    dragTextAnchor = null;
+  }
+
+  /** 按屏幕坐标找到该格（合并块）在当前可见层中的单元格节点 */
+  function findCellElementAtPointer(clientX: number, clientY: number): HTMLElement | null {
+    if (!layout || !scrollEl) return null;
+    const L = layout;
+    const hit = hitTestCell(clientX, clientY);
+    if (!hit) return null;
+    const mr = expandCellRect(L, hit.r, hit.c);
+    const rect = scrollEl.getBoundingClientRect();
+    const vx = clientX - rect.left - HEADER_W;
+    const vy = clientY - rect.top - HEADER_H;
+    const sheet = L.sheet;
+    const fr = Math.max(0, Math.min(sheet.freeze?.rows ?? 0, L.rows));
+    const fc = Math.max(0, Math.min(sheet.freeze?.cols ?? 0, L.cols));
+    const frozenH = fr > 0 ? L.rowY[fr] : 0;
+    const frozenW = fc > 0 ? L.colX[fc] : 0;
+    const sl = scrollEl.scrollLeft || 0;
+    const st = scrollEl.scrollTop || 0;
+    const inFrozenCol = fc > 0 && vx < frozenW;
+    const inFrozenRow = fr > 0 && vy < frozenH;
+    let container: HTMLDivElement | null;
+    let dx = 0;
+    let dy = 0;
+    if (inFrozenRow && inFrozenCol) container = frozenCornerInner;
+    else if (inFrozenRow) {
+      container = frozenTopInner;
+      dx = -sl;
+    } else if (inFrozenCol) {
+      container = frozenLeftInner;
+      dy = -frozenH - st;
+    } else container = cellsLayer;
+    if (!container) return null;
+    const x = `${L.colX[mr.c1] + dx}px`;
+    const y = `${L.rowY[mr.r1] + dy}px`;
+    const w = `${L.colX[mr.c2 + 1] - L.colX[mr.c1]}px`;
+    const h = `${L.rowY[mr.r2 + 1] - L.rowY[mr.r1]}px`;
+    const children = container.children;
+    for (let i = 0; i < children.length; i++) {
+      const el = children[i] as HTMLElement;
+      const s = el.style;
+      if (s && s.left === x && s.top === y && s.width === w && s.height === h) return el;
+    }
+    return null;
+  }
+
+  function prepareDragText(): void {
+    resetDragText();
+    if (typeof document === "undefined") return;
+    const el = findCellElementAtPointer(dragStartX, dragStartY);
+    if (!el) return;
+    const boxes = collectCellCharBoxes(el);
+    if (boxes.length === 0) return;
+    const anchor = cellTextPosAt(boxes, dragStartX, dragStartY);
+    if (!anchor) return;
+    dragTextBoxes = boxes;
+    dragTextAnchor = anchor;
+  }
+
+  function updateDragTextSelection(clientX: number, clientY: number): void {
+    if (!dragTextBoxes || !dragTextAnchor) return;
+    const focus = cellTextPosAt(dragTextBoxes, clientX, clientY);
+    if (!focus) return;
+    setNativeSelection(dragTextAnchor, focus);
+  }
+
+  function copyPlainText(text: string): void {
+    if (!text) return;
+    writeTextOrCommand(text, escapeHtmlText(text).replace(/\r\n|\r|\n/g, "<br>"));
+  }
+
+  function renderHeaderSelectionOverlay(layer: HTMLDivElement, L: SheetLayout): void {
+    if (!headerSel) {
+      layer.style.display = "none";
+      clearChildren(layer);
+      return;
+    }
+    const hs = headerSel;
+    // 整列/整行按完整选区矩形绘制，与单元格多选共用边框、底色挖空与冻结拆段逻辑
+    const range: CellRange =
+      hs.kind === "col"
+        ? { r1: 0, c1: hs.a, r2: L.rows - 1, c2: hs.b }
+        : { r1: hs.a, c1: 0, r2: hs.b, c2: L.cols - 1 };
+    const anchor: CellPos = hs.kind === "col" ? { r: 0, c: hs.a } : { r: hs.a, c: 0 };
+    if (!paintSelectionBoxes(layer, L, range, anchor, "data-openloom-fileviewer-header-selection", hs.kind)) {
+      layer.style.display = "none";
+      clearChildren(layer);
+    }
+  }
+
+  /**
+   * 在选区层绘制高亮块：底色挖掉活动单元格（锚点合并块）、外缘画 2px 粗框，跨冻结边界拆段。
+   * 返回 false 表示视口无有效尺寸或范围无效，未完成绘制。
+   */
+  function paintSelectionBoxes(
+    layer: HTMLDivElement,
+    L: SheetLayout,
+    range: CellRange,
+    anchor: CellPos | null,
+    boxAttr: string,
+    boxVal: string
+  ): boolean {
+    layer.style.display = "";
+    clearChildren(layer);
+    if (!scrollEl) return false;
+    const c1 = Math.max(0, Math.min(L.cols - 1, range.c1));
+    const c2 = Math.max(0, Math.min(L.cols - 1, range.c2));
+    const r1 = Math.max(0, Math.min(L.rows - 1, range.r1));
+    const r2 = Math.max(0, Math.min(L.rows - 1, range.r2));
+    if (c2 < c1 || r2 < r1) return false;
+    const sheet = L.sheet;
+    const fr = Math.max(0, Math.min(sheet.freeze?.rows ?? 0, L.rows));
+    const fc = Math.max(0, Math.min(sheet.freeze?.cols ?? 0, L.cols));
+    const frozenH = fr > 0 ? L.rowY[fr] : 0;
+    const frozenW = fc > 0 ? L.colX[fc] : 0;
+    const sl = scrollEl.scrollLeft || 0;
+    const st = scrollEl.scrollTop || 0;
+    const x0 = L.colX[c1];
+    const x1 = L.colX[c2 + 1];
+    const y0 = L.rowY[r1];
+    const y1 = L.rowY[r2 + 1];
+    const vw = (scrollEl.clientWidth || (L.totalW + HEADER_W)) - HEADER_W;
+    const vh = (scrollEl.clientHeight || (L.totalH + HEADER_H)) - HEADER_H;
+    if (vw <= 0 || vh <= 0) return false;
+    // 选区按冻结边界拆块：冻结部分保持视口坐标，主区部分随滚动平移
+    const xSegs: Array<{ a: number; b: number; min: number; left: boolean; right: boolean }> = [];
+    if (frozenW > 0) {
+      if (x0 < frozenW) xSegs.push({ a: x0, b: Math.min(x1, frozenW), min: 0, left: true, right: x1 <= frozenW });
+      if (x1 > frozenW) {
+        const nx = Math.max(x0, frozenW);
+        xSegs.push({ a: nx - sl, b: x1 - sl, min: frozenW, left: x0 >= frozenW, right: true });
+      }
+    } else {
+      xSegs.push({ a: x0 - sl, b: x1 - sl, min: 0, left: true, right: true });
+    }
+    const ySegs: Array<{ a: number; b: number; min: number; top: boolean; bottom: boolean }> = [];
+    if (frozenH > 0) {
+      if (y0 < frozenH) ySegs.push({ a: y0, b: Math.min(y1, frozenH), min: 0, top: true, bottom: y1 <= frozenH });
+      if (y1 > frozenH) {
+        const ny = Math.max(y0, frozenH);
+        ySegs.push({ a: ny - st, b: y1 - st, min: frozenH, top: y0 >= frozenH, bottom: true });
+      }
+    } else {
+      ySegs.push({ a: y0 - st, b: y1 - st, min: 0, top: true, bottom: true });
+    }
+    // 活动单元格（选区锚点所在的合并块）不画选中底色，与 Excel 一致
+    const anchorRects: SelectionRect[] = [];
+    if (anchor) {
+      const ar = expandCellRect(L, anchor.r, anchor.c);
+      const mx0 = L.colX[ar.c1];
+      const mx1 = L.colX[ar.c2 + 1];
+      const my0 = L.rowY[ar.r1];
+      const my1 = L.rowY[ar.r2 + 1];
+      const axRanges: Array<[number, number]> = [];
+      if (frozenW > 0) {
+        if (mx0 < frozenW) axRanges.push([mx0, Math.min(mx1, frozenW)]);
+        if (mx1 > frozenW) axRanges.push([Math.max(mx0, frozenW) - sl, mx1 - sl]);
+      } else {
+        axRanges.push([mx0 - sl, mx1 - sl]);
+      }
+      const ayRanges: Array<[number, number]> = [];
+      if (frozenH > 0) {
+        if (my0 < frozenH) ayRanges.push([my0, Math.min(my1, frozenH)]);
+        if (my1 > frozenH) ayRanges.push([Math.max(my0, frozenH) - st, my1 - st]);
+      } else {
+        ayRanges.push([my0 - st, my1 - st]);
+      }
+      for (let i = 0; i < axRanges.length; i++) {
+        for (let j = 0; j < ayRanges.length; j++) {
+          anchorRects.push({
+            x: axRanges[i][0],
+            y: ayRanges[j][0],
+            w: axRanges[i][1] - axRanges[i][0],
+            h: ayRanges[j][1] - ayRanges[j][0]
+          });
+        }
+      }
+    }
+    for (let xi = 0; xi < xSegs.length; xi++) {
+      for (let yi = 0; yi < ySegs.length; yi++) {
+        const ax = Math.max(xSegs[xi].min, xSegs[xi].a, 0);
+        const bx = Math.min(vw, xSegs[xi].b);
+        const ay = Math.max(ySegs[yi].min, ySegs[yi].a, 0);
+        const by = Math.min(vh, ySegs[yi].b);
+        if (bx - ax <= 0.5 || by - ay <= 0.5) continue;
+        // 仅当该段未被视口/冻结边界裁剪时，才把对应边视为选区外缘
+        const showTop = ySegs[yi].top && ay <= ySegs[yi].a + 0.5;
+        const showBottom = ySegs[yi].bottom && by >= ySegs[yi].b - 0.5;
+        const showLeft = xSegs[xi].left && ax <= xSegs[xi].a + 0.5;
+        const showRight = xSegs[xi].right && bx >= xSegs[xi].b - 0.5;
+        const box = document.createElement("div");
+        box.setAttribute(boxAttr, boxVal);
+        // 选区高亮层向左上多伸出 2px（见 selLayer），故节点坐标 +2；背景盒仍精确覆盖选区矩形
+        setStyles(box, {
+          position: "absolute",
+          left: `${ax + 2}px`,
+          top: `${ay + 2}px`,
+          width: `${bx - ax}px`,
+          height: `${by - ay}px`,
+          boxSizing: "border-box",
+          pointerEvents: "none"
+        });
+        // 选区底色：挖掉活动单元格（锚点合并块）区域，多选时活动格保留原底色，单选无底色
+        let fillParts: SelectionRect[] = [{ x: ax, y: ay, w: bx - ax, h: by - ay }];
+        for (let k = 0; k < anchorRects.length && fillParts.length > 0; k++) {
+          const next: SelectionRect[] = [];
+          for (let m = 0; m < fillParts.length; m++) {
+            const pieces = subtractSelectionRect(fillParts[m], anchorRects[k]);
+            for (let p = 0; p < pieces.length; p++) next.push(pieces[p]);
+          }
+          fillParts = next;
+        }
+        for (let k = 0; k < fillParts.length; k++) {
+          const part = fillParts[k];
+          if (part.w <= 0.5 || part.h <= 0.5) continue;
+          const fill = document.createElement("div");
+          fill.setAttribute("data-openloom-fileviewer-selection-fill", "1");
+          setStyles(fill, {
+            position: "absolute",
+            left: `${part.x - ax}px`,
+            top: `${part.y - ay}px`,
+            width: `${part.w}px`,
+            height: `${part.h}px`,
+            background: "rgba(33, 115, 70, 0.08)",
+            pointerEvents: "none"
+          });
+          box.appendChild(fill);
+        }
+        // 原网格线（right/bottom 边框）统一画在边界内侧 1px 的 [b-1, b] 像素带；
+        // 粗框覆盖原线并统一向外扩 1px：上/左向外即左上（落在 [b-2, b]），右/下向外即右下（落在 [b-1, b+1]）
+        const addEdge = (side: "top" | "right" | "bottom" | "left"): void => {
+          const edge = document.createElement("div");
+          edge.setAttribute("data-openloom-fileviewer-selection-edge", side);
+          const edgeStyles: Record<string, string> = {
+            position: "absolute",
+            background: SELECTION_BORDER_COLOR,
+            pointerEvents: "none"
+          };
+          if (side === "top") {
+            edgeStyles.left = "-2px";
+            edgeStyles.right = "-1px";
+            edgeStyles.top = "-2px";
+            edgeStyles.height = `${SELECTION_BORDER_WIDTH}px`;
+          } else if (side === "bottom") {
+            edgeStyles.left = "-2px";
+            edgeStyles.right = "-1px";
+            edgeStyles.bottom = "-1px";
+            edgeStyles.height = `${SELECTION_BORDER_WIDTH}px`;
+          } else if (side === "left") {
+            edgeStyles.top = "-2px";
+            edgeStyles.bottom = "-1px";
+            edgeStyles.left = "-2px";
+            edgeStyles.width = `${SELECTION_BORDER_WIDTH}px`;
+          } else {
+            edgeStyles.top = "-2px";
+            edgeStyles.bottom = "-1px";
+            edgeStyles.right = "-1px";
+            edgeStyles.width = `${SELECTION_BORDER_WIDTH}px`;
+          }
+          setStyles(edge, edgeStyles);
+          box.appendChild(edge);
+        };
+        if (showTop) addEdge("top");
+        if (showRight) addEdge("right");
+        if (showBottom) addEdge("bottom");
+        if (showLeft) addEdge("left");
+        layer.appendChild(box);
+      }
+    }
+    return true;
+  }
+
+  function updateSelectionOverlay(): void {
+    const layer = selLayer;
+    if (!layer) return;
+    const hide = (): void => {
+      layer.style.display = "none";
+      clearChildren(layer);
+    };
+    if (!layout || !scrollEl || layout.sheet.chartSheet) {
+      hide();
+      return;
+    }
+    if (!selRange) {
+      if (headerSel) renderHeaderSelectionOverlay(layer, layout);
+      else hide();
+      return;
+    }
+    if (!paintSelectionBoxes(layer, layout, selRange, selAnchor, "data-openloom-fileviewer-selection", "1")) hide();
+  }
+
+  function clearCellSelection(): void {
+    selecting = false;
+    dragMode = "none";
+    dragAnchorRect = null;
+    resetDragText();
+    clearNativeSelection();
+    selAnchor = null;
+    selFocus = null;
+    selRange = null;
+  }
+
+  function styleHeaderNode(node: HTMLElement, kind: HeaderAxis, index: number): void {
+    const active = !!headerSel && headerSel.kind === kind && index >= headerSel.a && index <= headerSel.b;
+    node.style.background = active ? HEADER_SELECTED_BG : "transparent";
+    node.style.color = active ? HEADER_SELECTED_TEXT : HEADER_TEXT;
+    node.style.fontWeight = active ? "600" : "400";
+  }
+
+  function applyHeaderSelectionVisuals(): void {
+    colHeaderPool.forEach((node, c) => styleHeaderNode(node, "col", c));
+    rowHeaderPool.forEach((node, r) => styleHeaderNode(node, "row", r));
+    const refresh = (inner: HTMLDivElement | null, kind: HeaderAxis, attr: string): void => {
+      if (!inner) return;
+      const kids = inner.children;
+      for (let i = 0; i < kids.length; i++) {
+        const node = kids[i] as HTMLElement;
+        const raw = node.getAttribute(attr);
+        if (raw === null) continue;
+        const idx = Number(raw);
+        if (!Number.isFinite(idx)) continue;
+        styleHeaderNode(node, kind, idx);
+      }
+    };
+    refresh(frozenColHeaderInner, "col", "data-openloom-fileviewer-header-col");
+    refresh(frozenRowHeaderInner, "row", "data-openloom-fileviewer-header-row");
+  }
+
+  function clearHeaderSelection(): void {
+    headerSel = null;
+    headerSelecting = null;
+    applyHeaderSelectionVisuals();
+  }
+
+  function resetSelection(): void {
+    clearCellSelection();
+    headerSel = null;
+    headerSelecting = null;
+    resizeDrag = null;
+    hideResizeGuide();
+    if (scrollEl) scrollEl.style.cursor = "";
+    closeMenu();
+    closeSizeDialog();
+    applyHeaderSelectionVisuals();
+    updateSelectionOverlay();
+  }
+
+  function ensureResizeGuide(): HTMLDivElement | null {
+    if (resizeGuideEl && resizeGuideEl.parentNode) return resizeGuideEl;
+    if (!gridArea) return null;
+    resizeGuideEl = document.createElement("div");
+    resizeGuideEl.setAttribute("data-openloom-fileviewer-resize-guide", "1");
+    setStyles(resizeGuideEl, {
+      position: "absolute",
+      zIndex: "9",
+      background: SELECTION_BORDER_COLOR,
+      pointerEvents: "none",
+      display: "none"
+    });
+    gridArea.appendChild(resizeGuideEl);
+    return resizeGuideEl;
+  }
+
+  function hideResizeGuide(): void {
+    if (resizeGuideEl) resizeGuideEl.style.display = "none";
+  }
+
+  function updateResizeGuide(): void {
+    if (!resizeDrag || !layout || !scrollEl) {
+      hideResizeGuide();
+      return;
+    }
+    const guide = ensureResizeGuide();
+    if (!guide) return;
+    const L = layout;
+    const sheet = L.sheet;
+    const fr = Math.max(0, Math.min(sheet.freeze?.rows ?? 0, L.rows));
+    const fc = Math.max(0, Math.min(sheet.freeze?.cols ?? 0, L.cols));
+    if (resizeDrag.kind === "col") {
+      const c = resizeDrag.index;
+      const frozen = fc > 0 && c < fc;
+      const bx = frozen ? L.colX[c + 1] : L.colX[c + 1] - (scrollEl.scrollLeft || 0);
+      setStyles(guide, {
+        left: `${HEADER_W + bx - 1}px`,
+        top: `${HEADER_H}px`,
+        right: "auto",
+        bottom: "0px",
+        width: "2px",
+        height: "auto"
+      });
+    } else {
+      const r = resizeDrag.index;
+      const frozen = fr > 0 && r < fr;
+      const by = frozen ? L.rowY[r + 1] : L.rowY[r + 1] - (scrollEl.scrollTop || 0);
+      setStyles(guide, {
+        left: `${HEADER_W}px`,
+        top: `${HEADER_H + by - 1}px`,
+        right: "0px",
+        bottom: "auto",
+        width: "auto",
+        height: "2px"
+      });
+    }
+    guide.style.display = "block";
+  }
+
+  function rebuildLayoutFromOverrides(): void {
+    if (!layout || !scrollEl) return;
+    const sheet = doc.sheets[activeIdx];
+    layout = buildLayout(sheet, sheetColOverrides[activeIdx], sheetRowOverrides[activeIdx]);
+    layoutSeq++;
+    lastPooledRangeKey = "";
+    frozenColHeaderKey = "";
+    frozenRowHeaderKey = "";
+    cellPool.clear();
+    frozenTopPool.clear();
+    frozenLeftPool.clear();
+    frozenCornerPool.clear();
+    colHeaderPool.clear();
+    rowHeaderPool.clear();
+    cellFreeByCol.clear();
+    colHeaderFree.length = 0;
+    rowHeaderFree.length = 0;
+    if (cellsLayer) clearChildren(cellsLayer);
+    if (colHeaderInner) clearChildren(colHeaderInner);
+    if (rowHeaderInner) clearChildren(rowHeaderInner);
+    if (frozenTopInner) clearChildren(frozenTopInner);
+    if (frozenLeftInner) clearChildren(frozenLeftInner);
+    if (frozenCornerInner) clearChildren(frozenCornerInner);
+    if (frozenColHeaderInner) clearChildren(frozenColHeaderInner);
+    if (frozenRowHeaderInner) clearChildren(frozenRowHeaderInner);
+    if (contentEl) {
+      contentEl.style.width = `${HEADER_W + layout.totalW}px`;
+      contentEl.style.height = `${HEADER_H + layout.totalH}px`;
+    }
+    renderVisible();
+    updateResizeGuide();
+  }
+
+  function endResizeDrag(): void {
+    resizeDrag = null;
+    hideResizeGuide();
+    if (scrollEl) scrollEl.style.cursor = "";
+  }
+
+  function cancelResizeDrag(): void {
+    const d = resizeDrag;
+    if (!d) return;
+    const overrides = d.kind === "col" ? sheetColOverrides[activeIdx] : sheetRowOverrides[activeIdx];
+    if (d.prevOverride === undefined) overrides.delete(d.index);
+    else overrides.set(d.index, d.prevOverride);
+    endResizeDrag();
+    if (layout) rebuildLayoutFromOverrides();
+  }
+
+  function updateResizeDrag(e: MouseEvent): void {
+    const d = resizeDrag;
+    if (!d || !layout) return;
+    let next: number;
+    if (d.kind === "col") {
+      next = Math.max(MIN_COL_WIDTH, Math.min(MAX_COL_WIDTH, Math.round(d.startSize + (e.clientX - d.startPos))));
+      if (next === layout.colWidths[d.index]) return;
+      sheetColOverrides[activeIdx].set(d.index, next);
+    } else {
+      next = Math.max(MIN_ROW_HEIGHT, Math.min(MAX_ROW_HEIGHT, Math.round(d.startSize + (e.clientY - d.startPos))));
+      if (next === layout.rowHeights[d.index]) return;
+      sheetRowOverrides[activeIdx].set(d.index, next);
+    }
+    rebuildLayoutFromOverrides();
+  }
+
+  function closeSizeDialog(): void {
+    if (!sizeDialogEl) return;
+    if (sizeDialogEl.parentNode) sizeDialogEl.parentNode.removeChild(sizeDialogEl);
+    sizeDialogEl = null;
+  }
+
+  function openSizeDialog(kind: HeaderAxis): void {
+    closeSizeDialog();
+    if (!layout || !headerSel || headerSel.kind !== kind || typeof document === "undefined") return;
+    const L = layout;
+    const a = headerSel.a;
+    const b = headerSel.b;
+    const isCol = kind === "col";
+    const label = isCol ? "列宽" : "行高";
+    const min = isCol ? MIN_COL_WIDTH : MIN_ROW_HEIGHT;
+    const max = isCol ? MAX_COL_WIDTH : MAX_ROW_HEIGHT;
+    const cur = isCol
+      ? L.colWidths[Math.max(0, Math.min(L.cols - 1, a))]
+      : L.rowHeights[Math.max(0, Math.min(L.rows - 1, a))];
+    const overlay = document.createElement("div");
+    overlay.setAttribute("data-openloom-fileviewer-size-overlay", "1");
+    setStyles(overlay, {
+      position: "fixed",
+      left: "0px",
+      top: "0px",
+      right: "0px",
+      bottom: "0px",
+      zIndex: "10000",
+      background: "rgba(15, 23, 42, 0.18)",
+      display: "flex",
+      alignItems: "center",
+      justifyContent: "center"
+    });
+    const dialog = document.createElement("div");
+    dialog.setAttribute("data-openloom-fileviewer-size-dialog", kind);
+    dialog.setAttribute("role", "dialog");
+    setStyles(dialog, {
+      width: "260px",
+      boxSizing: "border-box",
+      background: "#ffffff",
+      border: `1px solid ${HEADER_BORDER}`,
+      borderRadius: "6px",
+      boxShadow: "0 8px 24px rgba(0, 0, 0, 0.18)",
+      padding: "14px 16px",
+      fontFamily: "inherit",
+      fontSize: "13px",
+      color: "#1f2329"
+    });
+    const title = document.createElement("div");
+    title.textContent = `设置${label}`;
+    setStyles(title, { fontSize: "14px", fontWeight: "600", marginBottom: "10px" });
+    const fieldLabel = document.createElement("div");
+    fieldLabel.textContent = `${label}（px）`;
+    setStyles(fieldLabel, { fontSize: "12px", color: "#5b6470", marginBottom: "4px" });
+    const input = document.createElement("input");
+    input.type = "number";
+    input.setAttribute("data-openloom-fileviewer-size-input", "1");
+    input.min = String(min);
+    input.max = String(max);
+    input.step = "1";
+    input.value = String(Math.max(0, Math.round(cur > 0 ? cur : isCol ? 80 : 24)));
+    setStyles(input, {
+      width: "100%",
+      boxSizing: "border-box",
+      padding: "6px 8px",
+      border: "1px solid #cfd5dd",
+      borderRadius: "4px",
+      fontSize: "13px",
+      color: "#1f2329",
+      outline: "none",
+      fontFamily: "inherit"
+    });
+    const actions = document.createElement("div");
+    setStyles(actions, { display: "flex", justifyContent: "flex-end", gap: "8px", marginTop: "14px" });
+    const cancel = document.createElement("button");
+    cancel.type = "button";
+    cancel.textContent = "取消";
+    cancel.setAttribute("data-openloom-fileviewer-size-cancel", "1");
+    setStyles(cancel, {
+      padding: "4px 12px",
+      borderRadius: "4px",
+      border: `1px solid ${HEADER_BORDER}`,
+      background: "#ffffff",
+      color: "#1f2329",
+      fontSize: "12px",
+      cursor: "pointer",
+      fontFamily: "inherit"
+    });
+    const ok = document.createElement("button");
+    ok.type = "button";
+    ok.textContent = "确定";
+    ok.setAttribute("data-openloom-fileviewer-size-ok", "1");
+    setStyles(ok, {
+      padding: "4px 12px",
+      borderRadius: "4px",
+      border: "1px solid #217346",
+      background: "#217346",
+      color: "#ffffff",
+      fontSize: "12px",
+      cursor: "pointer",
+      fontFamily: "inherit"
+    });
+    actions.appendChild(cancel);
+    actions.appendChild(ok);
+    dialog.appendChild(title);
+    dialog.appendChild(fieldLabel);
+    dialog.appendChild(input);
+    dialog.appendChild(actions);
+    overlay.appendChild(dialog);
+    const confirm = (): void => {
+      const raw = Number(input.value);
+      if (!Number.isFinite(raw)) {
+        try {
+          input.focus();
+        } catch {
+          /* ignore */
+        }
+        return;
+      }
+      const value = Math.max(min, Math.min(max, Math.round(raw)));
+      closeSizeDialog();
+      if (!layout) return;
+      const overrides = isCol ? sheetColOverrides[activeIdx] : sheetRowOverrides[activeIdx];
+      const limit = isCol ? layout.cols : layout.rows;
+      for (let i = Math.max(0, a); i <= Math.min(limit - 1, b); i++) overrides.set(i, value);
+      rebuildLayoutFromOverrides();
+    };
+    ok.addEventListener("click", ev => {
+      ev.stopPropagation();
+      confirm();
+    });
+    cancel.addEventListener("click", ev => {
+      ev.stopPropagation();
+      closeSizeDialog();
+    });
+    overlay.addEventListener("mousedown", ev => {
+      if (ev.target === overlay) {
+        ev.stopPropagation();
+        closeSizeDialog();
+      }
+    });
+    overlay.addEventListener("contextmenu", ev => {
+      if (ev.target === overlay) {
+        ev.preventDefault();
+        closeSizeDialog();
+      }
+    });
+    dialog.addEventListener("mousedown", ev => ev.stopPropagation());
+    input.addEventListener("keydown", ev => {
+      if (ev.key === "Enter") {
+        ev.preventDefault();
+        confirm();
+      } else if (ev.key === "Escape" || ev.key === "Esc") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeSizeDialog();
+      }
+    });
+    dialog.addEventListener("keydown", ev => {
+      if (ev.key === "Escape" || ev.key === "Esc") {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closeSizeDialog();
+      }
+    });
+    const parent = document.body || document.documentElement;
+    if (!parent) return;
+    parent.appendChild(overlay);
+    sizeDialogEl = overlay;
+    try {
+      input.focus();
+      input.select();
+    } catch {
+      /* ignore */
+    }
+  }
+
+  function closeMenu(): void {
+    if (!menuEl) return;
+    if (menuEl.parentNode) menuEl.parentNode.removeChild(menuEl);
+    menuEl = null;
+  }
+
+  function openContextMenu(
+    clientX: number,
+    clientY: number,
+    copyText?: string | null,
+    sizeKind?: HeaderAxis | null
+  ): void {
+    closeMenu();
+    if (typeof document === "undefined") return;
+    const menu = document.createElement("div");
+    menu.setAttribute("data-openloom-fileviewer-menu", "1");
+    setStyles(menu, {
+      position: "fixed",
+      left: `${Math.max(0, clientX)}px`,
+      top: `${Math.max(0, clientY)}px`,
+      zIndex: "9999",
+      minWidth: "88px",
+      padding: "4px 0",
+      background: "#ffffff",
+      border: `1px solid ${HEADER_BORDER}`,
+      borderRadius: "4px",
+      boxSizing: "border-box",
+      boxShadow: "0 4px 12px rgba(0, 0, 0, 0.14)",
+      fontFamily: "inherit",
+      fontSize: "12px",
+      color: "#1f2329",
+      userSelect: "none"
+    });
+    const item = document.createElement("div");
+    item.setAttribute("role", "menuitem");
+    if (sizeKind) {
+      item.setAttribute("data-openloom-fileviewer-menu-size", sizeKind);
+      item.textContent = sizeKind === "col" ? "设置列宽…" : "设置行高…";
+    } else {
+      item.setAttribute("data-openloom-fileviewer-menu-copy", "1");
+      item.textContent = "复制";
+    }
+    setStyles(item, {
+      padding: "6px 14px",
+      cursor: "pointer",
+      whiteSpace: "nowrap",
+      lineHeight: "18px",
+      background: "transparent"
+    });
+    item.addEventListener("mouseenter", () => {
+      item.style.background = "#eef4ff";
+    });
+    item.addEventListener("mouseleave", () => {
+      item.style.background = "transparent";
+    });
+    item.addEventListener("click", ev => {
+      ev.stopPropagation();
+      closeMenu();
+      if (sizeKind) openSizeDialog(sizeKind);
+      else if (copyText !== undefined && copyText !== null) copyPlainText(copyText);
+      else copySelection();
+    });
+    menu.appendChild(item);
+    const parent = document.body || document.documentElement;
+    if (!parent) return;
+    parent.appendChild(menu);
+    menuEl = menu;
+    // 避免菜单超出视口
+    const w = menu.offsetWidth;
+    const h = menu.offsetHeight;
+    if (w > 0 || h > 0) {
+      const winW = typeof window !== "undefined" ? window.innerWidth : 0;
+      const winH = typeof window !== "undefined" ? window.innerHeight : 0;
+      let left = Math.max(0, clientX);
+      let top = Math.max(0, clientY);
+      if (winW > 0 && left + w > winW - 4) left = Math.max(4, winW - w - 4);
+      if (winH > 0 && top + h > winH - 4) top = Math.max(4, winH - h - 4);
+      menu.style.left = `${left}px`;
+      menu.style.top = `${top}px`;
+    }
+  }
+
+  function tsvCell(text: string): string {
+    if (text.indexOf("\t") >= 0 || text.indexOf("\n") >= 0 || text.indexOf("\r") >= 0 || text.indexOf('"') >= 0) {
+      return `"${text.replace(/"/g, '""')}"`;
+    }
+    return text;
+  }
+
+  function buildSelectionTsv(L: SheetLayout, range: CellRange): string {
+    const sheet = L.sheet;
+    const visCols: number[] = [];
+    for (let c = range.c1; c <= range.c2; c++) {
+      if (c >= 0 && c < L.cols && L.colWidths[c] > 0) visCols.push(c);
+    }
+    const visRows: number[] = [];
+    for (let r = range.r1; r <= range.r2; r++) {
+      if (r >= 0 && r < L.rows && L.rowHeights[r] > 0) visRows.push(r);
+    }
+    if (visCols.length === 0 || visRows.length === 0) return "";
+    // 合并区域内的从格输出为空（即使解析层保留了从格数据）
+    const blanks = new Map<number, Array<[number, number]>>();
+    const addBlank = (r: number, a: number, b: number): void => {
+      if (a > b) return;
+      let list = blanks.get(r);
+      if (!list) {
+        list = [];
+        blanks.set(r, list);
+      }
+      list.push([a, b]);
+    };
+    const merges = sheet.merges;
+    if (merges && merges.length > 0) {
+      for (let i = 0; i < merges.length; i++) {
+        const m = merges[i];
+        if (m.r2 < range.r1 || m.r1 > range.r2 || m.c2 < range.c1 || m.c1 > range.c2) continue;
+        const rr1 = Math.max(m.r1, range.r1);
+        const rr2 = Math.min(m.r2, range.r2);
+        const cc1 = Math.max(m.c1, range.c1);
+        const cc2 = Math.min(m.c2, range.c2);
+        for (let r = rr1; r <= rr2; r++) {
+          if (r === m.r1 && cc1 <= m.c1 + 1) addBlank(r, Math.max(cc1, m.c1 + 1), cc2);
+          else addBlank(r, cc1, cc2);
+        }
+      }
+    }
+    const blankedAt = (ints: Array<[number, number]> | undefined, c: number): boolean => {
+      if (!ints) return false;
+      for (let i = 0; i < ints.length; i++) {
+        if (c >= ints[i][0] && c <= ints[i][1]) return true;
+      }
+      return false;
+    };
+    const lines: string[] = [];
+    for (let ri = 0; ri < visRows.length; ri++) {
+      const r = visRows[ri];
+      const row = sheet.rows[r];
+      const ints = blanks.get(r);
+      const cells: string[] = [];
+      for (let ci = 0; ci < visCols.length; ci++) {
+        const c = visCols[ci];
+        let v = "";
+        if (row && !blankedAt(ints, c)) {
+          const cell = row[c];
+          if (cell && cell.v) v = cell.v;
+        }
+        cells.push(tsvCell(v));
+      }
+      lines.push(cells.join("\t"));
+    }
+    return lines.join("\r\n");
+  }
+
+  function escapeHtmlText(text: string): string {
+    return text
+      .replace(/&/g, "&amp;")
+      .replace(/</g, "&lt;")
+      .replace(/>/g, "&gt;")
+      .replace(/"/g, "&quot;");
+  }
+
+  function htmlCellText(text: string): string {
+    return escapeHtmlText(text).replace(/\r\n|\r|\n/g, "<br>");
+  }
+
+  /** 生成选区 HTML 表格（含合并 colspan/rowspan、内联样式，跳过隐藏行列） */
+  function buildSelectionHtml(L: SheetLayout, range: CellRange): string {
+    const sheet = L.sheet;
+    const visCols: number[] = [];
+    for (let c = range.c1; c <= range.c2; c++) {
+      if (c >= 0 && c < L.cols && L.colWidths[c] > 0) visCols.push(c);
+    }
+    const visRows: number[] = [];
+    for (let r = range.r1; r <= range.r2; r++) {
+      if (r >= 0 && r < L.rows && L.rowHeights[r] > 0) visRows.push(r);
+    }
+    if (visCols.length === 0 || visRows.length === 0) return "<html><body></body></html>";
+    const rowIndex = new Map<number, number>();
+    for (let i = 0; i < visRows.length; i++) rowIndex.set(visRows[i], i);
+    const colIndex = new Map<number, number>();
+    for (let i = 0; i < visCols.length; i++) colIndex.set(visCols[i], i);
+    const covered = new Set<number>();
+    const spans = new Map<number, { rowspan: number; colspan: number }>();
+    const merges = sheet.merges;
+    if (merges && merges.length > 0) {
+      for (let i = 0; i < merges.length; i++) {
+        const m = merges[i];
+        if (m.r2 < range.r1 || m.r1 > range.r2 || m.c2 < range.c1 || m.c1 > range.c2) continue;
+        const rs = rowIndex.get(m.r1);
+        const cs = colIndex.get(m.c1);
+        // 合并主格不在选区内：选区内从格保持空白 td，不做跨行跨列
+        if (rs === undefined || cs === undefined) continue;
+        let rspan = 0;
+        for (let ri = rs; ri < visRows.length && visRows[ri] <= m.r2; ri++) rspan++;
+        let cspan = 0;
+        for (let ci = cs; ci < visCols.length && visCols[ci] <= m.c2; ci++) cspan++;
+        spans.set(m.r1 * COL_KEY_STRIDE + m.c1, { rowspan: Math.max(1, rspan), colspan: Math.max(1, cspan) });
+        for (let ri = rs; ri < visRows.length && visRows[ri] <= m.r2; ri++) {
+          for (let ci = cs; ci < visCols.length && visCols[ci] <= m.c2; ci++) {
+            if (ri === rs && ci === cs) continue;
+            covered.add(visRows[ri] * COL_KEY_STRIDE + visCols[ci]);
+          }
+        }
+      }
+    }
+    const rowsHtml: string[] = [];
+    for (let ri = 0; ri < visRows.length; ri++) {
+      const r = visRows[ri];
+      const row = sheet.rows[r];
+      const cellsHtml: string[] = [];
+      for (let ci = 0; ci < visCols.length; ci++) {
+        const c = visCols[ci];
+        const key = r * COL_KEY_STRIDE + c;
+        if (covered.has(key)) continue;
+        const cell = row ? row[c] : undefined;
+        const st = styleFor(cell);
+        const m = mergeRectAt(L, r, c);
+        const isFollower = !!m && !(r === m.r1 && c === m.c1);
+        const text = !isFollower && cell && cell.v ? cell.v : "";
+        let attrs = "";
+        const span = spans.get(key);
+        if (span) {
+          if (span.colspan > 1) attrs += ` colspan="${span.colspan}"`;
+          if (span.rowspan > 1) attrs += ` rowspan="${span.rowspan}"`;
+        }
+        const parts: string[] = ["padding:1px 3px"];
+        const bg = st ? fillToCss(st.fill) : undefined;
+        if (bg) parts.push(`background:${bg.replace(/"/g, "&quot;")}`);
+        const f = st?.font;
+        if (f) {
+          if (f.name) parts.push(`font-family:${escapeHtmlText(cssFontFamily(f.name))}`);
+          if (f.sizePt && f.sizePt > 0) parts.push(`font-size:${Math.round(f.sizePt * (4 / 3) * 100) / 100}px`);
+          if (f.bold) parts.push("font-weight:700");
+          if (f.italic) parts.push("font-style:italic");
+          if (f.underline && f.strike) parts.push("text-decoration:underline line-through");
+          else if (f.underline) parts.push("text-decoration:underline");
+          else if (f.strike) parts.push("text-decoration:line-through");
+          if (f.color) parts.push(`color:${f.color}`);
+        }
+        let alignH = st?.alignH;
+        if (!alignH) {
+          if (cell && cell.type === "n") alignH = "right";
+          else if (cell && (cell.type === "b" || cell.type === "e")) alignH = "center";
+        }
+        parts.push(`text-align:${alignH === "center" ? "center" : alignH === "right" ? "right" : alignH === "justify" ? "justify" : "left"}`);
+        if (st?.alignV) parts.push(`vertical-align:${st.alignV}`);
+        if (st?.wrap) parts.push("white-space:pre-wrap");
+        if (st?.indent) parts.push(`padding-left:${CELL_PAD_X + st.indent * 9}px`);
+        cellsHtml.push(`<td${attrs} style="${parts.join(";")}">${htmlCellText(text)}</td>`);
+      }
+      rowsHtml.push(`<tr style="height:${L.rowHeights[r]}px">${cellsHtml.join("")}</tr>`);
+    }
+    const colgroup = visCols.map(c => `<col style="width:${L.colWidths[c]}px">`).join("");
+    const fontFamily = escapeHtmlText(cssFontFamily("Calibri"));
+    return (
+      `<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel" xmlns="http://www.w3.org/TR/REC-html40">` +
+      `<head><meta charset="utf-8"></head><body>` +
+      `<table border="1" cellpadding="0" cellspacing="0" style="border-collapse:collapse;table-layout:fixed;border-color:${GRID_LINE};font-family:${fontFamily};font-size:13px;color:#1f2329">` +
+      (colgroup ? `<colgroup>${colgroup}</colgroup>` : "") +
+      rowsHtml.join("") +
+      `</table></body></html>`
+    );
+  }
+
+  /** 将选区绘制为图片画布（隐藏行列跳过；过大返回 null，仅写文本/HTML） */
+  function paintSelectionCanvas(L: SheetLayout, range: CellRange): HTMLCanvasElement | null {
+    if (typeof document === "undefined") return null;
+    const visCols: number[] = [];
+    for (let c = range.c1; c <= range.c2; c++) {
+      if (c >= 0 && c < L.cols && L.colWidths[c] > 0) visCols.push(c);
+    }
+    const visRows: number[] = [];
+    for (let r = range.r1; r <= range.r2; r++) {
+      if (r >= 0 && r < L.rows && L.rowHeights[r] > 0) visRows.push(r);
+    }
+    if (visCols.length === 0 || visRows.length === 0) return null;
+    if (visCols.length * visRows.length > MAX_IMAGE_CELLS) return null;
+    const firstC = visCols[0];
+    const lastC = visCols[visCols.length - 1];
+    const firstR = visRows[0];
+    const lastR = visRows[visRows.length - 1];
+    const originX = L.colX[firstC];
+    const originY = L.rowY[firstR];
+    const w = L.colX[lastC + 1] - originX;
+    const h = L.rowY[lastR + 1] - originY;
+    if (!(w > 0) || !(h > 0)) return null;
+    let scale = 1;
+    if (w > MAX_IMAGE_DIM) scale = Math.min(scale, MAX_IMAGE_DIM / w);
+    if (h > MAX_IMAGE_DIM) scale = Math.min(scale, MAX_IMAGE_DIM / h);
+    if (w * h * scale * scale > MAX_IMAGE_PIXELS) scale = Math.min(scale, Math.sqrt(MAX_IMAGE_PIXELS / (w * h)));
+    const canvas = document.createElement("canvas");
+    canvas.width = Math.max(1, Math.round(w * scale));
+    canvas.height = Math.max(1, Math.round(h * scale));
+    let rawCtx: CanvasRenderingContext2D | null = null;
+    try {
+      rawCtx = canvas.getContext("2d");
+    } catch {
+      rawCtx = null;
+    }
+    if (!rawCtx) return null;
+    const ctx: CanvasRenderingContext2D = rawCtx;
+    ctx.scale(scale, scale);
+    ctx.fillStyle = "#ffffff";
+    ctx.fillRect(0, 0, w, h);
+    ctx.save();
+    ctx.strokeStyle = GRID_LINE;
+    ctx.lineWidth = 1;
+    ctx.strokeRect(0.5, 0.5, Math.max(0, w - 1), Math.max(0, h - 1));
+    ctx.restore();
+    // 选区内被合并主格覆盖的从格
+    const covered = new Set<number>();
+    const merges = L.sheet.merges;
+    if (merges && merges.length > 0) {
+      for (let i = 0; i < merges.length; i++) {
+        const m = merges[i];
+        if (m.r2 < firstR || m.r1 > lastR || m.c2 < firstC || m.c1 > lastC) continue;
+        const mr1 = Math.max(m.r1, firstR);
+        const mr2 = Math.min(m.r2, lastR);
+        const mc1 = Math.max(m.c1, firstC);
+        const mc2 = Math.min(m.c2, lastC);
+        for (let r = mr1; r <= mr2; r++) {
+          for (let c = mc1; c <= mc2; c++) {
+            if (r === m.r1 && c === m.c1) continue;
+            covered.add(r * COL_KEY_STRIDE + c);
+          }
+        }
+      }
+    }
+    const layer = { r1: firstR, r2: lastR, c1: firstC, c2: lastC };
+    const drawOne = (
+      r: number,
+      c: number,
+      x: number,
+      y: number,
+      cw: number,
+      ch: number,
+      eb: EffectiveBorders | undefined
+    ): void => {
+      const row = L.sheet.rows[r];
+      const cell = row ? row[c] : undefined;
+      const st = styleFor(cell);
+      paintCellFillOnCanvas(ctx, st, x, y, cw, ch);
+      const borderCss = resolveCellBorderCss(st, undefined, eb);
+      drawCanvasBorderSide(ctx, borderCss.top, x, y, cw, ch, "top");
+      drawCanvasBorderSide(ctx, borderCss.right, x, y, cw, ch, "right");
+      drawCanvasBorderSide(ctx, borderCss.bottom, x, y, cw, ch, "bottom");
+      drawCanvasBorderSide(ctx, borderCss.left, x, y, cw, ch, "left");
+      if (cell && cell.v) drawCellTextOnCanvas(ctx, cell, st, x, y, cw, ch);
+    };
+    for (let r = firstR; r <= lastR; r++) {
+      if (L.rowHeights[r] <= 0) continue;
+      const rowKey = r * COL_KEY_STRIDE;
+      for (let c = firstC; c <= lastC; c++) {
+        if (L.colWidths[c] <= 0) continue;
+        if (covered.has(rowKey + c)) continue;
+        const m = mergeRectAt(L, r, c);
+        if (m) {
+          if (r !== m.r1 || c !== m.c1) continue;
+          const mx = L.colX[m.c1] - originX;
+          const my = L.rowY[m.r1] - originY;
+          const mw = L.colX[m.c2 + 1] - L.colX[m.c1];
+          const mh = L.rowY[m.r2 + 1] - L.rowY[m.r1];
+          const eb: EffectiveBorders = {};
+          if (hasCellFill(L, m.r1, m.c2 + 1)) eb.right = null;
+          if (hasCellFill(L, m.r2 + 1, m.c1)) eb.bottom = null;
+          drawOne(m.r1, m.c1, mx, my, mw, mh, eb);
+        } else {
+          const eb = computeEffectiveBorder(L, r, c, firstC, lastC, firstR, lastR, layer);
+          drawOne(r, c, L.colX[c] - originX, L.rowY[r] - originY, L.colWidths[c], L.rowHeights[r], eb);
+        }
+      }
+    }
+    return canvas;
+  }
+
+  /** execCommand("copy") 路径：通过 copy 事件同时写入 text/plain 与 text/html（无法写图片） */
+  function copyViaCommand(tsv: string, html: string): void {
+    if (typeof document === "undefined") return;
+    const parent = document.body || document.documentElement;
+    if (!parent) return;
+    const onCopy = (e: ClipboardEvent): void => {
+      const cd = e.clipboardData;
+      if (!cd) return;
+      e.preventDefault();
+      try {
+        cd.setData("text/plain", tsv);
+        cd.setData("text/html", html);
+      } catch {
+        /* ignore */
+      }
+    };
+    document.addEventListener("copy", onCopy, true);
+    const ta = document.createElement("textarea");
+    ta.value = tsv;
+    ta.setAttribute("readonly", "");
+    setStyles(ta, {
+      position: "fixed",
+      left: "-9999px",
+      top: "0px",
+      opacity: "0",
+      width: "1px",
+      height: "1px",
+      pointerEvents: "none"
+    });
+    parent.appendChild(ta);
+    try {
+      ta.focus();
+      ta.select();
+      if (typeof ta.setSelectionRange === "function") ta.setSelectionRange(0, tsv.length);
+      if (typeof document.execCommand === "function") document.execCommand("copy");
+    } catch {
+      /* ignore */
+    }
+    document.removeEventListener("copy", onCopy, true);
+    if (ta.parentNode) ta.parentNode.removeChild(ta);
+  }
+
+  function writeTextOrCommand(tsv: string, html: string): void {
+    const nav =
+      typeof navigator !== "undefined"
+        ? (navigator as unknown as { clipboard?: { writeText?: (text: string) => Promise<void> | undefined } })
+        : null;
+    if (nav && nav.clipboard && typeof nav.clipboard.writeText === "function") {
+      try {
+        const p = nav.clipboard.writeText(tsv);
+        if (p && typeof p.catch === "function") {
+          p.catch(() => {
+            copyViaCommand(tsv, html);
+          });
+        }
+        return;
+      } catch {
+        /* fall through */
+      }
+    }
+    copyViaCommand(tsv, html);
+  }
+
+  /** 多格式写入剪贴板：text/plain + text/html + image/png（QQ 等富客户端优先取图片） */
+  function writeSelectionClipboard(tsv: string, html: string, png: Promise<Blob> | null): void {
+    type ClipboardItemCtor = new (items: Record<string, Blob | Promise<Blob>>) => unknown;
+    const host =
+      typeof window !== "undefined"
+        ? (window as unknown as { ClipboardItem?: ClipboardItemCtor })
+        : typeof self !== "undefined"
+          ? (self as unknown as { ClipboardItem?: ClipboardItemCtor })
+          : undefined;
+    const ItemCtor = host && typeof host.ClipboardItem === "function" ? host.ClipboardItem : undefined;
+    const nav =
+      typeof navigator !== "undefined"
+        ? (navigator as unknown as { clipboard?: { write?: (items: unknown[]) => Promise<void> | undefined } })
+        : null;
+    if (nav && nav.clipboard && typeof nav.clipboard.write === "function" && ItemCtor) {
+      const clip = nav.clipboard;
+      const writeFn = clip.write as (items: unknown[]) => Promise<void> | undefined;
+      try {
+        const textBlob = new Blob([tsv], { type: "text/plain" });
+        const htmlBlob = new Blob([html], { type: "text/html" });
+        const data: Record<string, Blob | Promise<Blob>> = {
+          "text/plain": textBlob,
+          "text/html": htmlBlob
+        };
+        if (png) data["image/png"] = png;
+        const item = new ItemCtor(data);
+        const p = writeFn.call(clip, [item]);
+        if (p && typeof p.catch === "function") {
+          p.catch(() => {
+            // 浏览器拒绝含图片的多格式写入时退回纯文本+HTML，再退回命令复制
+            try {
+              const textItem = new ItemCtor({ "text/plain": textBlob, "text/html": htmlBlob });
+              const p2 = writeFn.call(clip, [textItem]);
+              if (p2 && typeof p2.catch === "function") {
+                p2.catch(() => {
+                  writeTextOrCommand(tsv, html);
+                });
+              }
+            } catch {
+              writeTextOrCommand(tsv, html);
+            }
+          });
+        }
+        return;
+      } catch {
+        /* fall through */
+      }
+    }
+    writeTextOrCommand(tsv, html);
+  }
+
+  function copySelection(): boolean {
+    if (!layout || !selRange) return false;
+    const L = layout;
+    const range = selRange;
+    const tsv = buildSelectionTsv(L, range);
+    const html = buildSelectionHtml(L, range);
+    let png: Promise<Blob> | null = null;
+    const canvas = paintSelectionCanvas(L, range);
+    if (canvas && typeof canvas.toBlob === "function") {
+      png = new Promise<Blob>((resolve, reject) => {
+        try {
+          canvas.toBlob(blob => {
+            if (blob) resolve(blob);
+            else reject(new Error("canvas toBlob returned null"));
+          }, "image/png");
+        } catch (err) {
+          reject(err);
+        }
+      });
+      // 避免图片编码失败时出现未处理的 Promise 拒绝（write 失败后仍会降级文本+HTML）
+      png.catch(() => undefined);
+    }
+    writeSelectionClipboard(tsv, html, png);
+    return true;
   }
 
   function applyTabStyle(tab: HTMLDivElement, active: boolean): void {
@@ -2137,7 +4001,8 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     if (doc.sheets.length === 0) return;
     activeIdx = Math.max(0, Math.min(doc.sheets.length - 1, idx));
     const sheet = doc.sheets[activeIdx];
-    layout = buildLayout(sheet);
+    layout = buildLayout(sheet, sheetColOverrides[activeIdx], sheetRowOverrides[activeIdx]);
+    resetSelection();
     pooledGrid = !(sheet.merges && sheet.merges.length > 0);
     plainGrid = pooledGrid && detectPlainGrid(sheet);
     layoutSeq++;
@@ -2197,7 +4062,40 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
     if (scrollEl && onScrollHandler) scrollEl.removeEventListener("scroll", onScrollHandler);
     if (scrollEl && onTouchStartHandler) scrollEl.removeEventListener("touchstart", onTouchStartHandler);
     if (scrollEl && onTouchMoveHandler) scrollEl.removeEventListener("touchmove", onTouchMoveHandler);
+    if (scrollEl) {
+      if (onGridMouseDown) scrollEl.removeEventListener("mousedown", onGridMouseDown);
+      if (onGridContextMenu) scrollEl.removeEventListener("contextmenu", onGridContextMenu);
+      if (onGridKeyDown) scrollEl.removeEventListener("keydown", onGridKeyDown);
+      if (onGridMouseMove) scrollEl.removeEventListener("mousemove", onGridMouseMove);
+      if (onGridMouseLeave) scrollEl.removeEventListener("mouseleave", onGridMouseLeave);
+    }
+    if (typeof document !== "undefined") {
+      if (onDocMouseMove) document.removeEventListener("mousemove", onDocMouseMove);
+      if (onDocMouseUp) document.removeEventListener("mouseup", onDocMouseUp);
+      if (onDocMouseDown) document.removeEventListener("mousedown", onDocMouseDown);
+      if (onDocKeyDown) document.removeEventListener("keydown", onDocKeyDown);
+    }
     if (typeof window !== "undefined" && onResizeHandler) window.removeEventListener("resize", onResizeHandler);
+    closeMenu();
+    closeSizeDialog();
+    onGridMouseDown = null;
+    onGridContextMenu = null;
+    onGridKeyDown = null;
+    onGridMouseMove = null;
+    onGridMouseLeave = null;
+    onDocMouseMove = null;
+    onDocMouseUp = null;
+    onDocMouseDown = null;
+    onDocKeyDown = null;
+    selLayer = null;
+    selAnchor = null;
+    selFocus = null;
+    selRange = null;
+    selecting = false;
+    headerSel = null;
+    headerSelecting = null;
+    resizeDrag = null;
+    resizeGuideEl = null;
     if (outer) {
       outer.remove();
       outer = null;
@@ -2275,6 +4173,8 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       outer.appendChild(gridArea);
 
       scrollEl = document.createElement("div");
+      scrollEl.setAttribute("data-openloom-fileviewer-grid", "1");
+      scrollEl.tabIndex = 0;
       setStyles(scrollEl, {
         position: "absolute",
         left: "0px",
@@ -2283,6 +4183,7 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
         bottom: "0px",
         overflow: "auto",
         boxSizing: "border-box",
+        outline: "none",
         "-webkit-overflow-scrolling": "touch",
         "overscroll-behavior-x": "none",
         touchAction: "pan-x pan-y"
@@ -2457,6 +4358,23 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       });
       gridArea.appendChild(corner);
 
+      // 选区高亮层（位于表头之上、图表页之下；由 updateSelectionOverlay 动态绘制）
+      // 左上各多伸出 2px，让上/左粗框统一向外扩出的部分在 A1 等贴边位置也完整显示
+      selLayer = document.createElement("div");
+      selLayer.setAttribute("data-openloom-fileviewer-selection-layer", "1");
+      setStyles(selLayer, {
+        position: "absolute",
+        left: `${HEADER_W - 2}px`,
+        top: `${HEADER_H - 2}px`,
+        right: "0px",
+        bottom: "0px",
+        overflow: "hidden",
+        pointerEvents: "none",
+        zIndex: "7",
+        display: "none"
+      });
+      gridArea.appendChild(selLayer);
+
       // 图表工作表整页容器（默认隐藏，仅在选中 chartSheet 时覆盖网格）
       chartSheetEl = document.createElement("div");
       setStyles(chartSheetEl, {
@@ -2499,6 +4417,9 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       root.appendChild(outer);
 
       onScrollHandler = (): void => {
+        closeMenu();
+        if (getGridSelectedText()) clearNativeSelection();
+        updateSelectionOverlay();
         scheduleRender();
       };
       scrollEl.addEventListener("scroll", onScrollHandler, { passive: true });
@@ -2523,6 +4444,276 @@ export function createSheetRenderer(doc: WorkbookDoc, host: RenderHost): Rendere
       };
       scrollEl.addEventListener("touchstart", onTouchStartHandler, { passive: true });
       scrollEl.addEventListener("touchmove", onTouchMoveHandler, { passive: false });
+
+      // 单元格选择：单击选中；格内拖动选文本、拖出格多选单元格；表头可拖拽调列宽/行高并整行整列选择
+      onGridMouseDown = (e: MouseEvent): void => {
+        if (destroyed || !layout || !scrollEl) return;
+        if (e.button !== 0) return;
+        if (layout.sheet.chartSheet) return;
+        const resizeHit = hitHeaderResize(e.clientX, e.clientY);
+        if (resizeHit) {
+          const L = layout;
+          const curSize = resizeHit.kind === "col" ? L.colWidths[resizeHit.index] : L.rowHeights[resizeHit.index];
+          const overrides = resizeHit.kind === "col" ? sheetColOverrides[activeIdx] : sheetRowOverrides[activeIdx];
+          resizeDrag = {
+            kind: resizeHit.kind,
+            index: resizeHit.index,
+            startPos: resizeHit.kind === "col" ? e.clientX : e.clientY,
+            startSize: curSize,
+            prevOverride: overrides.get(resizeHit.index)
+          };
+          closeMenu();
+          closeSizeDialog();
+          clearNativeSelection();
+          e.preventDefault();
+          try {
+            scrollEl.focus({ preventScroll: true });
+          } catch {
+            scrollEl.focus();
+          }
+          scrollEl.style.cursor = resizeHit.kind === "col" ? "col-resize" : "row-resize";
+          updateResizeGuide();
+          return;
+        }
+        const headerHit = headerCoord(e.clientX, e.clientY);
+        if (headerHit) {
+          closeMenu();
+          closeSizeDialog();
+          clearNativeSelection();
+          e.preventDefault();
+          try {
+            scrollEl.focus({ preventScroll: true });
+          } catch {
+            scrollEl.focus();
+          }
+          const kind = headerHit.kind;
+          const index = headerIndexFromCoord(headerHit);
+          scrollEl.style.cursor = HEADER_ARROW_CURSOR[kind];
+          clearCellSelection();
+          let anchor = index;
+          if (e.shiftKey && headerSel && headerSel.kind === kind) anchor = headerSel.anchor;
+          headerSel = { kind, anchor, a: Math.min(anchor, index), b: Math.max(anchor, index) };
+          headerSelecting = e.shiftKey ? null : { kind, anchor: index };
+          applyHeaderSelectionVisuals();
+          updateSelectionOverlay();
+          return;
+        }
+        const hit = hitTestCell(e.clientX, e.clientY);
+        if (!hit) return;
+        closeMenu();
+        clearNativeSelection();
+        if (headerSel) clearHeaderSelection();
+        e.preventDefault();
+        try {
+          scrollEl.focus({ preventScroll: true });
+        } catch {
+          scrollEl.focus();
+        }
+        resetDragText();
+        dragMode = "none";
+        dragAnchorRect = null;
+        if (e.shiftKey && selAnchor) {
+          selFocus = hit;
+          recomputeSelection();
+          updateSelectionOverlay();
+          return;
+        }
+        const mr = expandCellRect(layout, hit.r, hit.c);
+        selAnchor = { r: mr.r1, c: mr.c1 };
+        selFocus = hit;
+        recomputeSelection();
+        updateSelectionOverlay();
+        selecting = true;
+        dragMode = "pending";
+        dragStartX = e.clientX;
+        dragStartY = e.clientY;
+        dragAnchorRect = mr;
+      };
+      onGridContextMenu = (e: MouseEvent): void => {
+        if (destroyed || !layout || !scrollEl) return;
+        if (layout.sheet.chartSheet) return;
+        const headerHit = headerCoord(e.clientX, e.clientY);
+        if (headerHit) {
+          e.preventDefault();
+          const kind = headerHit.kind;
+          const index = headerIndexFromCoord(headerHit);
+          closeMenu();
+          closeSizeDialog();
+          clearNativeSelection();
+          try {
+            scrollEl.focus({ preventScroll: true });
+          } catch {
+            scrollEl.focus();
+          }
+          if (!headerSel || headerSel.kind !== kind || index < headerSel.a || index > headerSel.b) {
+            clearCellSelection();
+            headerSel = { kind, anchor: index, a: index, b: index };
+            headerSelecting = null;
+            applyHeaderSelectionVisuals();
+            updateSelectionOverlay();
+          }
+          openContextMenu(e.clientX, e.clientY, undefined, kind);
+          return;
+        }
+        const hit = hitTestCell(e.clientX, e.clientY);
+        if (!hit) return;
+        e.preventDefault();
+        const selectedText = getGridSelectedText();
+        try {
+          scrollEl.focus({ preventScroll: true });
+        } catch {
+          scrollEl.focus();
+        }
+        if (selectedText) {
+          openContextMenu(e.clientX, e.clientY, selectedText);
+          return;
+        }
+        if (headerSel) {
+          if (headerSel.kind === "col" && hit.c >= headerSel.a && hit.c <= headerSel.b) {
+            openContextMenu(e.clientX, e.clientY, undefined, "col");
+            return;
+          }
+          if (headerSel.kind === "row" && hit.r >= headerSel.a && hit.r <= headerSel.b) {
+            openContextMenu(e.clientX, e.clientY, undefined, "row");
+            return;
+          }
+          clearHeaderSelection();
+        }
+        const inSel =
+          selRange &&
+          hit.r >= selRange.r1 &&
+          hit.r <= selRange.r2 &&
+          hit.c >= selRange.c1 &&
+          hit.c <= selRange.c2;
+        if (!inSel) {
+          const mr = expandCellRect(layout, hit.r, hit.c);
+          selAnchor = { r: mr.r1, c: mr.c1 };
+          selFocus = hit;
+          recomputeSelection();
+          updateSelectionOverlay();
+        }
+        openContextMenu(e.clientX, e.clientY);
+      };
+      onGridKeyDown = (e: KeyboardEvent): void => {
+        if (destroyed) return;
+        if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey && (e.key === "c" || e.key === "C")) {
+          // 存在文本选区时交给浏览器原生复制
+          if (getGridSelectedText()) return;
+          if (copySelection()) e.preventDefault();
+          return;
+        }
+        if (e.key === "Escape" || e.key === "Esc") {
+          if (resizeDrag) {
+            cancelResizeDrag();
+            return;
+          }
+          if (sizeDialogEl) {
+            closeSizeDialog();
+            return;
+          }
+          if (getGridSelectedText()) clearNativeSelection();
+          else if (headerSel) {
+            clearHeaderSelection();
+            updateSelectionOverlay();
+          }
+        }
+      };
+      onDocMouseMove = (e: MouseEvent): void => {
+        if (destroyed || !layout || !scrollEl) return;
+        if (resizeDrag) {
+          updateResizeDrag(e);
+          return;
+        }
+        if (headerSelecting) {
+          const idx = headerAxisIndexAtClient(headerSelecting.kind, e.clientX, e.clientY);
+          if (idx !== null) {
+            const anchor = headerSelecting.anchor;
+            const a = Math.min(anchor, idx);
+            const b = Math.max(anchor, idx);
+            if (!headerSel || headerSel.kind !== headerSelecting.kind || headerSel.a !== a || headerSel.b !== b) {
+              headerSel = { kind: headerSelecting.kind, anchor, a, b };
+              applyHeaderSelectionVisuals();
+              updateSelectionOverlay();
+            }
+          }
+          return;
+        }
+        if (!selecting) return;
+        const hit = hitTestCell(e.clientX, e.clientY);
+        if (dragMode === "pending" || dragMode === "text") {
+          let inside = false;
+          if (hit && dragAnchorRect) {
+            const m = expandCellRect(layout, hit.r, hit.c);
+            inside =
+              m.r1 === dragAnchorRect.r1 &&
+              m.r2 === dragAnchorRect.r2 &&
+              m.c1 === dragAnchorRect.c1 &&
+              m.c2 === dragAnchorRect.c2;
+          }
+          if (inside) {
+            if (dragMode === "pending") {
+              const moved = Math.abs(e.clientX - dragStartX) > 4 || Math.abs(e.clientY - dragStartY) > 4;
+              if (!moved) return;
+              dragMode = "text";
+              prepareDragText();
+            }
+            if (dragMode === "text") updateDragTextSelection(e.clientX, e.clientY);
+            return;
+          }
+          // 拖出单元格（或网格外）：切换为多选单元格并清除文本选区
+          dragMode = "cell";
+          clearNativeSelection();
+          resetDragText();
+        }
+        if (!hit) return;
+        if (selFocus && hit.r === selFocus.r && hit.c === selFocus.c) return;
+        selFocus = hit;
+        recomputeSelection();
+        updateSelectionOverlay();
+      };
+      onDocMouseUp = (): void => {
+        if (resizeDrag) {
+          endResizeDrag();
+          return;
+        }
+        headerSelecting = null;
+        selecting = false;
+        dragMode = "none";
+        dragAnchorRect = null;
+        resetDragText();
+      };
+      onGridMouseMove = (e: MouseEvent): void => {
+        if (destroyed || resizeDrag || !layout || !scrollEl || layout.sheet.chartSheet) return;
+        let cursor = "";
+        const hz = hitHeaderResize(e.clientX, e.clientY);
+        if (hz) cursor = hz.kind === "col" ? "col-resize" : "row-resize";
+        else {
+          const hc = headerCoord(e.clientX, e.clientY);
+          if (hc) cursor = HEADER_ARROW_CURSOR[hc.kind];
+        }
+        if (scrollEl.style.cursor !== cursor) scrollEl.style.cursor = cursor;
+      };
+      onGridMouseLeave = (): void => {
+        if (scrollEl && !resizeDrag) scrollEl.style.cursor = "";
+      };
+      onDocMouseDown = (e: MouseEvent): void => {
+        if (!menuEl) return;
+        const t = e.target as Node | null;
+        if (t && menuEl.contains(t)) return;
+        closeMenu();
+      };
+      onDocKeyDown = (e: KeyboardEvent): void => {
+        if (menuEl && (e.key === "Escape" || e.key === "Esc")) closeMenu();
+      };
+      scrollEl.addEventListener("mousedown", onGridMouseDown);
+      scrollEl.addEventListener("contextmenu", onGridContextMenu);
+      scrollEl.addEventListener("keydown", onGridKeyDown);
+      scrollEl.addEventListener("mousemove", onGridMouseMove);
+      scrollEl.addEventListener("mouseleave", onGridMouseLeave);
+      document.addEventListener("mousemove", onDocMouseMove);
+      document.addEventListener("mouseup", onDocMouseUp);
+      document.addEventListener("mousedown", onDocMouseDown);
+      document.addEventListener("keydown", onDocKeyDown);
 
       if (typeof ResizeObserver !== "undefined") {
         resizeObserver = new ResizeObserver(() => scheduleRender());
