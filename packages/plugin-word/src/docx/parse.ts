@@ -104,6 +104,9 @@ interface ParaProps {
   /** beforeLines/afterLines（单位 1/100 行，基于文档网格行距；存在时优先于 before/after） */
   beforeLines?: number;
   afterLines?: number;
+  /** 自动段前间距（w:beforeAutospacing）：非列表上下文由 Word 按自动间距生效 */
+  beforeAutoSpacing?: boolean;
+  afterAutoSpacing?: boolean;
   lineSpacing?: number;
   lineSpacingPt?: number;
   borderBottom?: DocBorder;
@@ -111,6 +114,7 @@ interface ParaProps {
   pageBreakBefore?: boolean;
   keepNext?: boolean;
   keepLines?: boolean;
+  widowControl?: boolean;
   numId?: string;
   ilvl?: number;
   tabs?: DocTabStop[];
@@ -136,10 +140,6 @@ interface Styles {
   para: Map<string, StyleDef>;
   defaultParaStyle?: StyleDef;
   table: Map<string, TableStyleProps>;
-  /** 文档定义的 Hyperlink 字符样式（未定义时为 undefined） */
-  hyperlink?: RunProps;
-  /** Hyperlink 字符样式的 styleId（用于目录条目抑制其下划线） */
-  hyperlinkId?: string;
 }
 
 interface Rel {
@@ -214,14 +214,19 @@ function numOpt(v: string | undefined): number | undefined {
   return Number.isFinite(n) ? n : undefined;
 }
 
+/** 开关属性值（属性写法，如 w:beforeAutospacing="1"） */
+function parseOnOffAttr(v: string | undefined): boolean | undefined {
+  if (v === undefined) return undefined;
+  const low = v.toLowerCase();
+  if (low === "0" || low === "false" || low === "off" || low === "none") return false;
+  return true;
+}
+
 /** w:b / w:i 等开关属性 */
 function parseOnOff(el: XmlElement | undefined): boolean | undefined {
   if (!el) return undefined;
   const v = el.attrLocal("val");
-  if (v === undefined) return true;
-  const low = v.toLowerCase();
-  if (low === "0" || low === "false" || low === "off" || low === "none") return false;
-  return true;
+  return v === undefined ? true : parseOnOffAttr(v);
 }
 
 const HIGHLIGHT_COLORS: Record<string, string> = {
@@ -472,6 +477,10 @@ function parsePPr(pPr: XmlElement | undefined, theme: Record<string, string>): P
   }
   const spacing = pPr.find("spacing");
   if (spacing) {
+    const beforeAuto = parseOnOffAttr(spacing.attrLocal("beforeAutospacing"));
+    if (beforeAuto !== undefined) out.beforeAutoSpacing = beforeAuto;
+    const afterAuto = parseOnOffAttr(spacing.attrLocal("afterAutospacing"));
+    if (afterAuto !== undefined) out.afterAutoSpacing = afterAuto;
     const before = spacing.attrLocal("before");
     const beforeLines = numOpt(spacing.attrLocal("beforeLines"));
     if (beforeLines !== undefined) {
@@ -537,6 +546,8 @@ function parsePPr(pPr: XmlElement | undefined, theme: Record<string, string>): P
   if (keepNext !== undefined) out.keepNext = keepNext;
   const keepLines = parseOnOff(pPr.find("keepLines"));
   if (keepLines !== undefined) out.keepLines = keepLines;
+  const widowControl = parseOnOff(pPr.find("widowControl"));
+  if (widowControl !== undefined) out.widowControl = widowControl;
   const numPr = pPr.find("numPr");
   if (numPr) {
     const numId = numPr.find("numId")?.attrLocal("val");
@@ -690,13 +701,6 @@ function parseStyles(xml: XmlElement | undefined, theme: Record<string, string>)
     return merged;
   };
   for (const id of rawTbl.keys()) styles.table.set(id, resolveTbl(id, new Set()));
-  for (const [id, def] of styles.para) {
-    if (id.toLowerCase() === "hyperlink") {
-      styles.hyperlink = def.run;
-      styles.hyperlinkId = id;
-      break;
-    }
-  }
   return styles;
 }
 
@@ -1053,7 +1057,9 @@ class DocxParser {
     const lineUnitPt =
       sc.gridLinePt ?? (sc.styles.defaultRun.sizePt ?? DEFAULT_SIZE_PT) * 1.3;
     if (paraBase.beforeLines !== undefined) spaceBeforePt = (paraBase.beforeLines / 100) * lineUnitPt;
+    else if (paraBase.beforeAutoSpacing) out.beforeAutoSpacing = true;
     if (paraBase.afterLines !== undefined) spaceAfterPt = (paraBase.afterLines / 100) * lineUnitPt;
+    else if (paraBase.afterAutoSpacing) out.afterAutoSpacing = true;
     if (spaceBeforePt !== undefined) out.spaceBeforePt = spaceBeforePt;
     if (spaceAfterPt !== undefined) out.spaceAfterPt = spaceAfterPt;
     if (paraBase.lineSpacing !== undefined) out.lineSpacing = paraBase.lineSpacing;
@@ -1063,6 +1069,7 @@ class DocxParser {
     if (paraBase.pageBreakBefore) out.pageBreakBefore = true;
     if (paraBase.keepNext) out.keepNext = true;
     if (paraBase.keepLines) out.keepLines = true;
+    if (paraBase.widowControl === false) out.widowControl = false;
     if (paraBase.tabs?.length) out.tabs = paraBase.tabs;
     if (paraBase.frame) out.frame = paraBase.frame;
 
@@ -1099,24 +1106,24 @@ class DocxParser {
     const collectInline = (
       parent: XmlElement,
       link: string | undefined,
-      linkStyle?: RunProps,
       suppressLinkUnderline = false
     ): void => {
       for (const child of parent.children) {
         switch (child.local) {
           case "r":
-            this.appendRun(child, link, runBase, out.runs, linkStyle, suppressLinkUnderline);
+            this.appendRun(child, link, runBase, out.runs, suppressLinkUnderline);
             break;
           case "hyperlink": {
             const rid = child.attrLocal("id");
             const rel = rid ? sc.rels.get(rid) : undefined;
             const anchor = child.attrLocal("anchor");
             const href = rel && !rel.external ? undefined : rel?.target ?? (anchor ? "#" + anchor : undefined);
-            // 目录域条目（hyperlink 内含 PAGEREF 域）内 Word 不显示链接字符样式的下划线
+            // w:hyperlink 容器本身不改变字符格式（不自动套用 Hyperlink 字符样式，与 Word 一致）；
+            // run 显式 w:rStyle 时才沿样式链继承。目录域条目（hyperlink 内含 PAGEREF 域）内
+            // Word 不显示链接字符样式的下划线
             collectInline(
               child,
               href ?? link,
-              linkStyle ?? sc.styles.hyperlink,
               suppressLinkUnderline || hasPageRefField(child)
             );
             break;
@@ -1126,18 +1133,18 @@ class DocxParser {
             if (/\bPAGE\b/i.test(instr)) {
               this.appendPageFieldSimple(child, runBase, out.runs, link);
             } else {
-              collectInline(child, link, linkStyle, suppressLinkUnderline);
+              collectInline(child, link, suppressLinkUnderline);
             }
             break;
           }
           case "ins":
           case "smartTag":
           case "moveTo":
-            collectInline(child, link, linkStyle, suppressLinkUnderline);
+            collectInline(child, link, suppressLinkUnderline);
             break;
           case "sdt": {
             const content = child.find("sdtContent");
-            if (content) collectInline(content, link, linkStyle, suppressLinkUnderline);
+            if (content) collectInline(content, link, suppressLinkUnderline);
             break;
           }
           case "del":
@@ -1191,7 +1198,6 @@ class DocxParser {
     link: string | undefined,
     runBase: RunProps,
     out: DocRun[],
-    linkStyle?: RunProps,
     suppressLinkUnderline?: boolean
   ): void {
     const sc = this.sc;
@@ -1202,8 +1208,6 @@ class DocxParser {
     if (charStyleId) {
       const cs = sc.styles.para.get(charStyleId);
       if (cs && cs.type !== "table") rp = mergeProps(rp, cs.run);
-    } else if (linkStyle) {
-      rp = mergeProps(rp, linkStyle);
     }
     // 目录条目的链接样式不显示下划线（run 的直接格式 w:u 仍可覆盖）
     if (suppressLinkUnderline) delete rp.underline;

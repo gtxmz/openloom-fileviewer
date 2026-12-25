@@ -420,15 +420,17 @@ function layoutParagraphLines(
     const bw = measureText(bulletText, metricsStyle(bulletStyle));
     if (firstLine < 0) {
       const bx = marginLeft + firstLine;
-      // 悬挂编号越出正文左边界时，Word 的跟随制表位跳到下一默认制表位（0.5in = 720tw）
+      // 悬挂编号后的跟随制表位落在续行左边界（marginLeft，即 Word 悬挂对齐位置）；
+      // 编号起点越出正文左边界且编号实际占用到边界右侧时，才跳到下一默认制表位（0.5in = 720tw）
       let target = marginLeft;
-      if (bx < -0.01) {
+      const numEnd = bx + bw + 4;
+      if (bx < -0.01 && numEnd > 0) {
         const tabUnit = twipToPx(720);
-        target = Math.ceil((bx + bw + 4) / tabUnit) * tabUnit;
-        if (target < bx + bw + 4) target += tabUnit;
+        target = Math.ceil(numEnd / tabUnit) * tabUnit;
+        if (target < numEnd) target += tabUnit;
         if (target < tabUnit) target = tabUnit;
-      } else if (bx + bw + 4 > target) {
-        target = bx + bw + 4;
+      } else if (numEnd > target) {
+        target = numEnd;
       }
       bullet = { x: bx, text: bulletText, style: bulletStyle, width: bw };
       firstLeft = target;
@@ -1807,22 +1809,69 @@ function emitParagraph(flow: Flow, p: DocParagraph): void {
     if (totalH > 0 && totalH <= flow.contentBottom - flow.contentTop) flowEnsure(flow, totalH);
   }
 
+  // 孤行/寡行控制（Word 默认开启，w:widowControl）：避免自然分页处页底或页顶只落 1 行
+  let widowLimit = -1;
+  if (p.widowControl !== false && flow.pageDirty && flow.topBottom.length === 0) {
+    const natural: ParaLine[] = [];
+    for (const l of geo.lines) {
+      if (l.pageBreak || l.columnBreak) break;
+      natural.push(l);
+    }
+    const total = natural.length;
+    if (total >= 2) {
+      const avail = flow.contentBottom + 0.5 - flow.y;
+      let used = 0;
+      let fit = 0;
+      for (const l of natural) {
+        used += l.height;
+        if (used <= avail) fit++;
+        else break;
+      }
+      if (fit >= 1 && fit < total) {
+        if (fit === 1) {
+          // 寡行：本页仅排得下 1 行，整段移到下一页
+          flowBreak(flow);
+        } else if (total - fit === 1) {
+          // 孤行：下一页仅剩 1 行；本页少排 1 行，若本页因此只剩 1 行则整段移到下一页
+          if (fit === 2) flowBreak(flow);
+          else widowLimit = fit - 1;
+        }
+      }
+    }
+  }
+
   const startPage = flow.pageIndex;
   const startY = flow.y;
   let bulletDrawn = false;
   let lastPage = flow.pageIndex;
+  let linesOnPage = 0;
 
   for (const line of geo.lines) {
     if (line.pageBreak) {
       flowNewPage(flow);
+      linesOnPage = 0;
+      widowLimit = -1;
       continue;
     }
     if (line.columnBreak) {
       flowBreak(flow);
+      linesOnPage = 0;
+      widowLimit = -1;
       continue;
     }
+    if (widowLimit >= 0 && linesOnPage >= widowLimit && flow.pageDirty) {
+      flowBreak(flow);
+      linesOnPage = 0;
+      widowLimit = -1;
+    }
     avoidTopBottom(flow, flow.contentLeft, flow.contentWidth, line.height);
+    const pageBefore = flow.pageIndex;
+    const colBefore = flow.colIndex;
     flowEnsure(flow, line.height);
+    if (flow.pageIndex !== pageBefore || flow.colIndex !== colBefore) {
+      linesOnPage = 0;
+      widowLimit = -1;
+    }
     const lineTop = flow.y;
     const lineBoxX = flow.contentLeft; // 换栏后左边界随栏变化
     const page = flow.pages[flow.pageIndex];
@@ -1837,6 +1886,7 @@ function emitParagraph(flow: Flow, p: DocParagraph): void {
       page.items.push(fragToItem(frag, lineBoxX + frag.x, lineTop, line.height, 0));
     }
     flow.y += line.height;
+    linesOnPage++;
     lastPage = flow.pageIndex;
     if (line.fragments.length > 0 || geo.bullet) markPageUsed(flow);
   }
@@ -3380,6 +3430,36 @@ function decoratePages(flow: Flow, doc: DocDocument, sections: DocSection[]): vo
 
 /* ============================ 入口 ============================ */
 
+/** Word 自动段间距（w:beforeAutospacing/w:afterAutospacing）在非连续列表项上下文中的实际生效值（pt） */
+const AUTO_SPACING_PT = 14;
+
+/**
+ * 把自动段间距标记解析为具体段前/段后距（Word 上下文规则）：
+ * - 前后相邻均为列表项时自动间距为 0（连续列表项之间不留空）；
+ * - 其余相邻关系按自动间距生效，再与另一侧显式间距折叠取 max。
+ */
+function resolveAutoSpacing(blocks: DocBlock[]): DocBlock[] {
+  let changed = false;
+  const out = blocks.map((b, i) => {
+    if (b.kind !== "paragraph" || (!b.beforeAutoSpacing && !b.afterAutoSpacing)) return b;
+    const curList = !!b.list;
+    const prev = blocks[i - 1];
+    const next = blocks[i + 1];
+    const np: DocParagraph = { ...b };
+    if (b.beforeAutoSpacing) {
+      const prevList = prev?.kind === "paragraph" && !!prev.list;
+      np.spaceBeforePt = curList && prevList ? 0 : AUTO_SPACING_PT;
+    }
+    if (b.afterAutoSpacing) {
+      const nextList = next?.kind === "paragraph" && !!next.list;
+      np.spaceAfterPt = curList && nextList ? 0 : AUTO_SPACING_PT;
+    }
+    changed = true;
+    return np;
+  });
+  return changed ? out : blocks;
+}
+
 function mapsEqual(a: Map<number, number>, b: Map<number, number>): boolean {
   if (a.size !== b.size) return false;
   for (const [k, v] of a) {
@@ -3401,7 +3481,7 @@ function runLayout(
     if (frameGroup && frameGroup.length > 0) placeFrameGroup(flow, flow.pageIndex, frameGroup);
     frameGroup = null;
   };
-  const blocks = doc.blocks;
+  const blocks = resolveAutoSpacing(doc.blocks);
   for (let bi = 0; bi < blocks.length; bi++) {
     const block = blocks[bi];
     if (block.kind === "paragraph" && block.frame) {

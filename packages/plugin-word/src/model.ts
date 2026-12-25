@@ -213,6 +213,10 @@ export interface DocParagraph {
   firstLinePx?: number;
   spaceBeforePt?: number;
   spaceAfterPt?: number;
+  /** 自动段前间距（w:beforeAutospacing）：由 Word 按上下文取自动间距，覆盖 spaceBeforePt */
+  beforeAutoSpacing?: boolean;
+  /** 自动段后间距（w:afterAutospacing）：由 Word 按上下文取自动间距，覆盖 spaceAfterPt */
+  afterAutoSpacing?: boolean;
   /** 行距倍数（1 = 单倍） */
   lineSpacing?: number;
   /** 固定行距（pt） */
@@ -228,6 +232,8 @@ export interface DocParagraph {
   keepNext?: boolean;
   /** 段内不拆页（w:keepLines） */
   keepLines?: boolean;
+  /** 孤行/寡行控制（w:widowControl；缺省开启，与 Word 默认一致；false 表示显式关闭） */
+  widowControl?: boolean;
   /** 默认字号（pt，段落内未显式指定时使用） */
   defaultSizePt?: number;
   /** 段落标记字号（pt，pPr/rPr 或样式默认字号；参与末行行高） */

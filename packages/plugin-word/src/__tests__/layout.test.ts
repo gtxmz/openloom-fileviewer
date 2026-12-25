@@ -160,6 +160,27 @@ describe("layoutDocument：基础流式排版", () => {
     expect(body!.x).toBeCloseTo(40 + 28, 0);
   });
 
+  it("悬挂编号起点越出正文左边界但未占用边界右侧时，首行文本与续行在续行左边界对齐", () => {
+    const res = layoutDocument(
+      makeDoc([
+        P({
+          list: { char: "•", level: 0 },
+          marginLeftPx: 0,
+          firstLinePx: -24,
+          runs: [run("字".repeat(40))]
+        })
+      ])
+    );
+    const items = textItems(res.pages[0]);
+    const bullet = items.find(it => it.text === "•");
+    const lines = items.filter(it => it.text !== "•");
+    expect(bullet).toBeDefined();
+    expect(bullet!.x).toBeCloseTo(40 - 24, 1);
+    expect(lines.length).toBeGreaterThanOrEqual(2);
+    // 首行与续行同起于续行左边界（marginLeft=0），不跳到 48px 默认制表位
+    for (const line of lines) expect(line.x).toBeCloseTo(40, 1);
+  });
+
   it("悬挂编号越出正文左边界时跟随制表位落默认制表位（48px）", () => {
     const res = layoutDocument(
       makeDoc([
@@ -988,6 +1009,38 @@ describe("layoutDocument：段落间距折叠", () => {
     const page2 = textItems(res.pages[1]);
     expect(page2[0].y).toBeCloseTo(40, 1);
   });
+
+  it("自动段前/段后（Autospacing）：连续列表项之间为 0，非列表上下文按自动间距生效", () => {
+    const listItem = (over: Partial<DocParagraph> = {}) =>
+      P({
+        list: { level: 0, char: "•" },
+        beforeAutoSpacing: true,
+        afterAutoSpacing: true,
+        spaceBeforePt: 5,
+        spaceAfterPt: 5,
+        ...over
+      });
+    const firstY = (blocks: DocBlock[]): number[] =>
+      textItems(layoutDocument(makeDoc(blocks)).pages[0])
+        .filter(it => it.text === "文字")
+        .map(it => it.y);
+
+    // 连续列表项之间无间距
+    const ys = firstY([listItem(), listItem()]);
+    expect(ys[1]).toBeCloseTo(40 + LINE_H, 1);
+
+    // 标题（显式段后 10.2pt）→ 列表项：取自动段前 14pt 与显式段后的较大值
+    const ys2 = firstY([P({ spaceAfterPt: 10.2 }), listItem({ spaceBeforePt: 5 })]);
+    expect(ys2[1]).toBeCloseTo(40 + LINE_H + ptToPx(14), 1);
+
+    // 列表项 → 非列表段：自动段后 14pt 生效
+    const ys3 = firstY([listItem(), P({ spaceBeforePt: 0 })]);
+    expect(ys3[1]).toBeCloseTo(40 + LINE_H + ptToPx(14), 1);
+
+    // 下一段显式段前大于自动段后时取显式值
+    const ys4 = firstY([listItem(), P({ spaceBeforePt: 20 })]);
+    expect(ys4[1]).toBeCloseTo(40 + LINE_H + ptToPx(20), 1);
+  });
 });
 
 describe("layoutDocument：framePr 段落框架与 tblpPr 浮动表格", () => {
@@ -1573,5 +1626,43 @@ describe("layoutDocument：行高系数、keepNext 与浮动避让", () => {
       .sort((a, b) => a.y - b.y)[0];
     expect(topLine).toBeDefined();
     expect(topLine.y + topLine.h / 2).toBeCloseTo(87.5, 1);
+  });
+});
+
+describe("layoutDocument：孤行/寡行控制（widowControl）", () => {
+  const body = (n: number) => Array.from({ length: n }, (_, i) => P({ runs: [run(`段${i}`)] }));
+  const longText = (n: number) => "字".repeat(n);
+
+  it("3 行段落在页底仅放得下 2 行时整段移到下一页", () => {
+    // 版心 40..260；10 段占 40 + 10*18.2 = 222，剩余 38.5 仅容 2 行（36.4）< 3 行（54.6）；
+    // 若本页放 2 行下一页只剩 1 行（孤行），且本页少放 1 行后仅剩 1 行（寡行）→ 整段移到下一页
+    const long = P({ runs: [run(longText(60))] });
+    const res = layoutDocument(makeDoc([...body(10), long]));
+    expect(res.pages).toHaveLength(2);
+    expect(textItems(res.pages[0]).filter(it => it.text.includes("字"))).toHaveLength(0);
+    const p1 = textItems(res.pages[1]).filter(it => it.text.includes("字"));
+    expect(p1).toHaveLength(3);
+    expect(p1.map(it => it.text).join("")).toBe(longText(60));
+    expect(p1[0].y).toBeCloseTo(40, 1);
+  });
+
+  it("4 行段落在页底仅放得下 3 行时本页少放 1 行，使下一页保留 2 行", () => {
+    // 9 段占 40 + 9*18.2 = 203.8，剩余 56.7 容 3 行（54.6）< 4 行（72.8）
+    const long = P({ runs: [run(longText(88))] });
+    const res = layoutDocument(makeDoc([...body(9), long]));
+    expect(res.pages).toHaveLength(2);
+    const p0Long = textItems(res.pages[0]).filter(it => it.text.includes("字"));
+    const p1Long = textItems(res.pages[1]).filter(it => it.text.includes("字"));
+    expect(p0Long).toHaveLength(2);
+    expect(p1Long).toHaveLength(2);
+    expect(p0Long.map(it => it.text).join("") + p1Long.map(it => it.text).join("")).toBe(longText(88));
+  });
+
+  it("显式关闭 widowControl 时按原逻辑拆分（页底 2 行 + 下一页 1 行）", () => {
+    const long = P({ runs: [run(longText(60))], widowControl: false });
+    const res = layoutDocument(makeDoc([...body(10), long]));
+    expect(res.pages).toHaveLength(2);
+    expect(textItems(res.pages[0]).filter(it => it.text.includes("字"))).toHaveLength(2);
+    expect(textItems(res.pages[1]).filter(it => it.text.includes("字"))).toHaveLength(1);
   });
 });

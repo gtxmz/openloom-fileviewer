@@ -1423,7 +1423,7 @@ ${bodyXml}
     expect(linkItem?.underline).toBeUndefined();
   });
 
-  it("styles.xml 定义 Hyperlink 字符样式：hyperlinks 自动应用蓝字下划线，直接格式可覆盖", () => {
+  it("styles.xml 定义 Hyperlink 字符样式：仅 run 显式 rStyle 才套用，w:hyperlink 容器本身不加样式", () => {
     const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
 <w:styles ${W}>
   <w:docDefaults>
@@ -1435,15 +1435,20 @@ ${bodyXml}
     const doc = parseMinimal(
       `
   <w:p><w:hyperlink r:id="rIdLink"><w:r><w:t>LINK</w:t></w:r></w:hyperlink></w:p>
-  <w:p><w:hyperlink r:id="rIdLink"><w:r><w:rPr><w:color w:val="FF0000"/><w:u w:val="none"/></w:rPr><w:t>CUSTOM</w:t></w:r></w:hyperlink></w:p>`,
+  <w:p><w:hyperlink r:id="rIdLink"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>STYLED</w:t></w:r></w:hyperlink></w:p>
+  <w:p><w:hyperlink r:id="rIdLink"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/><w:color w:val="FF0000"/><w:u w:val="none"/></w:rPr><w:t>CUSTOM</w:t></w:r></w:hyperlink></w:p>`,
       styles
     );
     const p0 = doc.blocks[0] as DocParagraph;
-    expect(p0.runs[0].color).toBe("#0563c1");
-    expect(p0.runs[0].underline).toBe(true);
+    expect(p0.runs[0].link).toBe("https://example.com/control");
+    expect(p0.runs[0].color).toBe("#000000");
+    expect(p0.runs[0].underline).toBeUndefined();
     const p1 = doc.blocks[1] as DocParagraph;
-    expect(p1.runs[0].color).toBe("#ff0000");
-    expect(p1.runs[0].underline).toBeUndefined();
+    expect(p1.runs[0].color).toBe("#0563c1");
+    expect(p1.runs[0].underline).toBe(true);
+    const p2 = doc.blocks[2] as DocParagraph;
+    expect(p2.runs[0].color).toBe("#ff0000");
+    expect(p2.runs[0].underline).toBeUndefined();
   });
 });
 
@@ -1480,6 +1485,29 @@ ${bodyXml}
     expect(p.defaultSizePt).toBe(12);
     expect(p.runs[0].sizePt).toBe(12);
     expect(p.runs[0].bold).toBeUndefined();
+  });
+
+  it("保留自动段前/段后标记（beforeAutospacing/afterAutospacing）与原始间距，交由布局层按上下文处理", () => {
+    const doc = parseWithBody(`
+  <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:spacing w:before="100" w:beforeAutospacing="1" w:after="100" w:afterAutospacing="1"/></w:pPr><w:r><w:t>列表项</w:t></w:r></w:p>
+  <w:p><w:pPr><w:spacing w:before="100" w:beforeAutospacing="1" w:after="100" w:afterAutospacing="1"/></w:pPr><w:r><w:t>普通段</w:t></w:r></w:p>
+  <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr><w:spacing w:after="204"/></w:pPr><w:r><w:t>显式段后</w:t></w:r></w:p>`);
+    const listItem = doc.blocks[0] as DocParagraph;
+    expect(listItem.list).toBeDefined();
+    expect(listItem.beforeAutoSpacing).toBe(true);
+    expect(listItem.afterAutoSpacing).toBe(true);
+    expect(listItem.spaceBeforePt).toBe(5);
+    expect(listItem.spaceAfterPt).toBe(5);
+    const normal = doc.blocks[1] as DocParagraph;
+    expect(normal.beforeAutoSpacing).toBe(true);
+    expect(normal.afterAutoSpacing).toBe(true);
+    expect(normal.spaceBeforePt).toBe(5);
+    expect(normal.spaceAfterPt).toBe(5);
+    const explicit = doc.blocks[2] as DocParagraph;
+    expect(explicit.beforeAutoSpacing).toBeUndefined();
+    expect(explicit.afterAutoSpacing).toBeUndefined();
+    expect(explicit.spaceBeforePt).toBeUndefined();
+    expect(explicit.spaceAfterPt).toBeCloseTo(10.2, 5);
   });
 });
 
@@ -1651,12 +1679,16 @@ ${bodyXml}
     expect(underlined.underline).toBe(true);
   });
 
-  it("普通超链接（无 PAGEREF）：仍沿用链接字符样式下划线", () => {
+  it("普通超链接（无 PAGEREF）：w:hyperlink 容器不自动加样式，run 显式 rStyle=Hyperlink 时套用下划线", () => {
     const doc = parseWithTocStyles(`
-  <w:p><w:hyperlink r:id="rId5"><w:r><w:t>官网</w:t></w:r></w:hyperlink></w:p>`);
-    const run0 = ((doc.blocks[0] as DocParagraph).runs).find(r => r.text === "官网")!;
-    expect(run0.underline).toBe(true);
-    expect(run0.link).toBe("https://example.com/");
+  <w:p><w:hyperlink r:id="rId5"><w:r><w:t>官网</w:t></w:r></w:hyperlink></w:p>
+  <w:p><w:hyperlink r:id="rId5"><w:r><w:rPr><w:rStyle w:val="Hyperlink"/></w:rPr><w:t>带样式</w:t></w:r></w:hyperlink></w:p>`);
+    const plain = ((doc.blocks[0] as DocParagraph).runs).find(r => r.text === "官网")!;
+    expect(plain.link).toBe("https://example.com/");
+    expect(plain.underline).toBeUndefined();
+    const styled = ((doc.blocks[1] as DocParagraph).runs).find(r => r.text === "带样式")!;
+    expect(styled.underline).toBe(true);
+    expect(styled.color).toBe("#0563c1");
   });
 });
 
@@ -1834,6 +1866,16 @@ ${bodyXml}
     expect(h1.keepLines).toBe(true);
     expect(h2.keepNext).toBeUndefined();
     expect(body.keepNext).toBeUndefined();
+  });
+
+  it("孤行控制（w:widowControl）：显式关闭解析为 false，缺省/开启不输出（布局层默认启用）", () => {
+    const doc = parseCustomDocx(`
+  <w:p><w:pPr><w:widowControl w:val="0"/></w:pPr><w:r><w:t>关闭</w:t></w:r></w:p>
+  <w:p><w:pPr><w:widowControl/></w:pPr><w:r><w:t>开启</w:t></w:r></w:p>
+  <w:p><w:r><w:t>默认</w:t></w:r></w:p>`);
+    expect((doc.blocks[0] as DocParagraph).widowControl).toBe(false);
+    expect((doc.blocks[1] as DocParagraph).widowControl).toBeUndefined();
+    expect((doc.blocks[2] as DocParagraph).widowControl).toBeUndefined();
   });
 
   it("段落标记字号：取 pPr/rPr 显式 sz，缺省继承样式默认字号", () => {
