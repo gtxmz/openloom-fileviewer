@@ -285,6 +285,8 @@ describe("layoutDocument：表格", () => {
       kind: "table",
       colWidthsPx: [400, 400], // 超过版心 320 → 等比缩到 160/160
       cellMarginPx: 7.2,
+      cellMarginTopPx: 7.2,
+      cellMarginBottomPx: 7.2,
       borders: {
         top: { color: "#000000", widthPx: 1 },
         bottom: { color: "#000000", widthPx: 1 },
@@ -405,6 +407,8 @@ describe("layoutDocument：表格", () => {
     const table: DocTable = {
       kind: "table",
       colWidthsPx: [80, 160],
+      cellMarginTopPx: 7.2,
+      cellMarginBottomPx: 7.2,
       rows: [
         {
           cells: [
@@ -750,6 +754,8 @@ describe("layoutDocument：单元格边框与对角线", () => {
       kind: "table",
       colWidthsPx: [160, 160],
       cellMarginPx: 7.2,
+      cellMarginTopPx: 7.2,
+      cellMarginBottomPx: 7.2,
       rows: [
         {
           cells: [
@@ -938,6 +944,8 @@ describe("layoutDocument：两端对齐（justify）", () => {
     const table: DocTable = {
       kind: "table",
       colWidthsPx: [160], // 单元格宽 160，扣左右边距 7.2*2 → 内容宽 145.6
+      cellMarginTopPx: 7.2,
+      cellMarginBottomPx: 7.2,
       rows: [
         {
           heightPx: 40,
@@ -1476,6 +1484,8 @@ describe("layoutDocument：表格行内跨页拆分", () => {
     const table: DocTable = {
       kind: "table",
       colWidthsPx: [320],
+      cellMarginTopPx: 7.2,
+      cellMarginBottomPx: 7.2,
       rows: [{ cells: [cellOf("", { blocks: [P({ runs: [run("首段")], spaceBeforePt: 6 })] })] }]
     };
     const res = layoutDocument(makeDoc([table]));
@@ -1488,6 +1498,8 @@ describe("layoutDocument：表格行内跨页拆分", () => {
     const table: DocTable = {
       kind: "table",
       colWidthsPx: [80, 240],
+      cellMarginTopPx: 7.2,
+      cellMarginBottomPx: 7.2,
       borders: {
         top: { color: "#000000", widthPx: 1 },
         bottom: { color: "#000000", widthPx: 1 },
@@ -1664,5 +1676,88 @@ describe("layoutDocument：孤行/寡行控制（widowControl）", () => {
     expect(res.pages).toHaveLength(2);
     expect(textItems(res.pages[0]).filter(it => it.text.includes("字"))).toHaveLength(2);
     expect(textItems(res.pages[1]).filter(it => it.text.includes("字"))).toHaveLength(1);
+  });
+});
+
+describe("layoutDocument：文档网格对齐与表格单元格上下边距", () => {
+  const GRID = ptToPx(16.6);
+
+  it("对齐网格时单倍行高取自然行高与网格行高的较大值，再乘行距倍数", () => {
+    const single = P({ lineSpacing: 1, gridLinePx: GRID });
+    const oneHalf = P({ lineSpacing: 1.5, gridLinePx: GRID });
+    const res = layoutDocument(makeDoc([single, oneHalf]));
+    const items = textItems(res.pages[0]);
+    expect(items[0].h).toBeCloseTo(GRID, 2);
+    expect(items[1].h).toBeCloseTo(GRID * 1.5, 2);
+  });
+
+  it("段落字号较大（微软雅黑）自然行高超过网格行高时按自然行高对齐", () => {
+    const tall = P({
+      lineSpacing: 1,
+      gridLinePx: GRID,
+      runs: [{ text: "雅黑", sizePt: 10.5, color: "#000000", fontCjk: "微软雅黑" }]
+    });
+    const item = textItems(layoutDocument(makeDoc([tall])).pages[0])[0];
+    const natural = ptToPx(10.5) * 1.7;
+    expect(natural).toBeGreaterThan(GRID);
+    expect(item.h).toBeCloseTo(natural, 2);
+  });
+
+  it("snapToGrid=false 关闭网格对齐；固定行距 lineSpacingPt 优先于网格", () => {
+    const off = P({ lineSpacing: 1, gridLinePx: GRID, snapToGrid: false });
+    const exact = P({ lineSpacing: 1.5, gridLinePx: GRID, lineSpacingPt: 20 });
+    const res = layoutDocument(makeDoc([off, exact]));
+    const items = textItems(res.pages[0]);
+    expect(items[0].h).toBeCloseTo(LINE_H, 2);
+    expect(items[1].h).toBeCloseTo(ptToPx(20), 2);
+  });
+
+  it("表格单元格默认上下边距为 0，可通过 cellMarginTopPx/BottomPx 显式增加", () => {
+    const tableOf = (over: Partial<DocTable>): DocTable => ({
+      kind: "table",
+      colWidthsPx: [200],
+      rows: [{ cells: [cellOf("内容")] }],
+      ...over
+    });
+    const zero = textItems(layoutDocument(makeDoc([tableOf({})])).pages[0])[0];
+    expect(zero.y).toBeCloseTo(40, 1);
+    const padded = textItems(
+      layoutDocument(makeDoc([tableOf({ cellMarginTopPx: 12, cellMarginBottomPx: 8 })])).pages[0]
+    )[0];
+    expect(padded.y).toBeCloseTo(52, 1);
+  });
+
+  it("单元格内锚定浮动图片不撑高行高，并随单元格内容区偏移", () => {
+    const floatRun = {
+      text: "",
+      image: {
+        asset: "img1",
+        w: 80,
+        h: 40,
+        float: { xPx: 10, yPx: 20, relativeH: "column" as const, relativeV: "paragraph" as const, wrap: "none" as const }
+      }
+    };
+    const table: DocTable = {
+      kind: "table",
+      colWidthsPx: [200],
+      rows: [
+        {
+          cells: [
+            cellOf("", {
+              blocks: [{ kind: "paragraph", runs: [{ ...run("锚点") }, floatRun] }]
+            })
+          ]
+        }
+      ]
+    };
+    const page = layoutDocument(makeDoc([table])).pages[0];
+    const text = textItems(page)[0];
+    const imgs = imageItems(page);
+    expect(imgs).toHaveLength(1);
+    // 默认上下边距 0、段落无额外间距：文本占单行，图片悬浮不改变行高
+    expect(text.y).toBeCloseTo(40, 1);
+    // 水平偏移相对单元格内容区（默认左右边距 7.2px）
+    expect(imgs[0].x).toBeCloseTo(40 + 7.2 + 10, 1);
+    expect(imgs[0].y).toBeCloseTo(text.y + 20, 1);
   });
 });

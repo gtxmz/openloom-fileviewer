@@ -593,8 +593,14 @@ function layoutParagraphLines(
   const lines: ParaLine[] = [];
   const lineSpacingPt = p.lineSpacingPt;
   const mult = p.lineSpacing !== undefined && p.lineSpacing > 0 ? p.lineSpacing : 1;
-  const lineHeightFor = (sizePx: number): number =>
-    lineSpacingPt !== undefined ? Math.max(2, ptToPx(lineSpacingPt)) : Math.max(2, sizePx * heightRatio * mult);
+  const gridLinePx = p.gridLinePx;
+  const snapGrid = gridLinePx !== undefined && gridLinePx > 0 && p.snapToGrid !== false;
+  const lineHeightFor = (sizePx: number): number => {
+    if (lineSpacingPt !== undefined) return Math.max(2, ptToPx(lineSpacingPt));
+    const natural = sizePx * heightRatio;
+    const unit = snapGrid ? Math.max(natural, gridLinePx!) : natural;
+    return Math.max(2, unit * mult);
+  };
 
   let curFrags: Frag[] = [];
   let curW = 0;
@@ -608,7 +614,7 @@ function layoutParagraphLines(
     let left = leftNow();
     let right = boxWidth - marginRight;
     if (wrap) {
-      const estH = Math.max(2, lineSpacingPt !== undefined ? ptToPx(lineSpacingPt) : defaultSizePx * heightRatio * mult);
+      const estH = lineHeightFor(defaultSizePx);
       const band = wrap.query(wrap.yStart + accH, estH);
       const l = band.left - wrap.boxX;
       const r = band.right - wrap.boxX;
@@ -2000,6 +2006,8 @@ function estimateTableFirstRow(table: DocTable, width: number): number {
   if (!row) return 0;
   let h = row.heightPx ?? 0;
   const defaultMargin = table.cellMarginPx ?? 7.2;
+  const defaultMarginT = table.cellMarginTopPx ?? 0;
+  const defaultMarginB = table.cellMarginBottomPx ?? 0;
   for (const cell of row.cells) {
     if (cell.covered) continue;
     const innerW = Math.max(
@@ -2007,7 +2015,7 @@ function estimateTableFirstRow(table: DocTable, width: number): number {
       (cell.widthPx || width) - (cell.marginLeftPx ?? defaultMargin) - (cell.marginRightPx ?? defaultMargin)
     );
     const content = layoutBlocksStatic(cell.blocks, innerW, 0, { keepFirstSpaceBefore: true });
-    h = Math.max(h, content.height + (cell.marginTopPx ?? defaultMargin) + (cell.marginBottomPx ?? defaultMargin));
+    h = Math.max(h, content.height + (cell.marginTopPx ?? defaultMarginT) + (cell.marginBottomPx ?? defaultMarginB));
   }
   return h;
 }
@@ -2115,6 +2123,8 @@ function emitTable(flow: Flow, table: DocTable): void {
   }
   const nCols = cols.length;
   const defaultMargin = table.cellMarginPx ?? 7.2;
+  const defaultMarginT = table.cellMarginTopPx ?? 0;
+  const defaultMarginB = table.cellMarginBottomPx ?? 0;
 
   const colX: number[] = [0];
   for (const c of cols) colX.push(colX[colX.length - 1] + c);
@@ -2131,7 +2141,14 @@ function emitTable(flow: Flow, table: DocTable): void {
     marginR: number;
     marginT: number;
     marginB: number;
-    content: { items: LayoutItem[]; bg: LayoutRectItem[]; height: number };
+    content: {
+      items: LayoutItem[];
+      bg: LayoutRectItem[];
+      height: number;
+      paragraphAnchors: Array<{ p: DocParagraph; y: number }>;
+    };
+    /** 单元格内锚定的浮动对象（不参与行带切分与高度计算） */
+    floatItems: LayoutItem[];
     /** 单元格内容按行带（文本行/内联图片）划分的纵向区间，用于行内跨页拆分 */
     bands: Array<{ top: number; bottom: number }>;
     /** 内容是否可按行带拆分（仅含普通段落文本/图片，无嵌套表格、边框装饰、框架段落） */
@@ -2178,8 +2195,8 @@ function emitTable(flow: Flow, table: DocTable): void {
       }
       const mL = cell.marginLeftPx ?? defaultMargin;
       const mR = cell.marginRightPx ?? defaultMargin;
-      const mT = cell.marginTopPx ?? defaultMargin;
-      const mB = cell.marginBottomPx ?? defaultMargin;
+      const mT = cell.marginTopPx ?? defaultMarginT;
+      const mB = cell.marginBottomPx ?? defaultMarginB;
       const w = colX[Math.min(nCols, col + span)] - colX[col];
       const innerW = Math.max(8, w - mL - mR);
       const { flowBlocks, groups: frameGroups } = splitFrameBlocks(cell.blocks);
@@ -2199,6 +2216,7 @@ function emitTable(flow: Flow, table: DocTable): void {
         marginT: mT,
         marginB: mB,
         content,
+        floatItems: buildCellFloatItems(content.paragraphAnchors, innerW, content.height),
         bands: buildBands(content),
         splittable: cellSplittable(cell, content, frameGroups),
         frameGroups
@@ -2439,6 +2457,15 @@ function emitTable(flow: Flow, table: DocTable): void {
           }
           page.items.push(shiftItem(item, ox, oy));
         }
+        for (const fi of info.floatItems) {
+          if (split) {
+            const ft = "x1" in fi ? Math.min(fi.y1, fi.y2) : fi.y;
+            const fb = "x1" in fi ? Math.max(fi.y1, fi.y2) : fi.y + fi.h;
+            const ry = info.marginT + ft;
+            if (info.marginT + fb <= f.s + 0.01 || ry >= f.e - 0.01) continue;
+          }
+          page.items.push(shiftItem(fi, ox, oy));
+        }
         for (const grp of info.frameGroups) placeFrameGroup(flow, f.page, grp);
       }
     } else {
@@ -2456,6 +2483,7 @@ function emitTable(flow: Flow, table: DocTable): void {
       const oy = seg.y + contentTop;
       for (const bgItem of info.content.bg) page.bg.push(shiftItem(bgItem, ox, oy));
       for (const item of info.content.items) page.items.push(shiftItem(item, ox, oy));
+      for (const fi of info.floatItems) page.items.push(shiftItem(fi, ox, oy));
       for (const grp of info.frameGroups) placeFrameGroup(flow, seg.page, grp);
     }
   }
@@ -2670,6 +2698,8 @@ function layoutTableStatic(
   }
   const nCols = cols.length;
   const defaultMargin = table.cellMarginPx ?? 7.2;
+  const defaultMarginT = table.cellMarginTopPx ?? 0;
+  const defaultMarginB = table.cellMarginBottomPx ?? 0;
   const colX: number[] = [0];
   for (const c of cols) colX.push(colX[colX.length - 1] + c);
 
@@ -2685,7 +2715,13 @@ function layoutTableStatic(
     marginR: number;
     marginT: number;
     marginB: number;
-    content: { items: LayoutItem[]; bg: LayoutRectItem[]; height: number };
+    content: {
+      items: LayoutItem[];
+      bg: LayoutRectItem[];
+      height: number;
+      paragraphAnchors: Array<{ p: DocParagraph; y: number }>;
+    };
+    floatItems: LayoutItem[];
   }
   const infos: CellInfo[] = [];
   const rowH: number[] = rows.map(r => r.heightPx ?? 0);
@@ -2700,8 +2736,8 @@ function layoutTableStatic(
       }
       const mL = cell.marginLeftPx ?? defaultMargin;
       const mR = cell.marginRightPx ?? defaultMargin;
-      const mT = cell.marginTopPx ?? defaultMargin;
-      const mB = cell.marginBottomPx ?? defaultMargin;
+      const mT = cell.marginTopPx ?? defaultMarginT;
+      const mB = cell.marginBottomPx ?? defaultMarginB;
       const w = colX[Math.min(nCols, col + span)] - colX[col];
       const innerW = Math.max(8, w - mL - mR);
       const { flowBlocks } = splitFrameBlocks(cell.blocks);
@@ -2720,7 +2756,8 @@ function layoutTableStatic(
         marginR: mR,
         marginT: mT,
         marginB: mB,
-        content
+        content,
+        floatItems: buildCellFloatItems(content.paragraphAnchors, innerW, content.height)
       };
       infos.push(info);
       for (let rr = r; rr < Math.min(rows.length, r + rspan); rr++) {
@@ -2768,6 +2805,7 @@ function layoutTableStatic(
     const oy = yTop + contentTop;
     for (const b of info.content.bg) bg.push(shiftItem(b, ox, oy));
     for (const it of info.content.items) items.push(shiftItem(it, ox, oy));
+    for (const it of info.floatItems) items.push(shiftItem(it, ox, oy));
   }
   const bd = table.borders;
   if (bd) {
@@ -2836,6 +2874,68 @@ function layoutBlocksStatic(
     }
   }
   return { items, bg, height: y + pendingAfter, paragraphAnchors };
+}
+
+/** 表格单元格内锚定浮动的绘制项：坐标相对单元格内容区左上角（与 content.items 同系） */
+function buildCellFloatItems(
+  anchors: Array<{ p: DocParagraph; y: number }>,
+  innerW: number,
+  contentH: number
+): LayoutItem[] {
+  const out: LayoutItem[] = [];
+  for (const { p, y: anchorLocal } of anchors) {
+    for (const spec of collectParagraphFloats(p)) {
+      const fl = spec.float;
+      const tbSize = spec.textbox ? resolveTextBoxSize(spec.textbox) : undefined;
+      const w = tbSize?.w ?? spec.w;
+      const h = tbSize?.h ?? spec.h;
+      // 单元格内 column/character 等横向基准取单元格内容区（页面级基准无法在局部坐标表达，退化到内容区）
+      let x: number;
+      if (fl.alignH === "left") x = 0;
+      else if (fl.alignH === "center") x = (innerW - w) / 2;
+      else if (fl.alignH === "right") x = innerW - w;
+      else x = fl.xPx ?? 0;
+      const relV = fl.relativeV ?? "paragraph";
+      let y: number;
+      if (relV === "paragraph" || relV === "line") {
+        if (fl.alignV === "top") y = anchorLocal;
+        else if (fl.alignV === "center") y = anchorLocal + Math.max(0, (contentH - anchorLocal - h) / 2);
+        else if (fl.alignV === "bottom") y = Math.max(anchorLocal, contentH - h);
+        else y = anchorLocal + (fl.yPx ?? 0);
+      } else {
+        if (fl.alignV === "top") y = 0;
+        else if (fl.alignV === "center") y = Math.max(0, (contentH - h) / 2);
+        else if (fl.alignV === "bottom") y = Math.max(0, contentH - h);
+        else y = fl.yPx ?? 0;
+      }
+      if (spec.vline) {
+        const vl = spec.vline;
+        out.push({
+          kind: "line",
+          x1: x + vl.x1Px,
+          y1: y + vl.y1Px,
+          x2: x + vl.x2Px,
+          y2: y + vl.y2Px,
+          width: vl.widthPx,
+          color: vl.color
+        });
+        continue;
+      }
+      if (spec.textbox) {
+        out.push(makeTextBoxItem(spec.textbox, x, y, 1, fl.behindDoc ? undefined : fl.z ?? 2, { w, h }));
+      } else {
+        const img: LayoutImageItem = { kind: "image", x, y, w, h };
+        if (spec.image?.asset) img.asset = spec.image.asset;
+        if (spec.image?.externalSrc) img.externalSrc = spec.image.externalSrc;
+        if (spec.image?.label) img.label = spec.image.label;
+        if (spec.chart) img.chart = spec.chart;
+        if (spec.diagram) img.diagram = spec.diagram;
+        if (!fl.behindDoc) img.z = fl.z ?? 2;
+        out.push(img);
+      }
+    }
+  }
+  return out;
 }
 
 /* ============================ 框架段落与浮动表格 ============================ */

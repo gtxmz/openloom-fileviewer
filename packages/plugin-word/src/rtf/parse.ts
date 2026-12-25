@@ -534,6 +534,8 @@ export function parseRtf(buf: ArrayBuffer, ctx: ParseContext): DocDocument {
         colWidthsPx,
         rows: tableRows,
         cellMarginPx: 6,
+        cellMarginTopPx: 6,
+        cellMarginBottomPx: 6,
         borders: makeTableBorders()
       });
     }
