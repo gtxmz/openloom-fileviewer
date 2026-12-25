@@ -429,6 +429,103 @@ describe("paintMetafile（mock ctx）", () => {
     expect(countCalls(calls, "save")).toBe(countCalls(calls, "restore"));
   });
 
+  it("WMF：SETWINDOWEXT 负高度在默认 MM_TEXT 下按 bbox 窗口映射并翻转 Y 轴", () => {
+    const w16 = (v: number): number[] => [v & 0xff, (v >>> 8) & 0xff];
+    const w32 = (v: number): number[] => {
+      const u = v >>> 0;
+      return [u & 0xff, (u >>> 8) & 0xff, (u >>> 16) & 0xff, (u >>> 24) & 0xff];
+    };
+    const build = (withWindow: boolean): Uint8Array => {
+      const place = new Bytes();
+      // placeable bbox：left=-100、top=-50、right=100、bottom=150；inch=100 → 96dpi 下 192×192px
+      place.u32(0x9ac6cdd7).u16(0).i16(-100).i16(-50).i16(100).i16(150).u16(100).u32(0).u16(0);
+      const std = new Bytes();
+      std.u16(1).u16(9).u16(0x0300).u32(0).u16(1).u32(0).u16(0);
+      const parts: Uint8Array[] = [place.bytes(), std.bytes()];
+      if (withWindow) {
+        parts.push(wmfRecord(0x020b, [...w16(150), ...w16(-100)])); // SETWINDOWORG：y=150、x=-100
+        parts.push(wmfRecord(0x020c, [...w16(-200), ...w16(200)])); // SETWINDOWEXT：cy=-200、cx=200（负高度翻转 Y 轴）
+      }
+      parts.push(wmfRecord(0x02fc, [...w16(0), ...w32(0x00ff0000), ...w16(0)])); // CREATEBRUSHINDIRECT（蓝）→ 对象 0
+      parts.push(wmfRecord(0x012d, w16(0))); // SELECTOBJECT 0
+      parts.push(wmfRecord(0x041b, [...w16(150), ...w16(100), ...w16(-50), ...w16(-100)])); // RECTANGLE 覆盖 bbox
+      parts.push(wmfRecord(0x0000, [])); // META_EOF
+      return concatBytes(parts);
+    };
+    const roundPts = (calls: Call[]): number[][] =>
+      calls
+        .filter((c) => c.name === "moveTo" || c.name === "lineTo")
+        .map((c) => (c.args as number[]).map((v) => Math.round(v * 1000) / 1000));
+
+    const mf = parseMetafile(build(true));
+    expect(mf).not.toBeNull();
+    if (!mf) return;
+    expect(mf.width).toBe(192);
+    expect(mf.height).toBe(192);
+    expect(mf.bounds).toEqual({ left: -100, top: -50, right: 100, bottom: 150 });
+    const { ctx, calls } = recordingCtx();
+    expect(() => paintMetafile(ctx, mf, 0, 0, mf.width, mf.height)).not.toThrow();
+    // Y 轴翻转：逻辑 y=-50 映射到画布底部 192，y=150 映射到顶部 0
+    expect(roundPts(calls)).toEqual([
+      [0, 192],
+      [192, 192],
+      [192, 0],
+      [0, 0]
+    ]);
+
+    // 无窗口记录时保持按 bbox 平移（不翻转）
+    const plain = parseMetafile(build(false));
+    expect(plain).not.toBeNull();
+    if (!plain) return;
+    const r2 = recordingCtx();
+    paintMetafile(r2.ctx, plain, 0, 0, plain.width, plain.height);
+    expect(roundPts(r2.calls)).toEqual([
+      [0, 0],
+      [192, 0],
+      [192, 192],
+      [0, 192]
+    ]);
+  });
+
+  it("WMF：MM_ANISOTROPIC 下只设 SETWINDOWEXT 时以 placeable bbox 为缺省视口各向异性铺满", () => {
+    const w16 = (v: number): number[] => [v & 0xff, (v >>> 8) & 0xff];
+    const w32 = (v: number): number[] => {
+      const u = v >>> 0;
+      return [u & 0xff, (u >>> 8) & 0xff, (u >>> 16) & 0xff, (u >>> 24) & 0xff];
+    };
+    const place = new Bytes();
+    // placeable bbox：200×100，inch=96 → 96dpi 下 200×100px
+    place.u32(0x9ac6cdd7).u16(0).i16(0).i16(0).i16(200).i16(100).u16(96).u32(0).u16(0);
+    const std = new Bytes();
+    std.u16(1).u16(9).u16(0x0300).u32(0).u16(1).u32(0).u16(0);
+    const parts: Uint8Array[] = [
+      place.bytes(),
+      std.bytes(),
+      wmfRecord(0x0103, w16(8)), // SETMAPMODE：MM_ANISOTROPIC
+      wmfRecord(0x020c, [...w16(400), ...w16(400)]), // SETWINDOWEXT：cx=400、cy=400（无 SETVIEWPORTEXT）
+      wmfRecord(0x02fc, [...w16(0), ...w32(0x00ff0000), ...w16(0)]), // CREATEBRUSHINDIRECT
+      wmfRecord(0x012d, w16(0)), // SELECTOBJECT 0
+      wmfRecord(0x041b, [...w16(400), ...w16(400), ...w16(0), ...w16(0)]), // RECTANGLE 覆盖逻辑窗口
+      wmfRecord(0x0000, []) // META_EOF
+    ];
+    const mf = parseMetafile(concatBytes(parts));
+    expect(mf).not.toBeNull();
+    if (!mf) return;
+    expect(mf.width).toBe(200);
+    expect(mf.height).toBe(100);
+    const { ctx, calls } = recordingCtx();
+    paintMetafile(ctx, mf, 0, 0, mf.width, mf.height);
+    const pts = calls
+      .filter((c) => c.name === "moveTo" || c.name === "lineTo")
+      .map((c) => (c.args as number[]).map((v) => Math.round(v * 1000) / 1000));
+    expect(pts).toEqual([
+      [0, 0],
+      [200, 0],
+      [200, 100],
+      [0, 100]
+    ]);
+  });
+
   it("无真实 canvas 环境时 renderMetafileToCanvas 返回 null", () => {
     const warnings: string[] = [];
     const out = renderMetafileToCanvas(buildSampleEmf(), 100, 100, {
@@ -658,6 +755,65 @@ describe("EMF 路径 / 区域 / 渐变 / 位图记录（阶段 G）", () => {
     expect(second.y).toBe(40);
     expect(second.alpha).toBe(128);
     expect(second.alphaFormat).toBe(0);
+  });
+
+  it("STRETCHDIBITS 负 cyDest 规范化为有符号目标矩形（兼容负 windowExt 翻转 Y 轴）", () => {
+    const { bmi, bits } = tinyDib();
+    // STRETCHDIBITS(81)：cxDest@72、cyDest@76，BitmapBuffer 从记录偏移 80 起
+    const sd = new Bytes();
+    sd.i32(0).i32(0).i32(4).i32(-8); // Bounds@8..24
+    sd.i32(0).i32(0); // xDest@24、yDest@28
+    sd.i32(0).i32(0); // xSrc@32、ySrc@36
+    sd.i32(1).i32(1); // cxSrc@40、cySrc@44
+    sd.u32(80); // offBmiSrc@48
+    sd.u32(bmi.length); // cbBmiSrc@52
+    sd.u32(80 + bmi.length); // offBitsSrc@56
+    sd.u32(bits.length); // cbBitsSrc@60
+    sd.u32(0).u32(0x00cc0020); // iUsageSrc@64、dwRop@68
+    sd.i32(4).i32(-8); // cxDest@72、cyDest@76
+    expect(sd.length).toBe(72); // 记录头 80 − 8 字节公共头
+    sd.raw(bmi.bytes()).raw(bits.bytes());
+
+    const mf = parseMetafile(buildEmfFrom([emfRecord(81, sd)]));
+    expect(mf).not.toBeNull();
+    if (!mf) return;
+    expect(mf.unknownRecords).toBe(0);
+    const cmd = mf.commands.find((c) => c.type === "dibBits");
+    expect(cmd).toBeDefined();
+    if (!cmd || cmd.type !== "dibBits") return;
+    expect(cmd.x).toBe(0);
+    expect(cmd.y).toBe(-8);
+    expect(cmd.width).toBe(4);
+    expect(cmd.height).toBe(8);
+  });
+
+  it("SETDIBITSTODEVICE 目标尺寸取 cxSrc/cySrc（BitmapBuffer 起于记录偏移 76）", () => {
+    const { bmi, bits } = tinyDib();
+    const sd = new Bytes();
+    sd.i32(0).i32(0).i32(1).i32(1); // Bounds@8..24
+    sd.i32(5).i32(6); // xDest@24、yDest@28
+    sd.i32(0).i32(0); // xSrc@32、ySrc@36
+    sd.i32(1).i32(1); // cxSrc@40、cySrc@44
+    sd.u32(76); // offBmiSrc@48
+    sd.u32(bmi.length); // cbBmiSrc@52
+    sd.u32(76 + bmi.length); // offBitsSrc@56
+    sd.u32(bits.length); // cbBitsSrc@60
+    sd.u32(0); // iUsageSrc@64
+    sd.u32(0).u32(1); // StartScan@68、cScans@72
+    expect(sd.length).toBe(68); // 记录头 76 − 8 字节公共头
+    sd.raw(bmi.bytes()).raw(bits.bytes());
+
+    const mf = parseMetafile(buildEmfFrom([emfRecord(80, sd)]));
+    expect(mf).not.toBeNull();
+    if (!mf) return;
+    expect(mf.unknownRecords).toBe(0);
+    const cmd = mf.commands.find((c) => c.type === "dibBits");
+    expect(cmd).toBeDefined();
+    if (!cmd || cmd.type !== "dibBits") return;
+    expect(cmd.x).toBe(5);
+    expect(cmd.y).toBe(6);
+    expect(cmd.width).toBe(1);
+    expect(cmd.height).toBe(1);
   });
 });
 

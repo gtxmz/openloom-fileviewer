@@ -692,10 +692,13 @@ export function parseEmf(data: Uint8Array): MetafileInfo | null {
         break;
       }
 
-      // ---- 位图：SETDIBITSTODEVICE(80) / STRETCHDIBITS(81)，字段布局相同 ----
+      // ---- 位图：SETDIBITSTODEVICE(80) / STRETCHDIBITS(81) ----
+      // 80 无目标尺寸字段（目标尺寸取 cxSrc/cySrc，BitmapBuffer 起于记录偏移 76）；
+      // 81 有 cxDest@72、cyDest@76（BitmapBuffer 起于记录偏移 80）。
       case 80:
       case 81: {
-        if (!fits(24, 58)) break;
+        const headerLen = iType === 80 ? 76 : 80;
+        if (!fits(24, headerLen - 24)) break;
         const xDest = I(24);
         const yDest = I(28);
         const xSrc = I(32);
@@ -706,8 +709,8 @@ export function parseEmf(data: Uint8Array): MetafileInfo | null {
         const cbBmiSrc = U(52);
         const offBitsSrc = U(56);
         const cbBitsSrc = U(60);
-        const cxDest = I(72);
-        const cyDest = I(76);
+        const cxDest = iType === 80 ? cxSrc : I(72);
+        const cyDest = iType === 80 ? cySrc : I(76);
         if (cbBmiSrc < 40 || offBmiSrc + cbBmiSrc > nSize) break;
         const bmi = r.slice(off + offBmiSrc, cbBmiSrc);
         if (bmi.length < 40) break;
@@ -725,8 +728,13 @@ export function parseEmf(data: Uint8Array): MetafileInfo | null {
         const combined = new Uint8Array(bmi.length + bits.length);
         combined.set(bmi, 0);
         combined.set(bits, bmi.length);
-        let tw = cxDest > 0 ? cxDest : cxSrc > 0 ? cxSrc : bw;
-        let th = cyDest > 0 ? cyDest : cySrc > 0 ? cySrc : bh;
+        // 目标矩形宽高带符号：负值表示从 (xDest, yDest) 向反方向延伸（Office 打印 EMF 用负 cyDest 配合负 windowExt 实现 Y 轴翻转）
+        let dx = xDest;
+        let dy = yDest;
+        let tw = cxDest !== 0 ? Math.abs(cxDest) : Math.abs(cxSrc);
+        let th = cyDest !== 0 ? Math.abs(cyDest) : Math.abs(cySrc);
+        if (cxDest < 0) dx += cxDest;
+        if (cyDest < 0) dy += cyDest;
         if (!(tw > 0)) tw = bw;
         if (!(th > 0)) th = bh;
         let src: MetafileRect | undefined;
@@ -745,8 +753,8 @@ export function parseEmf(data: Uint8Array): MetafileInfo | null {
         }
         commands.push({
           type: "dibBits",
-          x: xDest,
-          y: yDest,
+          x: dx,
+          y: dy,
           width: tw,
           height: th,
           dib: combined,

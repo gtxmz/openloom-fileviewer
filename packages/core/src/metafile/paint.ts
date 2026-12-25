@@ -48,6 +48,9 @@ interface PaintState {
   viewportOrg: { x: number; y: number };
   viewportExt: { cx: number; cy: number };
   mapMode: number;
+  windowExtSet: boolean;
+  viewportOrgSet: boolean;
+  viewportExtSet: boolean;
   curX: number;
   curY: number;
 }
@@ -69,6 +72,9 @@ function createState(): PaintState {
     viewportOrg: { x: 0, y: 0 },
     viewportExt: { cx: 1, cy: 1 },
     mapMode: 1,
+    windowExtSet: false,
+    viewportOrgSet: false,
+    viewportExtSet: false,
     curX: 0,
     curY: 0
   };
@@ -90,6 +96,9 @@ function cloneState(s: PaintState): PaintState {
     viewportOrg: { ...s.viewportOrg },
     viewportExt: { ...s.viewportExt },
     mapMode: s.mapMode,
+    windowExtSet: s.windowExtSet,
+    viewportOrgSet: s.viewportOrgSet,
+    viewportExtSet: s.viewportExtSet,
     curX: s.curX,
     curY: s.curY
   };
@@ -126,21 +135,36 @@ function multiplyXform(left: MetafileTransform, right: MetafileTransform): Metaf
 }
 
 /** 坐标映射器：把记录中的逻辑坐标（经 world 变换、map mode、window/viewport 映射）换算到图元逻辑尺寸空间 */
-function createMapper(bounds: MetafileRect, devScaleX: number, devScaleY: number) {
+function createMapper(bounds: MetafileRect, devScaleX: number, devScaleY: number, isWmf: boolean) {
   const bx = bounds.left;
   const by = bounds.top;
-  const page = (state: PaintState): { sx: number; sy: number; mx: number; my: number } => {
+  const boundsW = bounds.right - bounds.left;
+  const boundsH = bounds.bottom - bounds.top;
+  const page = (state: PaintState): { sx: number; sy: number; mx: number; my: number; ox: number; oy: number } => {
     const f = mapModeFactor(state.mapMode);
     let sx = 1;
     let sy = 1;
-    // 只有各向异性/各向同性映射模式才使用 window/viewport 范围的比例（MM_TEXT 与物理映射模式下 GDI 忽略窗口范围）
-    if (state.mapMode === 7 || state.mapMode === 8) {
+    let ox = state.viewportOrg.x;
+    let oy = state.viewportOrg.y;
+    if (isWmf && state.windowExtSet && (state.mapMode === 1 || state.mapMode === 7 || state.mapMode === 8)) {
+      // WMF 的 SETWINDOWORG/EXT 在默认 MM_TEXT 或各向异性模式下定义逻辑窗口到内容边界（placeable bbox）的映射；
+      // 未显式设置视口时以 bbox 为默认视口（只给 WINDOWEXT 不给 VIEWPORTEXT 的导出文件据此铺满画布），负 windowExt 据此翻转坐标轴。
+      const vpCx = state.viewportExtSet ? state.viewportExt.cx : boundsW;
+      const vpCy = state.viewportExtSet ? state.viewportExt.cy : boundsH;
+      if (!state.viewportOrgSet) {
+        ox = bx;
+        oy = by;
+      }
+      sx = state.windowExt.cx !== 0 && vpCx !== 0 ? vpCx / state.windowExt.cx : state.windowExt.cx < 0 ? -1 : 1;
+      sy = state.windowExt.cy !== 0 && vpCy !== 0 ? vpCy / state.windowExt.cy : state.windowExt.cy < 0 ? -1 : 1;
+    } else if (state.mapMode === 7 || state.mapMode === 8) {
+      // 只有各向异性/各向同性映射模式才使用 window/viewport 范围的比例（MM_TEXT 与物理映射模式下 GDI 忽略窗口范围）
       if (state.windowExt.cx !== 0 && state.viewportExt.cx !== 0) sx = state.viewportExt.cx / state.windowExt.cx;
       else if (state.windowExt.cx < 0) sx = -1;
       if (state.windowExt.cy !== 0 && state.viewportExt.cy !== 0) sy = state.viewportExt.cy / state.windowExt.cy;
       else if (state.windowExt.cy < 0) sy = -1;
     }
-    return { sx, sy, mx: f.mx, my: f.my };
+    return { sx, sy, mx: f.mx, my: f.my, ox, oy };
   };
   return {
     map(state: PaintState, x: number, y: number): [number, number] {
@@ -148,8 +172,8 @@ function createMapper(bounds: MetafileRect, devScaleX: number, devScaleY: number
       const xw = w.m11 * x + w.m21 * y + w.dx;
       const yw = w.m12 * x + w.m22 * y + w.dy;
       const p = page(state);
-      const xp = (xw - state.windowOrg.x) * p.mx * p.sx + state.viewportOrg.x;
-      const yp = (yw - state.windowOrg.y) * p.my * p.sy + state.viewportOrg.y;
+      const xp = (xw - state.windowOrg.x) * p.mx * p.sx + p.ox;
+      const yp = (yw - state.windowOrg.y) * p.my * p.sy + p.oy;
       return [(xp - bx) * devScaleX, (yp - by) * devScaleY];
     },
     scale(state: PaintState): { x: number; y: number } {
@@ -201,7 +225,7 @@ export function paintMetafile(
       : { left: 0, top: 0, right: mf.width, bottom: mf.height };
   const devScaleX = mf.width / (bounds.right - bounds.left);
   const devScaleY = mf.height / (bounds.bottom - bounds.top);
-  const mapper = createMapper(bounds, devScaleX, devScaleY);
+  const mapper = createMapper(bounds, devScaleX, devScaleY, mf.kind === "wmf");
 
   let state = createState();
   const stateStack: PaintState[] = [];
@@ -938,12 +962,15 @@ export function paintMetafile(
           break;
         case "setWindowExt":
           state.windowExt = { cx: cmd.cx, cy: cmd.cy };
+          state.windowExtSet = true;
           break;
         case "setViewportOrg":
           state.viewportOrg = { x: cmd.x, y: cmd.y };
+          state.viewportOrgSet = true;
           break;
         case "setViewportExt":
           state.viewportExt = { cx: cmd.cx, cy: cmd.cy };
+          state.viewportExtSet = true;
           break;
         case "setMapMode":
           state.mapMode = cmd.mode;
