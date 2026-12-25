@@ -241,6 +241,10 @@ export interface DocParagraph {
   defaultColor?: string;
   /** 段落框架（w:framePr）：存在时该段脱离正文流，与相邻同框架段落合并后绝对定位 */
   frame?: DocParaFrame;
+  /** 对齐文档网格（w:snapToGrid；缺省开启，false 表示显式关闭） */
+  snapToGrid?: boolean;
+  /** 所属节的文档网格单行高度（px，docGrid/@linePitch）；存在且对齐网格时参与行高计算 */
+  gridLinePx?: number;
   /** 所属节序号（缺省 0） */
   sectionIndex?: number;
 }
@@ -281,6 +285,8 @@ export interface DocTable {
   align?: DocAlign;
   borders?: DocTableBorders;
   cellMarginPx?: number;
+  cellMarginTopPx?: number;
+  cellMarginBottomPx?: number;
   /** 固定表格布局（tblLayout=fixed）：保留 tblGrid 原列宽，不按版心宽度等比缩放 */
   fixedLayout?: boolean;
   /** 显式表宽（w:tblW dxa）：超出版心时 Word 仍保留该宽度并允许溢出页边距 */
@@ -337,6 +343,8 @@ export interface DocSection {
   titlePg?: boolean;
   /** 奇偶页不同 */
   facingPages?: boolean;
+  /** 文档网格单行高度（px，docGrid/@linePitch） */
+  gridLinePx?: number;
   columns?: DocColumns;
   headerDistancePx?: number;
   footerDistancePx?: number;

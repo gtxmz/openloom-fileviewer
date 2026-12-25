@@ -109,12 +109,16 @@ interface ParaProps {
   afterAutoSpacing?: boolean;
   lineSpacing?: number;
   lineSpacingPt?: number;
+  borderTop?: DocBorder;
   borderBottom?: DocBorder;
+  borderLeft?: DocBorder;
+  borderRight?: DocBorder;
   shading?: string;
   pageBreakBefore?: boolean;
   keepNext?: boolean;
   keepLines?: boolean;
   widowControl?: boolean;
+  snapToGrid?: boolean;
   numId?: string;
   ilvl?: number;
   tabs?: DocTabStop[];
@@ -132,6 +136,8 @@ interface StyleDef {
 interface TableStyleProps {
   borders?: DocTableBorders;
   cellMarginPx?: number;
+  cellMarginTopPx?: number;
+  cellMarginBottomPx?: number;
 }
 
 interface Styles {
@@ -160,6 +166,7 @@ interface SectSetup {
   type?: "nextPage" | "continuous" | "evenPage" | "oddPage";
   titlePg?: boolean;
   facingPages?: boolean;
+  gridLinePx?: number;
   columns?: DocColumns;
   headerRids: Partial<Record<HfRefKind, string>>;
   footerRids: Partial<Record<HfRefKind, string>>;
@@ -529,7 +536,7 @@ function parsePPr(pPr: XmlElement | undefined, theme: Record<string, string>): P
       } else {
         const sz = parseNum(side.attrLocal("sz"), 4);
         out[key] = {
-          color: parseWordColor(side, theme, "val") ?? "#000000",
+          color: parseWordColor(side, theme, "color") ?? "#000000",
           widthPx: Math.max(0.5, eighthPtToPx(sz))
         };
       }
@@ -548,6 +555,8 @@ function parsePPr(pPr: XmlElement | undefined, theme: Record<string, string>): P
   if (keepLines !== undefined) out.keepLines = keepLines;
   const widowControl = parseOnOff(pPr.find("widowControl"));
   if (widowControl !== undefined) out.widowControl = widowControl;
+  const snapToGrid = parseOnOff(pPr.find("snapToGrid"));
+  if (snapToGrid !== undefined) out.snapToGrid = snapToGrid;
   const numPr = pPr.find("numPr");
   if (numPr) {
     const numId = numPr.find("numId")?.attrLocal("val");
@@ -614,6 +623,16 @@ function parseCellMar(el: XmlElement | undefined): number | undefined {
   return twipToPx(parseNum(w));
 }
 
+function parseCellMarTB(el: XmlElement | undefined): { top?: number; bottom?: number } {
+  if (!el) return {};
+  const out: { top?: number; bottom?: number } = {};
+  const top = el.find("top")?.attrLocal("w");
+  if (top !== undefined) out.top = twipToPx(parseNum(top));
+  const bottom = el.find("bottom")?.attrLocal("w");
+  if (bottom !== undefined) out.bottom = twipToPx(parseNum(bottom));
+  return out;
+}
+
 /** Word 2013+ 内置 Normal 默认值：styles.xml 或 docDefaults 缺失时的兜底（11pt、段后 8pt、1.08 倍行距） */
 const WORD_DEFAULT_RUN: RunProps = { sizePt: 11 };
 const WORD_DEFAULT_PARA: ParaProps = { spaceAfterPt: 8, lineSpacing: 259 / 240 };
@@ -649,8 +668,12 @@ function parseStyles(xml: XmlElement | undefined, theme: Record<string, string>)
       const props: TableStyleProps = {};
       const borders = parseTableBorders(tblPr?.find("tblBorders"), theme);
       if (Object.keys(borders).length) props.borders = borders;
-      const margin = parseCellMar(tblPr?.find("tblCellMar") ?? tcPr?.find("tcMar"));
+      const marginEl = tblPr?.find("tblCellMar") ?? tcPr?.find("tcMar");
+      const margin = parseCellMar(marginEl);
       if (margin !== undefined) props.cellMarginPx = margin;
+      const marginTB = parseCellMarTB(marginEl);
+      if (marginTB.top !== undefined) props.cellMarginTopPx = marginTB.top;
+      if (marginTB.bottom !== undefined) props.cellMarginBottomPx = marginTB.bottom;
       rawTbl.set(id, props);
     }
   }
@@ -697,6 +720,10 @@ function parseStyles(xml: XmlElement | undefined, theme: Record<string, string>)
     if (Object.keys(borders).length) merged.borders = borders;
     const margin = raw.cellMarginPx ?? parent?.cellMarginPx;
     if (margin !== undefined) merged.cellMarginPx = margin;
+    const marginTop = raw.cellMarginTopPx ?? parent?.cellMarginTopPx;
+    if (marginTop !== undefined) merged.cellMarginTopPx = marginTop;
+    const marginBottom = raw.cellMarginBottomPx ?? parent?.cellMarginBottomPx;
+    if (marginBottom !== undefined) merged.cellMarginBottomPx = marginBottom;
     resolvedTbl.set(id, merged);
     return merged;
   };
@@ -1064,12 +1091,16 @@ class DocxParser {
     if (spaceAfterPt !== undefined) out.spaceAfterPt = spaceAfterPt;
     if (paraBase.lineSpacing !== undefined) out.lineSpacing = paraBase.lineSpacing;
     if (paraBase.lineSpacingPt !== undefined) out.lineSpacingPt = paraBase.lineSpacingPt;
+    if (paraBase.borderTop && paraBase.borderTop.widthPx > 0) out.borderTop = paraBase.borderTop;
     if (paraBase.borderBottom && paraBase.borderBottom.widthPx > 0) out.borderBottom = paraBase.borderBottom;
+    if (paraBase.borderLeft && paraBase.borderLeft.widthPx > 0) out.borderLeft = paraBase.borderLeft;
+    if (paraBase.borderRight && paraBase.borderRight.widthPx > 0) out.borderRight = paraBase.borderRight;
     if (paraBase.shading) out.shading = paraBase.shading;
     if (paraBase.pageBreakBefore) out.pageBreakBefore = true;
     if (paraBase.keepNext) out.keepNext = true;
     if (paraBase.keepLines) out.keepLines = true;
     if (paraBase.widowControl === false) out.widowControl = false;
+    if (paraBase.snapToGrid === false) out.snapToGrid = false;
     if (paraBase.tabs?.length) out.tabs = paraBase.tabs;
     if (paraBase.frame) out.frame = paraBase.frame;
 
@@ -1955,14 +1986,26 @@ class DocxParser {
     let borders: DocTableBorders = { ...(styleProps?.borders ?? {}) };
     const direct = parseTableBorders(tblPr?.find("tblBorders"), sc.theme);
     borders = { ...borders, ...direct };
+    const cellMarEl = tblPr?.find("tblCellMar");
     const cellMarginPx =
-      parseCellMar(tblPr?.find("tblCellMar")) ?? styleProps?.cellMarginPx;
+      parseCellMar(cellMarEl) ?? styleProps?.cellMarginPx;
+    const cellMarTB = parseCellMarTB(cellMarEl);
+    const cellMarginTopPx = cellMarTB.top ?? styleProps?.cellMarginTopPx;
+    const cellMarginBottomPx = cellMarTB.bottom ?? styleProps?.cellMarginBottomPx;
 
     let grid = (tblEl.find("tblGrid")?.findAll("gridCol") ?? [])
       .map(gc => twipToPx(parseNum(gc.attrLocal("w"), 0)))
       .filter(w => w > 0);
 
-    const trEls = tblEl.findAll("tr");
+    // 修订最终视图：跳过被删除的表格行（trPr/del）
+    const trEls = tblEl.findAll("tr").filter(tr => {
+      const trPr = tr.find("trPr");
+      return !(trPr && trPr.find("del") && !trPr.find("ins"));
+    });
+    // 整表所有行均被删除：省略该表格
+    if (trEls.length === 0) {
+      return { kind: "table", colWidthsPx: grid, rows: [] };
+    }
     // 固定布局且表宽 auto 时：列宽以首行单元格 tcW 为准（Word 行为），避免窄框表格被 tblGrid 拉成整行宽
     const tblWType = tblPr?.find("tblW")?.attrLocal("type") ?? "dxa";
     const tblLayoutType = tblPr?.find("tblLayout")?.attrLocal("type") ?? "autofit";
@@ -2105,6 +2148,8 @@ class DocxParser {
     }
     if (Object.keys(borders).length) table.borders = borders;
     if (cellMarginPx !== undefined) table.cellMarginPx = cellMarginPx;
+    if (cellMarginTopPx !== undefined) table.cellMarginTopPx = cellMarginTopPx;
+    if (cellMarginBottomPx !== undefined) table.cellMarginBottomPx = cellMarginBottomPx;
     const tblpPr = tblPr?.find("tblpPr");
     if (tblpPr) {
       const ft: DocFloatTable = {};
@@ -2148,19 +2193,40 @@ class DocxParser {
   parseBlocks(container: XmlElement): DocBlock[] {
     const blocks: DocBlock[] = [];
     const sc = this.sc;
+    // 修订最终视图：段落标记被删除的段落与下一保留段合并；无可见内容则整段省略
+    const pendingRuns: DocRun[] = [];
+    const flushPending = (): void => {
+      if (pendingRuns.length === 0) return;
+      blocks.push({ kind: "paragraph", runs: pendingRuns.splice(0) });
+    };
     const walk = (parent: XmlElement): void => {
       for (const child of parent.children) {
         if (child.local === "p") {
           const secIdx = sc.sections.length;
+          const sectPr = child.path("pPr", "sectPr");
+          if (isParagraphMarkDeleted(child)) {
+            if (sectPr) sc.sections.push(parseSectPrEl(sectPr));
+            if (paragraphHasVisibleContent(child)) {
+              // 合并段不推进列表编号：编号与段落属性以紧随其后的保留段为准
+              const prevNumState = sc.numState;
+              sc.numState = new Map([...prevNumState].map(([k, v]) => [k, [...v]]));
+              const para = this.parseParagraph(child);
+              sc.numState = prevNumState;
+              pendingRuns.push(...para.runs);
+            }
+            continue;
+          }
           const para = this.parseParagraph(child);
+          if (pendingRuns.length) para.runs = [...pendingRuns.splice(0), ...para.runs];
           para.sectionIndex = secIdx;
           blocks.push(para);
-          const sectPr = child.path("pPr", "sectPr");
           if (sectPr) {
             sc.sections.push(parseSectPrEl(sectPr));
           }
         } else if (child.local === "tbl") {
+          flushPending();
           const table = this.parseTable(child);
+          if (table.rows.length === 0) continue;
           table.sectionIndex = sc.sections.length;
           blocks.push(table);
         } else if (child.local === "sdt") {
@@ -2172,8 +2238,46 @@ class DocxParser {
       }
     };
     walk(container);
+    flushPending();
     return blocks;
   }
+}
+
+/** 段落标记在修订中被删除（且未被重新插入） */
+function isParagraphMarkDeleted(pEl: XmlElement): boolean {
+  const rPr = pEl.path("pPr", "rPr");
+  if (!rPr) return false;
+  return !!rPr.find("del") && !rPr.find("ins");
+}
+
+/** 最终视图下段落是否仍有可见内容（忽略 w:del / w:moveFrom 内被删内容） */
+function paragraphHasVisibleContent(el: XmlElement): boolean {
+  for (const c of el.children) {
+    const local = c.local;
+    if (local === "del" || local === "moveFrom" || local === "pPr" || local === "delText") continue;
+    if (local === "t") {
+      if ((c.text ?? "").length > 0) return true;
+      continue;
+    }
+    if (
+      local === "drawing" ||
+      local === "pict" ||
+      local === "object" ||
+      local === "sym" ||
+      local === "tab" ||
+      local === "br" ||
+      local === "cr" ||
+      local === "ptab" ||
+      local === "noBreakHyphen" ||
+      local === "softHyphen" ||
+      local === "footnoteReference" ||
+      local === "endnoteReference"
+    ) {
+      return true;
+    }
+    if (paragraphHasVisibleContent(c)) return true;
+  }
+  return false;
 }
 
 /* ============================ 分节属性 ============================ */
@@ -2225,6 +2329,15 @@ function parseSectPrEl(el: XmlElement): SectSetup {
   // 首页独立页眉页脚
   if (parseOnOff(el.find("titlePg"))) out.titlePg = true;
   if (parseOnOff(el.find("facingPages"))) out.facingPages = true;
+  // 文档网格（type=lines/linesAndChars/snapToChars 时 linePitch 为单行网格高度）
+  const docGrid = el.find("docGrid");
+  const gridType = docGrid?.attrLocal("type") ?? "default";
+  if (docGrid && gridType !== "default") {
+    const linePitch = numOpt(docGrid.attrLocal("linePitch"));
+    if (linePitch !== undefined && linePitch > 0 && linePitch <= 4000) {
+      out.gridLinePx = twipToPx(linePitch);
+    }
+  }
   // 分栏
   const cols = el.find("cols");
   if (cols) {
@@ -2479,6 +2592,7 @@ export function parseDocx(zip: ZipArchive, ctx: ParseContext): DocDocument {
     if (s.type && s.type !== "nextPage") sec.type = s.type;
     if (s.titlePg) sec.titlePg = true;
     if (s.facingPages || evenAndOdd) sec.facingPages = true;
+    if (s.gridLinePx !== undefined) sec.gridLinePx = s.gridLinePx;
     if (s.columns) sec.columns = s.columns;
     if (curHeaderDist !== undefined) sec.headerDistancePx = curHeaderDist;
     if (curFooterDist !== undefined) sec.footerDistancePx = curFooterDist;
@@ -2495,6 +2609,25 @@ export function parseDocx(zip: ZipArchive, ctx: ParseContext): DocDocument {
     const fEven = parseHeaderFooter(curFooterRids.even, "footer", curFooterDist);
     if (fEven) sec.footerEven = fEven;
     sections.push(sec);
+  }
+
+  // 回填文档网格行高到所属节内段落（含表格单元格与文本框内段落），供按网格对齐行距
+  const fillGridLine = (blks: DocBlock[], gridLinePx: number | undefined): void => {
+    for (const b of blks) {
+      if (b.kind === "paragraph") {
+        if (gridLinePx !== undefined) b.gridLinePx = gridLinePx;
+        for (const r of b.runs) {
+          if (r.textbox?.blocks.length) fillGridLine(r.textbox.blocks, gridLinePx);
+        }
+      } else if (b.kind === "table") {
+        for (const row of b.rows) for (const cell of row.cells) fillGridLine(cell.blocks, gridLinePx);
+      }
+    }
+  };
+  for (const b of blocks) {
+    const si = Math.max(0, Math.min(b.sectionIndex ?? 0, sections.length - 1));
+    const gl = sections[si]?.gridLinePx;
+    if (gl !== undefined) fillGridLine([b], gl);
   }
 
   const firstSec = sections[0];
