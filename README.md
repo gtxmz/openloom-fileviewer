@@ -4,6 +4,8 @@
 
 在线文档：<https://fileviewer.open-loom.com/>
 
+在线预览：<https://fileviewer.open-loom.com/preview/>
+
 - 许可证：Apache-2.0
 - **依赖极少、核心全自研**：运行时依赖仅 2 个解压库——[`fflate`](https://github.com/101arrowz/fflate)（ZIP/GZIP 解压；图表与字体插件的压缩内容解压）与 [`node-unrar-js`](https://github.com/YuJianrong/node-unrar.js)（RAR 解压，仅压缩包插件使用，内联编译自官方 unRAR 6.1.7 的 WASM）；未引入 pdf.js、SheetJS、JSZip、mammoth、sql.js 等第三方解析库。CFB（OLE2）读取、XML 解析、TAR 解析、PDF、Office（xlsx / xlsb / xls / pptx / ppt / docx / doc / rtf）、OFD / XPS / EPUB、Visio VSDX、CAD（DXF / DWG R13–R2018）、DICOM、SQLite、TIFF / EMF / WMF / PICT、PSD / TGA、字体、图表 / BPMN / 思维导图、3D 模型等解析器，以及排版、分页与各格式渲染器全部自研（PNG / JPEG / GIF / BMP / WebP / SVG / AVIF 等常见图片与音视频使用浏览器原生解码 / 播放）
 - **性能优势**：解析在 Web Worker 中完成、渲染在主线程，不阻塞页面；按格式动态导入插件包与对应 Worker；表格虚拟滚动并复用单元格节点，文本超过 2000 行或 20 万字符启用虚拟滚动（行偏移用 `Uint32Array` 紧凑存储），多页文档统一连续滚动并按视口按需创建 DOM / Canvas；CAD 采用单画布 WebGL 绘制，视口裁剪 + 按颜色 / 线宽 / 虚线合批；解析前先做魔数与限额校验，超大或异常文件快速失败；大文件容器文档自动启用稀疏模式（见下条）
