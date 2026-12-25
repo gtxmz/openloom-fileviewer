@@ -20,8 +20,6 @@ export const MAX_CELL_OUTPUT_BYTES = 20 * 1024 * 1024;
 /** 整份笔记本输出数据总上限 */
 export const MAX_TOTAL_OUTPUT_BYTES = 20 * 1024 * 1024;
 
-const SNIFF_LIMIT = 65536;
-
 function hasOwn(obj: Record<string, unknown>, key: string): boolean {
   return Object.prototype.hasOwnProperty.call(obj, key);
 }
@@ -135,18 +133,51 @@ function admitText(text: string, budget: Budget, warnLimit: (msg: string) => voi
 /* detect                                                              */
 /* ------------------------------------------------------------------ */
 
+function asciiIndex(bytes: Uint8Array, needle: string, from: number, to: number): number {
+  const n = needle.length;
+  if (n === 0) return from;
+  const first = needle.charCodeAt(0);
+  const end = to - n;
+  for (let i = from; i <= end; i++) {
+    if (bytes[i] !== first) continue;
+    let j = 1;
+    while (j < n && bytes[i + j] === needle.charCodeAt(j)) j++;
+    if (j === n) return i;
+  }
+  return -1;
+}
+
+/** 在字节区间内查找 `"key"` 后跟可选空白与冒号（JSON 对象键） */
+function hasJsonKey(bytes: Uint8Array, key: string, from: number, to: number): boolean {
+  const quoted = `"${key}"`;
+  let i = from;
+  while (i < to) {
+    const idx = asciiIndex(bytes, quoted, i, to);
+    if (idx < 0) return false;
+    let j = idx + quoted.length;
+    while (j < to && (bytes[j] === 0x20 || bytes[j] === 0x09 || bytes[j] === 0x0a || bytes[j] === 0x0d)) j++;
+    if (j < to && bytes[j] === 0x3a /* : */) return true;
+    i = idx + 1;
+  }
+  return false;
+}
+
 function looksLikeNotebook(buf: ArrayBuffer): boolean {
   try {
     const bytes = new Uint8Array(buf);
     if (bytes.length < 16) return false;
-    const head = bytes.subarray(0, Math.min(bytes.length, SNIFF_LIMIT));
-    let text = decodeText(head);
-    if (text.length > 0 && text.charCodeAt(0) === 0xfeff) text = text.slice(1);
     let start = 0;
-    while (start < text.length && /\s/.test(text.charAt(start))) start++;
-    if (text.charAt(start) !== "{") return false;
-    // 必须同时出现 cells 与 nbformat 字段名，普通 JSON 不命中
-    return /"cells"\s*:/.test(text) && /"nbformat"\s*:/.test(text);
+    if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) start = 3;
+    while (
+      start < bytes.length &&
+      (bytes[start] === 0x20 || bytes[start] === 0x09 || bytes[start] === 0x0a || bytes[start] === 0x0d)
+    ) {
+      start++;
+    }
+    if (bytes[start] !== 0x7b /* { */) return false;
+    // 必须同时出现 cells 与 nbformat 键，普通 JSON 不命中；
+    // 键顺序不固定，nbformat 可能位于文件末尾（大 notebook 会超出前若干 KB），需整体查找
+    return hasJsonKey(bytes, "cells", start, bytes.length) && hasJsonKey(bytes, "nbformat", start, bytes.length);
   } catch {
     return false;
   }

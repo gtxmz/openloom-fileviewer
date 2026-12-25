@@ -88,6 +88,13 @@ describe("notebook 插件解析", () => {
   it("detect：ipynb 结构返回 100，普通 JSON 返回 0，扩展名兜底返回 1", () => {
     expect(detectNotebook(jsonBuf(MINIMAL_NB))).toBe(100);
     expect(detectNotebook(jsonBuf(MINIMAL_NB), { ext: "ipynb" })).toBe(100);
+    // nbformat 位于文件末尾且超出前 64KB 时仍能识别（如 ywbw.ipynb 这类键序）
+    const tailNb = textBuf(
+      '{"cells":[{"cell_type":"markdown","source":["' +
+        "x".repeat(70 * 1024) +
+        '"]}],"metadata":{},"nbformat":4,"nbformat_minor":2}'
+    );
+    expect(detectNotebook(tailNb)).toBe(100);
     // 仅扩展名兜底
     expect(detectNotebook(textBuf("not json at all"), { ext: "ipynb" })).toBe(1);
     expect(detectNotebook(toBuf(new Uint8Array([0, 1, 2, 3])), { ext: "IPYNB" })).toBe(1);
