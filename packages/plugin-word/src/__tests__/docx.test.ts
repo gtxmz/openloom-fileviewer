@@ -4,7 +4,7 @@ import { buildCfb } from "../../../../test-utils/cfb-writer";
 import { buildZip } from "../../../../test-utils/zip-builder";
 import { detectWord, parseDocument } from "../parse";
 import { parseDocx } from "../docx/parse";
-import { layoutDocument, type LayoutTextBoxItem, type LayoutTextItem } from "../layout";
+import { layoutDocument, type LayoutImageItem, type LayoutTextBoxItem, type LayoutTextItem } from "../layout";
 import type { DocParagraph, DocTable, DocDocument } from "../model";
 
 function toArrayBuffer(u8: Uint8Array): ArrayBuffer {
@@ -1897,5 +1897,173 @@ ${bodyXml}
     const plain = doc.blocks[2] as DocParagraph;
     // 默认样式无 rPr sz 时不额外设置段落标记字号（沿用正文行高）
     expect(plain.markSizePt).toBeUndefined();
+  });
+});
+
+describe("parseDocx：修订最终视图、段落边框、表格边距与文档网格", () => {
+  function parseWithBody(bodyXml: string, sectPrExtra = ""): DocDocument {
+    const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document ${NS}><w:body>
+${bodyXml}
+  <w:sectPr><w:pgSz w:w="11906" w:h="16838"/><w:pgMar w:top="1440" w:right="1800" w:bottom="1440" w:left="1800"/>${sectPrExtra}</w:sectPr>
+</w:body></w:document>`;
+    const files = { ...makeDocxFiles(), "word/document.xml": document };
+    const zip = new ZipArchive(toArrayBuffer(buildZip(files)), DEFAULT_LIMITS);
+    return parseDocx(zip, createCtx());
+  }
+
+  it("修订最终视图：忽略 w:del、保留 w:ins，段落标记被删除的段与下段合并", () => {
+    const doc = parseWithBody(`
+  <w:p><w:r><w:t>保留</w:t></w:r><w:del w:id="1" w:author="a" w:date="2020-01-01T00:00:00Z"><w:r><w:delText>删除</w:delText></w:r></w:del><w:ins w:id="2" w:author="a" w:date="2020-01-01T00:00:00Z"><w:r><w:t>插入</w:t></w:r></w:ins></w:p>
+  <w:p><w:pPr><w:rPr><w:del w:id="3" w:author="a" w:date="2020-01-01T00:00:00Z"/></w:rPr></w:pPr><w:r><w:t>前段</w:t></w:r></w:p>
+  <w:p><w:r><w:t>后段</w:t></w:r></w:p>
+  <w:p><w:pPr><w:rPr><w:del w:id="4" w:author="a" w:date="2020-01-01T00:00:00Z"/></w:rPr></w:pPr></w:p>
+  <w:p><w:r><w:t>尾段</w:t></w:r></w:p>`);
+    expect(doc.blocks).toHaveLength(3);
+    expect(paraText(doc.blocks[0] as DocParagraph)).toBe("保留插入");
+    expect(paraText(doc.blocks[1] as DocParagraph)).toBe("前段后段");
+    expect(paraText(doc.blocks[2] as DocParagraph)).toBe("尾段");
+  });
+
+  it("修订最终视图：跳过被删除的表格行，整表删除时省略该表格", () => {
+    const doc = parseWithBody(`
+  <w:tbl><w:tblPr><w:tblW w:w="5000" w:type="dxa"/></w:tblPr>
+    <w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid>
+    <w:tr><w:trPr><w:del w:id="1" w:author="a" w:date="2020-01-01T00:00:00Z"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>已删除行</w:t></w:r></w:p></w:tc></w:tr>
+    <w:tr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>保留行</w:t></w:r></w:p></w:tc></w:tr>
+  </w:tbl>
+  <w:tbl><w:tblPr><w:tblW w:w="5000" w:type="dxa"/></w:tblPr>
+    <w:tblGrid><w:gridCol w:w="5000"/></w:tblGrid>
+    <w:tr><w:trPr><w:del w:id="2" w:author="a" w:date="2020-01-01T00:00:00Z"/></w:trPr><w:tc><w:tcPr><w:tcW w:w="5000" w:type="dxa"/></w:tcPr><w:p><w:r><w:t>整表删除</w:t></w:r></w:p></w:tc></w:tr>
+  </w:tbl>`);
+    expect(doc.blocks).toHaveLength(1);
+    const table = doc.blocks[0] as DocTable;
+    expect(table.rows).toHaveLength(1);
+    expect(paraText(table.rows[0].cells[0].blocks[0] as DocParagraph)).toBe("保留行");
+  });
+
+  it("段落四边框（w:pBdr top/bottom/left/right）解析为 DocParagraph 边框", () => {
+    const doc = parseWithBody(`
+  <w:p><w:pPr><w:pBdr>
+    <w:top w:val="single" w:sz="12" w:space="1" w:color="FF0000"/>
+    <w:left w:val="single" w:sz="6" w:space="4" w:color="00FF00"/>
+    <w:bottom w:val="single" w:sz="8" w:space="1" w:color="0000FF"/>
+    <w:right w:val="single" w:sz="4" w:space="1" w:color="333333"/>
+  </w:pBdr></w:pPr><w:r><w:t>带框标题</w:t></w:r></w:p>
+  <w:p><w:pPr><w:pBdr><w:top w:val="none" w:sz="4"/></w:pBdr></w:pPr><w:r><w:t>无框</w:t></w:r></w:p>`);
+    const bordered = doc.blocks[0] as DocParagraph;
+    expect(bordered.borderTop?.color.toLowerCase()).toBe("#ff0000");
+    expect(bordered.borderBottom?.color.toLowerCase()).toBe("#0000ff");
+    expect(bordered.borderLeft?.color.toLowerCase()).toBe("#00ff00");
+    expect(bordered.borderRight?.color.toLowerCase()).toBe("#333333");
+    expect(bordered.borderTop!.widthPx).toBeGreaterThan(0);
+    expect(bordered.borderBottom!.widthPx).toBeGreaterThan(0);
+    expect(bordered.borderLeft!.widthPx).toBeGreaterThan(0);
+    expect(bordered.borderRight!.widthPx).toBeGreaterThan(0);
+    // val=none 不输出边框
+    const plain = doc.blocks[1] as DocParagraph;
+    expect(plain.borderTop).toBeUndefined();
+  });
+
+  it("表格单元格上下边距（tblCellMar top/bottom）解析并在布局中参与行高", () => {
+    const makeTable = (cellMar: string): DocTable => {
+      const doc = parseWithBody(`
+  <w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:tblLayout w:type="fixed"/>${cellMar}</w:tblPr>
+    <w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>
+    <w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>
+      <w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>单元格</w:t></w:r></w:p>
+    </w:tc></w:tr>
+  </w:tbl>`);
+      return doc.blocks[0] as DocTable;
+    };
+    const zero = makeTable(`<w:tblCellMar><w:top w:w="0" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="0" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar>`);
+    expect(zero.cellMarginTopPx).toBe(0);
+    expect(zero.cellMarginBottomPx).toBe(0);
+    const padded = makeTable(`<w:tblCellMar><w:top w:w="240" w:type="dxa"/><w:left w:w="108" w:type="dxa"/><w:bottom w:w="240" w:type="dxa"/><w:right w:w="108" w:type="dxa"/></w:tblCellMar>`);
+    expect(padded.cellMarginTopPx).toBeCloseTo(twipToPx(240), 3);
+    expect(padded.cellMarginBottomPx).toBeCloseTo(twipToPx(240), 3);
+
+    const layoutOf = (t: DocTable) => layoutDocument(parseWithTableDoc(t));
+    function parseWithTableDoc(t: DocTable): DocDocument {
+      return {
+        format: "docx",
+        pageWidthPx: 595.3,
+        pageHeightPx: 841.9,
+        marginTopPx: 72,
+        marginRightPx: 72,
+        marginBottomPx: 72,
+        marginLeftPx: 72,
+        blocks: [t],
+        assets: {}
+      };
+    }
+    const y0 = layoutOf(zero).pages[0].items.find(it => it.kind === "text")!;
+    const y1 = layoutOf(padded).pages[0].items.find(it => it.kind === "text")!;
+    expect(y1.y - y0.y).toBeCloseTo(twipToPx(240), 1);
+  });
+
+  it("docGrid 网格行高回填到段落与表格单元格，snapToGrid=0 显式关闭", () => {
+    const doc = parseWithBody(
+      `
+  <w:p><w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>对齐网格</w:t></w:r></w:p>
+  <w:p><w:pPr><w:snapToGrid w:val="0"/><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>关闭网格</w:t></w:r></w:p>
+  <w:p><w:pPr><w:spacing w:before="0" w:after="0"/></w:pPr><w:r><w:rPr><w:sz w:val="24"/></w:rPr><w:t>默认倍数</w:t></w:r></w:p>`,
+      `<w:docGrid w:type="lines" w:linePitch="332"/>`
+    );
+    expect(doc.sections?.[0]?.gridLinePx).toBeCloseTo(twipToPx(332), 3);
+    const aligned = doc.blocks[0] as DocParagraph;
+    const off = doc.blocks[1] as DocParagraph;
+    const times = doc.blocks[2] as DocParagraph;
+    expect(aligned.gridLinePx).toBeCloseTo(twipToPx(332), 3);
+    expect(aligned.snapToGrid).toBeUndefined();
+    expect(off.gridLinePx).toBeCloseTo(twipToPx(332), 3);
+    expect(off.snapToGrid).toBe(false);
+    expect(times.lineSpacing).toBeCloseTo(1.08, 2);
+
+    const page = layoutDocument(doc).pages[0];
+    const texts = page.items.filter((it): it is LayoutTextItem => it.kind === "text");
+    const h = (label: string) => texts.find(t => t.text.startsWith(label))!.h;
+    // 12pt（16px）宋体自然行高 16*1.3=20.8px < 网格 22.13px，取网格行高
+    expect(h("对齐网格")).toBeCloseTo(twipToPx(332), 1);
+    // 显式关闭对齐网格后回到自然行高 12pt * 1.3
+    expect(h("关闭网格")).toBeCloseTo(ptToPx(12) * 1.3, 1);
+    // 未显式指定行距时继承默认 1.08 倍，网格行高 × 1.08
+    expect(h("默认倍数")).toBeCloseTo(twipToPx(332) * (259 / 240), 1);
+  });
+
+  it("表格单元格内锚定浮动图片：解析为浮动图片，并在布局中随单元格定位", () => {
+    const doc = parseWithBody(`
+  <w:tbl><w:tblPr><w:tblW w:w="4000" w:type="dxa"/><w:tblLayout w:type="fixed"/></w:tblPr>
+    <w:tblGrid><w:gridCol w:w="4000"/></w:tblGrid>
+    <w:tr><w:tc><w:tcPr><w:tcW w:w="4000" w:type="dxa"/></w:tcPr>
+      <w:p><w:r><w:t>单元格文字</w:t></w:r><w:r><w:drawing>
+        <wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="251659264" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">
+          <wp:positionH relativeFrom="column"><wp:posOffset>190500</wp:posOffset></wp:positionH>
+          <wp:positionV relativeFrom="paragraph"><wp:posOffset>381000</wp:posOffset></wp:positionV>
+          <wp:extent cx="952500" cy="476250"/>
+          <wp:wrapNone/>
+          <wp:docPr id="11" name="单元格浮动图片"/>
+          <a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">
+            <pic:pic><pic:blipFill><a:blip r:embed="rId6"/></pic:blipFill></pic:pic>
+          </a:graphicData></a:graphic>
+        </wp:anchor>
+      </w:drawing></w:r></w:p>
+    </w:tc></w:tr>
+  </w:tbl>`);
+    const table = doc.blocks[0] as DocTable;
+    const inner = table.rows[0].cells[0].blocks[0] as DocParagraph;
+    const img = inner.runs.find(r => r.image)?.image;
+    expect(img?.float).toBeDefined();
+    expect(img?.float?.relativeV).toBe("paragraph");
+
+    const page = layoutDocument(doc).pages[0];
+    const images = page.items.filter((it): it is LayoutImageItem => it.kind === "image");
+    expect(images).toHaveLength(1);
+    const text = page.items.find((it): it is LayoutTextItem => it.kind === "text" && it.text.includes("单元格文字"))!;
+    const tableLeft = doc.marginLeftPx ?? 72;
+    // 水平偏移相对单元格内容区（左边距 108twip 叠加）
+    expect(images[0].x).toBeCloseTo(tableLeft + twipToPx(108) + 20, 1);
+    // 垂直偏移相对锚点段落顶部
+    expect(images[0].y).toBeCloseTo(text.y + 40, 1);
   });
 });
