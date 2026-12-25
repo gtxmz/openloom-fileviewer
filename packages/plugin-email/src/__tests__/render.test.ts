@@ -112,6 +112,8 @@ describe("email 插件渲染", () => {
     expect(srcdoc).not.toContain("http:");
     expect(srcdoc).not.toContain("https:");
     expect(container.querySelector("pre.openloom-fileviewer-email-pre")).toBeNull();
+    // 内嵌资源仅在正文中替换，不进入附件列表（无其他附件时附件区不渲染）
+    expect(container.querySelector(".openloom-fileviewer-email-attachments")).toBeNull();
   });
 
   it("HTML 正文链接消息经来源与协议校验后弹出确认框，销毁后不再响应", async () => {
@@ -145,12 +147,13 @@ describe("email 插件渲染", () => {
     expect(emailLinkMock).toHaveBeenCalledTimes(1);
   });
 
-  it("附件区列出附件并提供下载链接，resolve 失败时告警", async () => {
+  it("附件区列出附件并提供下载链接，内联附件不显示，resolve 失败时告警", async () => {
     const { host, container, resolved, warnings } = makeHost();
     const doc = baseDoc({
       attachments: [
         { name: "报告.pdf", mime: "application/pdf", size: 2048, inline: false, data: new Uint8Array([1, 2, 3]) },
-        { name: "无数据.bin", mime: "application/octet-stream", size: 100, inline: false }
+        { name: "无数据.bin", mime: "application/octet-stream", size: 100, inline: false },
+        { name: "logo.png", mime: "image/png", size: 8, inline: true, cid: "logo@example.com", data: PNG_BYTES }
       ]
     });
     const renderer = createEmailRenderer(doc, host);
@@ -159,6 +162,8 @@ describe("email 插件渲染", () => {
     expect(section).not.toBeNull();
     expect(section?.textContent).toContain("附件（2）");
     expect(section?.textContent).toContain("报告.pdf");
+    expect(section?.textContent).not.toContain("logo.png");
+    expect(section?.textContent).not.toContain("内嵌");
     expect(section?.textContent).toContain("application/pdf");
     expect(section?.textContent).toContain("2.0 KB");
     expect(section?.textContent).toContain("无数据");

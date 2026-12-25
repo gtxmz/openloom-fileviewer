@@ -58,7 +58,6 @@ function ensureStyle(): void {
 .openloom-fileviewer-email-attachment { display:flex; align-items:center; flex-wrap:wrap; gap:4px 10px; min-height:36px; padding:4px 0; border-top:1px solid #eef0f3; font-size:12px; }
 .openloom-fileviewer-email-attachment-name { min-width:0; max-width:100%; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; font-weight:500; color:#1c2430; }
 .openloom-fileviewer-email-attachment-meta { flex:0 0 auto; color:#98a2b3; font-size:11px; white-space:nowrap; }
-.openloom-fileviewer-email-attachment-tag { flex:0 0 auto; padding:0 5px; border-radius:3px; background:#eaf1ff; color:#1a6dff; font-size:10px; line-height:16px; }
 .openloom-fileviewer-email-attachment-download { display:inline-flex; align-items:center; height:28px; margin-left:auto; padding:0 12px; box-sizing:border-box; border:1px solid #dfe3ea; border-radius:5px; background:#fff; color:#1c2430; font-size:12px; line-height:1; text-decoration:none; cursor:pointer; }
 .openloom-fileviewer-email-attachment-download:hover { border-color:#1a6dff; color:#1a6dff; background:#eaf1ff; }
 .openloom-fileviewer-email-attachment-nodata { flex:0 0 auto; margin-left:auto; color:#98a2b3; font-size:11px; }
@@ -295,15 +294,16 @@ export function createEmailRenderer(doc: EmailDoc, host: RenderHost): Renderer {
   }
 
   function renderAttachments(): void {
-    if (doc.attachments.length === 0) return;
+    const visible = doc.attachments.filter(att => !att.inline);
+    if (visible.length === 0) return;
     const section = document.createElement("div");
     section.className = "openloom-fileviewer-email-attachments";
     const title = document.createElement("div");
     title.className = "openloom-fileviewer-email-attachments-title";
-    title.textContent = `附件（${doc.attachments.length}）`;
+    title.textContent = `附件（${visible.length}）`;
     section.appendChild(title);
-    for (let i = 0; i < doc.attachments.length; i++) {
-      const att = doc.attachments[i];
+    for (let i = 0; i < visible.length; i++) {
+      const att = visible[i];
       const row = document.createElement("div");
       row.className = "openloom-fileviewer-email-attachment";
 
@@ -311,13 +311,6 @@ export function createEmailRenderer(doc: EmailDoc, host: RenderHost): Renderer {
       nameEl.className = "openloom-fileviewer-email-attachment-name";
       nameEl.textContent = att.name;
       row.appendChild(nameEl);
-
-      if (att.inline) {
-        const tag = document.createElement("span");
-        tag.className = "openloom-fileviewer-email-attachment-tag";
-        tag.textContent = "内嵌";
-        row.appendChild(tag);
-      }
 
       const metaEl = document.createElement("span");
       metaEl.className = "openloom-fileviewer-email-attachment-meta";
