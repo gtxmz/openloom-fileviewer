@@ -8,8 +8,8 @@
 
 - 许可证：Apache-2.0
 - **依赖极少、核心全自研**：运行时依赖仅 2 个解压库——[`fflate`](https://github.com/101arrowz/fflate)（ZIP/GZIP 解压；图表与字体插件的压缩内容解压）与 [`node-unrar-js`](https://github.com/YuJianrong/node-unrar.js)（RAR 解压，仅压缩包插件使用，内联编译自官方 unRAR 6.1.7 的 WASM；7z 解码内核同为内联 WASM，取自公有领域 LZMA SDK 26.06 的只读解压子集，未压缩约 26.5 KB，未引入 7z npm 包）；未引入 pdf.js、SheetJS、JSZip、mammoth、sql.js 等第三方解析库。CFB（OLE2）读取、XML 解析、TAR 解析、7z 容器解析、PDF、Office（xlsx / xlsb / xls / pptx / ppt / docx / doc / rtf）、OFD / XPS / EPUB、Visio VSDX、CAD（DXF / DWG R13–R2018）、DICOM、SQLite、TIFF / EMF / WMF / PICT、PSD / TGA、字体、图表 / BPMN / 思维导图、3D 模型等解析器，以及排版、分页与各格式渲染器全部自研（PNG / JPEG / GIF / BMP / WebP / SVG / AVIF 等常见图片与音视频使用浏览器原生解码 / 播放）
-- **性能优势**：解析在 Web Worker 中完成、渲染在主线程，不阻塞页面；按格式动态导入插件包与对应 Worker；表格虚拟滚动并复用单元格节点，文本超过 2000 行或 20 万字符启用虚拟滚动（行偏移用 `Uint32Array` 紧凑存储），多页文档统一连续滚动并按视口按需创建 DOM / Canvas；CAD 采用单画布 WebGL 绘制，视口裁剪 + 按颜色 / 线宽 / 虚线合批；解析前先做魔数与限额校验，超大或异常文件快速失败；大文件容器文档自动启用稀疏模式（见下条）
-- **大文件按需区间读取（稀疏模式）**：默认对超过 10MB 的 GET URL 与本地 File / Blob 的 ZIP 容器文档，先读取 64KB 头部、ZIP 中央目录与 XML 元数据，图片 / 音视频等大媒体条目延迟到渲染时再按需拉取，不必等整包下载即可开始解析与渲染；本地大文件通过 Blob 分片读取，无需后端配合；远端接口只需支持标准 HTTP Range（`206` + `Content-Range` + 强 `ETag`），Spring Boot / Solon 后端示例见下文「[大文件按需区间读取（稀疏模式）](#大文件按需区间读取稀疏模式)」
+- **性能优势**：解析在 Web Worker 中完成、渲染在主线程，不阻塞页面；按格式动态导入插件包与对应 Worker；表格虚拟滚动并复用单元格节点，文本超过 2000 行或 20 万字符启用虚拟滚动（行偏移用 `Uint32Array` 紧凑存储），多页文档统一连续滚动并按视口按需创建 DOM / Canvas；CAD 采用单画布 WebGL 绘制，视口裁剪 + 按颜色 / 线宽 / 虚线合批；解析前先做魔数与限额校验，超大或异常文件快速失败；core 直接打开大文件容器文档可自动启用稀疏模式（见下条）
+- **大文件按需区间读取（稀疏模式）**：core 直接打开超过 10MB 的 GET URL 或本地 File / Blob 的 ZIP 容器文档时，先读取 64KB 头部、ZIP 中央目录与 XML 元数据，图片 / 音视频等大媒体条目延迟到渲染时再按需拉取，不必等整包下载即可开始解析与渲染；本地大文件通过 Blob 分片读取，无需后端配合；远端接口只需支持标准 HTTP Range（`206` + `Content-Range` + 强 `ETag`），Spring Boot / Solon 后端示例见下文「[大文件按需区间读取（稀疏模式）](#大文件按需区间读取稀疏模式)」
 - 设计目标：只渲染不编辑；首屏快、大文件不卡顿；未覆盖/损坏元素占位并通过 `warn` 事件可观测
 - 加载与翻页：打开文件从读取数据开始显示旋转加载遮罩直至渲染完成（core `loading: false` 可关闭）；分页渲染时按需显示页面级加载提示；多页文档（Word / PDF / PPT / OFD / XPS / ODP / 多页图表）统一采用连续滚动视图，纵向原生滚动翻页；PDF / Word / PPT / OFD / XPS 工具栏支持输入页码跳转到指定页
 - Word 页间空白：鼠标移到两页之间双击（或聚焦间隙条后按 Enter / 空格）可隐藏 / 显示页面上下页边距空白，隐藏时每页只保留正文区并以 4px 细线分隔、随缩放同步裁剪；间隙处光标为上下相向双箭头（Word 隐藏空白光标样式）
@@ -134,7 +134,7 @@ import "@open-loom.com/fileviewer-element"; // 导入即注册 <openloom-filevie
 
 ```ts
 const el = document.querySelector("openloom-fileviewer")!;
-// 也可以 JS 方式打开任意输入源（File / Blob / ArrayBuffer / URL / Request）
+// 也可以 JS 方式打开任意输入源（File / Blob / ArrayBuffer / URL / Request）；此时标签不要写 src，两者二选一
 const result = await el.open(file, { name: "report.pptx" });
 el.addEventListener("openloom-fileviewer-rendered", e => console.log(e.detail.timings));
 el.addEventListener("openloom-fileviewer-warn", e => console.log(e.detail.code, e.detail.message));
@@ -186,7 +186,7 @@ import { OpenLoomFileViewer } from "@open-loom.com/fileviewer-core";
 import { sheetPlugin } from "@open-loom.com/fileviewer-plugin-excel";
 
 const viewer = new OpenLoomFileViewer({
-  container: "#viewer",
+  container: "#viewer", // 挂载容器：CSS 选择器或 HTMLElement，预览渲染在该元素内
   plugins: [sheetPlugin]
 });
 
@@ -211,9 +211,64 @@ const result = await viewer.open(fileOrBlobOrUrlOrArrayBuffer, { name: "demo.xls
 
 ### 远程 URL / 接口作为输入源
 
-`open()`、`el.open()` 与 `src` 属性都接受远程 URL 字符串，内部通过浏览器 `fetch` 读取（默认 `GET`、跟随重定向）。通过 `open(url, { request })` 可以传入与 `fetch` 一致的 `RequestInit`（`method`、`headers`、`credentials`、`body` 等），也可以直接传入标准 `Request` 对象：
+`open()`、`el.open()` 与 `src` 属性都接受远程 URL 字符串，内部通过浏览器 `fetch` 读取（默认 `GET`、跟随重定向）。通过 `open(url, { request })` 可以传入与 `fetch` 一致的 `RequestInit`（`method`、`headers`、`credentials`、`body` 等），也可以直接传入标准 `Request` 对象。下面分别给出懒加载方式（`<openloom-fileviewer>`，元素本身即容器）与 core + 插件方式（以页面中的 `<div id="viewer"></div>` 为挂载容器）的写法。
+
+#### 懒加载方式（`<openloom-fileviewer>`）
+
+`src` 属性方式（只能表达 URL、固定 `GET`、挂载后自动打开）见上文「推荐方式：按格式自动懒加载（Web Component `<openloom-fileviewer>`）」。下面给出脚本方式 `el.open()` 的远程 URL / 接口用法。
+
+使用 `el.open()` 时标签上**不要写 `src`**，两者**二选一**：标签写了 `src` 会在挂载时先按 `GET` 自动打开一次，随后被 `el.open()` 取消并覆盖，多出一次不必要的请求（同一元素最终只显示后打开的文件）。`el.open()` 用于自定义请求方式、请求头、凭据或请求体，以及打开本地 `File` / `Blob` / 标准 `Request`，选项与 core 的 `open()` 一致（`name` / `ext` / `request` / `signal`）。注意懒加载方式会先将文件整包读入内存再交给 core 渲染，不参与大文件稀疏模式。
+
+```html
+<!-- 标签上不要写 src，由 el.open() 决定请求方式与打开的文件 -->
+<openloom-fileviewer style="display: block; height: 600px"></openloom-fileviewer>
+```
 
 ```ts
+import "@open-loom.com/fileviewer-full"; // 导入即注册 <openloom-fileviewer>，按格式懒加载插件
+
+const viewer = document.querySelector("openloom-fileviewer")!;
+const token = "your-access-token"; // 后端下发的鉴权令牌
+
+// 默认 GET；接口地址无扩展名时，传入文件名或格式提示
+await viewer.open("/api/attachment?id=123", { name: "report.pdf" });
+
+// 自定义请求方式 / 请求头 / credentials / 请求体
+await viewer.open("/api/attachment/123", {
+  name: "report.pdf",
+  request: {
+    method: "POST",
+    headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+    credentials: "include",
+    body: JSON.stringify({ version: 1 })
+  }
+});
+
+// 标准 Request 对象（请求配置都封装在 Request 上）
+const request = new Request("/api/attachment/123", {
+  method: "POST",
+  headers: { Authorization: `Bearer ${token}` },
+  credentials: "include",
+  body: JSON.stringify({ version: 1 })
+});
+await viewer.open(request, { name: "report.pdf" });
+```
+
+#### Core + 插件方式（编程式）
+
+需要自定义 `plugins`、`limits`、`rangeThresholdBytes` 等完整控制，或需要大文件稀疏读取时使用 core：
+
+```ts
+import { OpenLoomFileViewer } from "@open-loom.com/fileviewer-core";
+import { pdfPlugin } from "@open-loom.com/fileviewer-plugin-pdf";
+
+// 创建查看器：container 为挂载容器（CSS 选择器或 HTMLElement），plugins 按需传入
+const viewer = new OpenLoomFileViewer({
+  container: "#viewer",
+  plugins: [pdfPlugin]
+});
+const token = "your-access-token"; // 后端下发的鉴权令牌
+
 // 默认 GET
 await viewer.open("/attachments/2026/report.pdf");
 // 接口地址无扩展名时，传入文件名或格式提示
@@ -240,17 +295,12 @@ const request = new Request("/api/attachment/123", {
 await viewer.open(request, { name: "report.pdf" });
 ```
 
-```html
-<!-- src 属性只能表达 URL，固定按 GET 读取；自定义请求请改用 el.open(url, { request }) 或 el.open(request) -->
-<openloom-fileviewer src="/api/attachment?id=123" name="report.pdf" style="display: block; height: 600px"></openloom-fileviewer>
-```
-
 请求方式说明：
 
 - `request` 选项仅对 URL 字符串输入生效，字段与 `fetch` 的 `RequestInit` 一致，常用于 `method`、`headers`、`credentials`、`body`；`src` 属性始终为 `GET`。
 - `Request` 对象的 body 是一次性的（流），同一个 `Request` 实例需要重复打开时请先调用 `request.clone()`。
 - `fetch` 非 2xx 响应抛出 `PARSE_FAILED`（消息含 `HTTP <status>`），无内置重试与 token 刷新。
-- 大文件按需读取（稀疏模式）：默认对超过 10MB 的 GET URL 或 Blob/File 输入，在 ZIP 容器且插件声明支持时启用 HTTP Range / Blob 分片按需读取；完整流程、覆盖插件、配置方式与后端要求见下文「[大文件按需区间读取（稀疏模式）](#大文件按需区间读取稀疏模式)」。
+- 大文件按需读取（稀疏模式）：core 编程式直接传入超过 10MB 的 GET URL 或 Blob/File 时，在 ZIP 容器且插件声明支持时启用 HTTP Range / Blob 分片按需读取（`<openloom-fileviewer>` 懒加载方式会先整包读取再交给 core，不参与稀疏模式）；完整流程、覆盖插件、配置方式与后端要求见下文「[大文件按需区间读取（稀疏模式）](#大文件按需区间读取稀疏模式)」。
 - 默认输入上限 500MB（可通过 core 构造参数 `limits.maxInputBytes` 或 Web Component 的 `el.limits.maxInputBytes` 调整，未设置时使用默认值），超限抛出 `LIMIT_EXCEEDED`；配置示例见「配置安全限额」。
 - 取消由 `opts.signal`、`request.signal` 与 `Request.signal` 合并控制（任一中止即取消）；重复调用 `open()` 也会取消进行中的请求（`ABORTED`）。
 
@@ -265,6 +315,13 @@ await viewer.open(request, { name: "report.pdf" });
 如果接口需要业务级别的 token 刷新、签名重试或流式拼装，也可以由业务代码自行 `fetch` 后以 `Blob` / `File` / `ArrayBuffer` 传给查看器：
 
 ```ts
+// 创建查看器：container 为挂载容器；预览 PDF 用 pdfPlugin，其他格式换对应插件
+const viewer = new OpenLoomFileViewer({
+  container: "#viewer",
+  plugins: [pdfPlugin]
+});
+const token = "your-access-token"; // 后端下发的鉴权令牌
+
 const res = await fetch("/api/attachment/123", {
   headers: { Authorization: `Bearer ${token}` }
 });
@@ -272,6 +329,7 @@ if (!res.ok) throw new Error(`HTTP ${res.status}`);
 const blob = await res.blob();
 
 await viewer.open(blob, { name: fileName ?? "attachment.pdf" });
+// 懒加载方式同理（标签不写 src）：await el.open(blob, { name: fileName ?? "attachment.pdf" })
 ```
 
 ## 大文件按需区间读取（稀疏模式）
@@ -280,7 +338,7 @@ await viewer.open(blob, { name: fileName ?? "attachment.pdf" });
 
 ### 工作方式
 
-1. **触发条件**：输入为 GET URL 或本地 `File` / `Blob`，文件大小超过阈值 `rangeThresholdBytes`（默认 10MB，传 `0` 关闭），且文件是 ZIP 容器、命中声明了 `sparseContainers: ["zip"]` 的插件。
+1. **触发条件**：通过 core 直接传入 GET URL 或本地 `File` / `Blob`（`<openloom-fileviewer>` 懒加载方式会先整包读取再交给 core，不参与稀疏模式），文件大小超过阈值 `rangeThresholdBytes`（默认 10MB，传 `0` 关闭），且文件是 ZIP 容器、命中声明了 `sparseContainers: ["zip"]` 的插件。
 2. **探测**：首次请求携带 `Range: bytes=0-65535`（64KB），服务端返回 `206` 与 `Content-Range: bytes 0-65535/<total>`；拿到文件总大小后立即用 `limits.maxInputBytes`（默认 500MB）校验，超限直接抛 `LIMIT_EXCEEDED`，不会把整包下载下来。若服务端忽略 Range 返回 `200`，自动降级整包读取。
 3. **只取索引与元数据**：依据 ZIP 尾部 EOCD 与中央目录建立稀疏索引，仅预取 XML / rels / 关系文件等元数据条目；相邻读取区间会合并（间隔 ≤ 64KB、单次 ≤ 2MB），同一源最多 6 个并发 Range 请求。
 4. **媒体延迟加载**：图片、音视频、字体等媒体资源以及 ≥2MB 的非文本二进制条目不在解析阶段下载，渲染或交互时再按需 Range 拉取并缓存；压缩包插件只取条目索引（`sparsePrefetch: "none"`），点击包内文件时才读取对应条目。
@@ -292,19 +350,21 @@ await viewer.open(blob, { name: fileName ?? "attachment.pdf" });
 配置方式：
 
 ```ts
+import { OpenLoomFileViewer } from "@open-loom.com/fileviewer-core";
+import { wordPlugin } from "@open-loom.com/fileviewer-plugin-word";
+
 // 全局阈值（默认 10MB；传 0 关闭稀疏模式）
-const viewer = new OpenLoomFileViewer({ container, rangeThresholdBytes: 10 * 1024 * 1024 });
+const viewer = new OpenLoomFileViewer({
+  container: "#viewer", // 挂载容器：CSS 选择器或 HTMLElement
+  plugins: [wordPlugin],
+  rangeThresholdBytes: 10 * 1024 * 1024
+});
 
 // 单次打开覆盖阈值（传 0 关闭这一次的稀疏模式）
 await viewer.open("/api/files/report.docx", { name: "report.docx", rangeThresholdBytes: 0 });
 ```
 
-```html
-<!-- Web Component 默认即启用（超过 10MB 的 GET URL 自动探测 Range），无需额外配置 -->
-<openloom-fileviewer src="/api/files/report.docx" name="report.docx" style="display: block; height: 600px"></openloom-fileviewer>
-```
-
-Web Component 使用默认阈值 10MB；需要调整阈值时使用 core 构造参数 `rangeThresholdBytes`（或 `open()` 单次选项）。
+稀疏模式仅在 core 编程式直接 `viewer.open()` 传入 URL 字符串（GET）或本地 `File` / `Blob` 时启用，阈值通过 core 构造参数 `rangeThresholdBytes` 或 `open()` 单次选项调整；`<openloom-fileviewer>` 懒加载方式会先将文件整包读入内存再交给 core 渲染，不参与稀疏模式（`rangeThresholdBytes` 不适用，仍受 `el.limits.maxInputBytes` 限制）。
 
 ### 对后端接口的要求
 
@@ -581,15 +641,15 @@ public class FileRangeController {
 
 ### 前端调用
 
-后端支持 Range 后，前端无需额外代码，默认即可生效：
+后端支持 Range 后，用 core 直接打开 URL 即可自动启用稀疏模式，无需额外代码（`<openloom-fileviewer>` 懒加载方式会整包读取，不参与稀疏模式）：
 
 ```ts
-const viewer = new OpenLoomFileViewer({ container });
-await viewer.open("/api/files/report.docx", { name: "report.docx" });
-```
+import { OpenLoomFileViewer } from "@open-loom.com/fileviewer-core";
+import { wordPlugin } from "@open-loom.com/fileviewer-plugin-word";
 
-```html
-<openloom-fileviewer src="/api/files/report.docx" name="report.docx" style="display: block; height: 600px"></openloom-fileviewer>
+// container 为挂载容器（CSS 选择器或 HTMLElement）
+const viewer = new OpenLoomFileViewer({ container: "#viewer", plugins: [wordPlugin] });
+await viewer.open("/api/files/report.docx", { name: "report.docx" });
 ```
 
 ## 框架集成（Vue 3 / React）
