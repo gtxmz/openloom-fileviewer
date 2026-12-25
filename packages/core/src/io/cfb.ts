@@ -228,10 +228,11 @@ export class CfbReader {
     let written = 0;
     for (const sector of chain) {
       const off = this.sectorOffset(sector);
-      if (off + this.sectorSize > this.data.byteLength) {
+      const take = Math.min(this.sectorSize, size - written);
+      // 部分工具（如 WPS）写出的文件末尾未补零到整扇区，按流有效字节数校验即可
+      if (off + take > this.data.byteLength) {
         throw new OpenLoomFileViewerError("CORRUPT", `CFB 流 ${entry.name} 扇区越界`);
       }
-      const take = Math.min(this.sectorSize, size - written);
       out.set(this.data.subarray(off, off + take), written);
       written += take;
       if (written >= size) break;

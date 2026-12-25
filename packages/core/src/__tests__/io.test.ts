@@ -105,6 +105,17 @@ describe("CfbReader", () => {
     expect(() => new CfbReader(broken).bytes("WordDocument")).toThrowError(OpenLoomFileViewerError);
   });
 
+  it("文件尾扇区未按整扇区补零时按有效字节读取", () => {
+    const totalSectors = (cfbBytes.length - 512) / 512;
+    const tailValid = bigData.length - (Math.ceil(bigData.length / 512) - 1) * 512;
+    const trimmed = cfbBytes.slice(0, 512 + (totalSectors - 1) * 512 + tailValid);
+    expect(trimmed.length % 512).not.toBe(0);
+    expect(new CfbReader(trimmed).bytes("WordDocument")).toEqual(bigData);
+    expect(() => new CfbReader(trimmed.slice(0, trimmed.length - 1)).bytes("WordDocument")).toThrowError(
+      /扇区越界/
+    );
+  });
+
   it("流大小超限抛 LIMIT_EXCEEDED", () => {
     const cfb = new CfbReader(cfbBytes, { maxCfbStreamBytes: 1024 });
     try {
