@@ -145,22 +145,51 @@ interface BinParaProps {
   tblDef?: BinTableDef;
   tableBorders?: DocTableBorders;
   dyaRowHeight?: number;
+  /** 表级对齐（sprmTJc90 / sprmTJc）：0 左 1 居中 2 右 */
+  tblJc?: number;
+  /** 表格定位码（sprmTPc）：高 2 位纵向锚点、其次 2 位横向锚点（3 表示非绝对定位） */
+  tblPc?: number;
+  /** 表格水平绝对位置（sprmTDxaAbs）：0xFFFC 居中 / 0xFFF8 右对齐 / 其余为相对锚点偏移 */
+  tblDxaAbs?: number;
+  /** 表格垂直绝对位置（sprmTDyaAbs） */
+  tblDyaAbs?: number;
+  /** 行默认单元格内边距（sprmTCellPaddingDefault，px） */
+  tblCellMar?: { topPx?: number; leftPx?: number; bottomPx?: number; rightPx?: number };
 }
 
 /* ============================ sprm 基础 ============================ */
 
 function sprmOperand(grpprl: Uint8Array, pos: number, sprm: number): { op: Uint8Array; next: number } | null {
   const spra = (sprm >> 13) & 0x7;
-  if (spra === 6 || spra === 7) {
-    // spra6 变长：cb(1) + 数据；spra7 同样带 cb(1) 前缀（如 SDxaColWidth）
+  if (spra === 6) {
+    // spra6 变长：cb(1) + 数据
     if (pos >= grpprl.length) return null;
     const cb = grpprl[pos];
     const end = Math.min(grpprl.length, pos + 1 + cb);
     return { op: grpprl.subarray(pos + 1, end), next: end };
   }
+  // spra0/1 → 1 字节；spra2/4/5 → 2 字节；spra3 → 4 字节；spra7 → 3 字节固定
   const len = spra === 0 || spra === 1 ? 1 : spra === 2 || spra === 4 || spra === 5 ? 2 : spra === 3 ? 4 : 3;
   if (pos + len > grpprl.length) return null;
   return { op: grpprl.subarray(pos, pos + len), next: pos + len };
+}
+
+/** 校验 istd(2B) + sprms 是否可完整走完（尾部 0 视为填充） */
+function sprmsWellFormed(grpprl: Uint8Array): boolean {
+  if (grpprl.length < 2) return false;
+  let i = 2;
+  let guard = 0;
+  while (i < grpprl.length && guard++ < 1200) {
+    if (i === grpprl.length - 1) return grpprl[i] === 0;
+    if (i + 2 > grpprl.length) return false;
+    const sprm = u16(grpprl, i);
+    if (sprm === 0) return true;
+    i += 2;
+    const res = sprmOperand(grpprl, i, sprm);
+    if (!res) return false;
+    i = res.next;
+  }
+  return i === grpprl.length;
 }
 
 function mergeRunProps(dst: BinRunProps, src: BinRunProps | null | undefined): void {
@@ -359,19 +388,23 @@ function parseTableBorders(d: Uint8Array, brc8: boolean): DocTableBorders | unde
 
 function parseTDefTable(d: Uint8Array): BinTableDef | undefined {
   if (d.length < 3) return undefined;
-  // 完整格式：cb(2) + itc(1) + rgdxaCenter(itc+1 个 i16) + rgTc80(itc × 20B)
-  const itcFull = d[2];
-  const fullLen = 3 + (itcFull + 1) * 2 + itcFull * 20;
-  if (itcFull >= 1 && itcFull <= 63 && fullLen <= d.length) {
+  // 完整格式变体：itc(1) + rgdxaCenter(itc+1 个 i16) + rgTc80(itc × 20B)
+  // 标准布局 itc 在 d[2]（前置 cb(2)）；WPS 布局 itc 在 d[1]（前置 1 字节）
+  const tryFull = (itcOff: number): BinTableDef | undefined => {
+    if (d.length <= itcOff) return undefined;
+    const itcFull = d[itcOff];
+    const fullLen = itcOff + 1 + (itcFull + 1) * 2 + itcFull * 20;
+    if (itcFull < 1 || itcFull > 63 || fullLen > d.length) return undefined;
+    const base = itcOff + 1;
     const widthsPx: number[] = [];
     for (let i = 0; i < itcFull; i++) {
-      const a = i16(d, 3 + i * 2);
-      const b = i16(d, 3 + (i + 1) * 2);
+      const a = i16(d, base + i * 2);
+      const b = i16(d, base + (i + 1) * 2);
       const w = twipToPx(Math.abs(b - a));
       widthsPx.push(w > 0 ? w : 60);
     }
     const cells: Tc80Info[] = [];
-    const tcBase = 3 + (itcFull + 1) * 2;
+    const tcBase = base + (itcFull + 1) * 2;
     for (let i = 0; i < itcFull; i++) {
       const t = tcBase + i * 20;
       const grf = u16(d, t);
@@ -390,7 +423,9 @@ function parseTDefTable(d: Uint8Array): BinTableDef | undefined {
       cells.push({ horzMerge, vertMerge, vertAlign, borders });
     }
     return { widthsPx, cells };
-  }
+  };
+  const full = tryFull(2) ?? tryFull(1);
+  if (full) return full;
   // 旧式精简：itc(1) + 边界 i16(itc+1)
   const itc = d[0];
   if (itc < 1 || itc > 63 || 1 + (itc + 1) * 2 > d.length) return undefined;
@@ -532,6 +567,32 @@ function applyPapxSprms(out: BinParaProps, sprms: Uint8Array): void {
       case 0x9407: // TDyaRowHeight
         out.dyaRowHeight = i16(d, 0);
         break;
+      case 0x360d: // TPc（表格定位码）
+        out.tblPc = d[0];
+        break;
+      case 0x5400: // TJc90
+      case 0x548a: // TJc
+        out.tblJc = u16(d, 0);
+        break;
+      case 0x940e: // TDxaAbs（特殊值：0xFFFC 居中、0xFFF8 右对齐）
+        out.tblDxaAbs = i16(d, 0);
+        break;
+      case 0x940f: // TDyaAbs
+        out.tblDyaAbs = i16(d, 0);
+        break;
+      case 0xd634: {
+        // TCellPaddingDefault（CSSAOperand）：itcFirst(1) itcLim(1) grfbrc(1) ftsWidth(1) wWidth(2)
+        if (d.length >= 6 && d[0] === 0 && d[1] === 1) {
+          const grf = d[2];
+          const w = d[3] === 3 ? Math.max(0, twipToPx(u16(d, 4))) : 0;
+          const mar = out.tblCellMar ?? (out.tblCellMar = {});
+          if (grf & 0x01) mar.topPx = w;
+          if (grf & 0x02) mar.leftPx = w;
+          if (grf & 0x04) mar.bottomPx = w;
+          if (grf & 0x08) mar.rightPx = w;
+        }
+        break;
+      }
       default:
         break;
     }
@@ -707,8 +768,31 @@ class PapxLookup {
                 let start: number;
                 let len: number;
                 if (cb === 0) {
-                  len = u16(page, off + 1);
-                  start = off + 3;
+                  // 标准写法：cb=0 后跟 2 字节长度（字节数），正文从 off+3 开始
+                  // WPS 写法：cb=0 后跟 1 字节长度（以 2 字节为单位），正文从 off+2 开始
+                  const stdStart = off + 3;
+                  const stdLen = u16(page, off + 1);
+                  const stdOk =
+                    stdLen >= 2 && stdStart + stdLen <= 511 && u16(page, stdStart) <= 0x0fff &&
+                    sprmsWellFormed(page.subarray(stdStart, stdStart + stdLen));
+                  const wpsStart = off + 2;
+                  const wpsLen = page[off + 1] * 2;
+                  const wpsOk =
+                    wpsLen >= 2 && wpsStart + wpsLen <= 511 && u16(page, wpsStart) <= 0x0fff &&
+                    sprmsWellFormed(page.subarray(wpsStart, wpsStart + wpsLen));
+                  if (stdOk && !wpsOk) {
+                    start = stdStart;
+                    len = stdLen;
+                  } else if (wpsOk) {
+                    start = wpsStart;
+                    len = wpsLen;
+                  } else if (stdStart + stdLen <= 511) {
+                    start = stdStart;
+                    len = stdLen;
+                  } else {
+                    start = wpsStart;
+                    len = wpsLen;
+                  }
                 } else {
                   len = cb * 2 - 1;
                   start = off + 1;
@@ -1554,6 +1638,37 @@ function buildTable(st: ParseState, group: BinPara[]): DocTable {
   }
   if (rawRows.length === 0) return { kind: "table", colWidthsPx: [96], rows: [] };
 
+  // 表级定位/对齐（表级 sprms 记录在行标记段落）
+  let tableAlign: DocTable["align"];
+  let tablePositioned = false;
+  let tablePcVert = -1;
+  let tableDyaAbs: number | undefined;
+  for (const rr of rawRows) {
+    const p = rr.rowProps;
+    if (p.tblPc !== undefined) {
+      const pcVert = (p.tblPc >> 4) & 0x03;
+      const pcHorz = (p.tblPc >> 6) & 0x03;
+      if (pcVert !== 3 && pcHorz !== 3) {
+        tablePositioned = true;
+        tablePcVert = pcVert;
+      }
+    }
+    if (p.tblDxaAbs !== undefined && p.tblDxaAbs !== 0) tablePositioned = true;
+    if (tableDyaAbs === undefined && p.tblDyaAbs !== undefined) tableDyaAbs = p.tblDyaAbs;
+    if (tableAlign === undefined && p.tblJc !== undefined) {
+      tableAlign = p.tblJc === 1 ? "center" : p.tblJc === 2 ? "right" : "left";
+    }
+  }
+  if (tableAlign === undefined) {
+    for (const rr of rawRows) {
+      const dxa = rr.rowProps.tblDxaAbs;
+      if (dxa === -4) tableAlign = "center";
+      else if (dxa === -8) tableAlign = "right";
+      else if (dxa === 0) tableAlign = "left";
+      if (tableAlign !== undefined) break;
+    }
+  }
+
   // 网格列数与列宽：取各行 TDefTable 中最宽者
   let cols: number[] = [];
   let nCols = 0;
@@ -1652,6 +1767,13 @@ function buildTable(st: ParseState, group: BinPara[]): DocTable {
       if (vMerge !== 3) activeV[j] = undefined;
 
       const cell: DocTableCell = { colSpan: 1, rowSpan: 1, widthPx: cols[j], blocks: takeRaw() };
+      const cellMar = rr.rowProps.tblCellMar;
+      if (cellMar) {
+        if (cellMar.topPx !== undefined) cell.marginTopPx = cellMar.topPx;
+        if (cellMar.rightPx !== undefined) cell.marginRightPx = cellMar.rightPx;
+        if (cellMar.bottomPx !== undefined) cell.marginBottomPx = cellMar.bottomPx;
+        if (cellMar.leftPx !== undefined) cell.marginLeftPx = cellMar.leftPx;
+      }
       const fill = shadingArr[j];
       if (fill) cell.fill = fill;
       if (tc) {
@@ -1677,6 +1799,13 @@ function buildTable(st: ParseState, group: BinPara[]): DocTable {
 
   const table: DocTable = { kind: "table", colWidthsPx: cols, rows };
   if (tableBorders) table.borders = tableBorders;
+  if (tableAlign) table.align = tableAlign;
+  // 绝对定位表格保留 TDefTable 原列宽（可溢出页边距），不按版心宽度缩放
+  if (tablePositioned) table.fixedLayout = true;
+  // 纵向相对前段底部定位时保留表前间距，避免紧贴上一段
+  if (tablePositioned && tablePcVert === 2 && tableDyaAbs !== undefined && tableDyaAbs > 0) {
+    table.spaceBeforePx = twipToPx(tableDyaAbs);
+  }
   return table;
 }
 

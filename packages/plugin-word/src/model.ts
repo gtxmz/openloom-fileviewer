@@ -47,6 +47,8 @@ export interface DocTextBox {
   vAlign?: "top" | "center" | "bottom";
   /** 内边距 [上, 右, 下, 左]（px） */
   paddingPx?: [number, number, number, number];
+  /** 形状随文字自适应大小（a:spAutoFit） */
+  autoFit?: boolean;
   /** 浮动时存在；内联文本框缺省 */
   float?: DocFloat;
 }
@@ -222,8 +224,14 @@ export interface DocParagraph {
   borderRight?: DocBorder;
   shading?: string;
   pageBreakBefore?: boolean;
+  /** 与下段同页（w:keepNext；内置标题样式默认开启） */
+  keepNext?: boolean;
+  /** 段内不拆页（w:keepLines） */
+  keepLines?: boolean;
   /** 默认字号（pt，段落内未显式指定时使用） */
   defaultSizePt?: number;
+  /** 段落标记字号（pt，pPr/rPr 或样式默认字号；参与末行行高） */
+  markSizePt?: number;
   defaultColor?: string;
   /** 段落框架（w:framePr）：存在时该段脱离正文流，与相邻同框架段落合并后绝对定位 */
   frame?: DocParaFrame;
@@ -269,8 +277,12 @@ export interface DocTable {
   cellMarginPx?: number;
   /** 固定表格布局（tblLayout=fixed）：保留 tblGrid 原列宽，不按版心宽度等比缩放 */
   fixedLayout?: boolean;
+  /** 显式表宽（w:tblW dxa）：超出版心时 Word 仍保留该宽度并允许溢出页边距 */
+  widthPx?: number;
   /** 浮动表格定位（w:tblpPr）：存在时表格脱离正文流按锚点定位 */
   floatTable?: DocFloatTable;
+  /** 表前额外间距（px；.doc 绝对定位表相对前段底部的偏移） */
+  spaceBeforePx?: number;
   /** 所属节序号（缺省 0） */
   sectionIndex?: number;
 }

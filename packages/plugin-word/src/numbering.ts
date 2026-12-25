@@ -123,6 +123,8 @@ export function formatNumberValue(n: number, fmt: string): string {
     case "chineseCounting":
     case "chineseCountingThousand":
     case "chineseLegalSimplified":
+    case "japaneseCounting":
+    case "japaneseLegal":
     case "ideographDigital":
     case "ideographTraditional":
       return chineseNumber(n);

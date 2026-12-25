@@ -50,6 +50,10 @@ function sprm4(sprm: number, bytes: number[]): number[] {
 function sprmVar(sprm: number, data: number[]): number[] {
   return [sprm & 0xff, (sprm >> 8) & 0xff, data.length, ...data];
 }
+/** spra 7：固定 3 字节操作数 */
+function sprm7(sprm: number, bytes: number[]): number[] {
+  return [sprm & 0xff, (sprm >> 8) & 0xff, ...bytes];
+}
 
 function sprmsBytes(parts: number[][]): Uint8Array {
   return Uint8Array.from(parts.flat());
@@ -78,6 +82,8 @@ interface PapxEntry {
   fcEnd: number;
   istd?: number;
   sprms: Uint8Array | null;
+  /** WPS 写法：cb=0 + 1 字节长度（2 字节单位）+ 正文从 off+2 开始 */
+  wps?: boolean;
 }
 
 /** CHPX FKP 页（512 字节） */
@@ -114,6 +120,19 @@ function buildPapxPage(entries: PapxEntry[]): Uint8Array {
     const e = entries[i];
     const istd = e.istd ?? 0;
     const sp = e.sprms;
+    if (e.wps) {
+      const spLen = sp ? sp.length : 0;
+      const bodyLen = 2 + spLen + (spLen % 2);
+      const pos = (cursor - 2 - bodyLen) & ~1;
+      if (pos <= bxBase + crun * 13 + 2) throw new Error("PAPX FKP 页空间不足");
+      page[pos] = 0;
+      page[pos + 1] = bodyLen / 2;
+      w16(page, pos + 2, istd);
+      if (sp) page.set(sp, pos + 4);
+      cursor = pos;
+      page[bxBase + i * 13] = pos / 2;
+      continue;
+    }
     let len = 2 + (sp ? sp.length : 0);
     if (len % 2 === 0) len += 1; // grpprl 长度需为奇数：len = cb*2 - 1
     const cb = (len + 1) / 2;
@@ -425,6 +444,91 @@ describe("parseDoc：表格", () => {
     const c1 = cells[1].blocks[0] as DocParagraph;
     expect(c0.runs.map(r => r.text).join("")).toBe("甲");
     expect(c1.runs.map(r => r.text).join("")).toBe("乙");
+  });
+
+  it("兼容 WPS：cb=0 单字节长度 PAPX、spra7 3 字节操作数、itc 偏移 1 的 TDefTable", () => {
+    const text = "甲\u0007乙\u0007\u0007尾\r";
+    const cellProps = sprmsBytes([sprm1(0x2416, 1)]); // inTable
+    const brc = [4, 1, 0, 0]; // 0.5pt 单黑线
+    // TC80：grf=0x0080（vertAlign=1 垂直居中）+ 四边边框
+    const tc80 = [0x80, 0x00, 0, 0, ...brc, ...brc, ...brc, ...brc];
+    // WPS TDefTable：前导 0x00 + itc(1B) + 边界 i16(3) + TC80 × 2
+    const wpsTdef = [0x00, 2, 0x00, 0x00, 0x40, 0x0b, 0x80, 0x16, ...tc80, ...tc80];
+    const ttpProps = sprmsBytes([
+      sprm7(0xf618, [0x03, 0x00, 0x00]), // spra7 固定 3 字节，不应破坏后续 sprm 对齐
+      sprm1(0x2416, 1),
+      sprm1(0x2417, 1),
+      sprm2(0x9407, 480),
+      sprmVar(0xd608, wpsTdef),
+      sprmVar(0xd605, [...brc, ...brc, ...brc, ...brc, ...brc, ...brc])
+    ]);
+    const spec: DocSpec = {
+      text,
+      chpx: [{ fcStart: vfc(0), fcEnd: vfc(7), grpprl: null }],
+      papx: [
+        { fcStart: vfc(0), fcEnd: vfc(2), sprms: cellProps, wps: true },
+        { fcStart: vfc(2), fcEnd: vfc(4), sprms: cellProps, wps: true },
+        { fcStart: vfc(4), fcEnd: vfc(5), sprms: ttpProps, wps: true },
+        { fcStart: vfc(5), fcEnd: vfc(7), sprms: null, wps: true }
+      ]
+    };
+    const doc = parseDoc(toArrayBuffer(assembleDoc(spec)), createCtx());
+    const table = doc.blocks[0] as DocTable;
+    expect(table.kind).toBe("table");
+    expect(table.colWidthsPx).toHaveLength(2);
+    expect(table.colWidthsPx[0]).toBeCloseTo(twipToPx(2880), 1);
+    expect(table.colWidthsPx[1]).toBeCloseTo(twipToPx(2880), 1);
+    expect(table.borders?.top?.widthPx).toBeGreaterThan(0);
+    expect(table.rows).toHaveLength(1);
+    expect(table.rows[0].heightPx).toBeCloseTo(twipToPx(480), 1);
+    const cells = table.rows[0].cells;
+    expect(cells).toHaveLength(2);
+    expect((cells[0].blocks[0] as DocParagraph).runs.map(r => r.text).join("")).toBe("甲");
+    expect((cells[1].blocks[0] as DocParagraph).runs.map(r => r.text).join("")).toBe("乙");
+    expect(cells[0].vAlign).toBe("center");
+    expect(cells[0].borders?.top?.widthPx).toBeGreaterThan(0);
+    expect(cells[0].borders?.left?.widthPx).toBeGreaterThan(0);
+    const tail = doc.blocks[1] as DocParagraph;
+    expect(tail.kind).toBe("paragraph");
+    expect(tail.runs.map(r => r.text).join("")).toBe("尾");
+  });
+
+  it("解析表格定位/对齐与默认单元格内边距 sprm", () => {
+    const text = "甲\u0007乙\u0007\u0007尾\r";
+    const cellProps = sprmsBytes([sprm1(0x2416, 1)]);
+    const tc80 = [0x80, 0x00, 0, 0, 4, 1, 0, 0, 4, 1, 0, 0, 4, 1, 0, 0, 4, 1, 0, 0];
+    const wpsTdef = [0x00, 2, 0x00, 0x00, 0x40, 0x0b, 0x80, 0x16, ...tc80, ...tc80];
+    const ttpProps = sprmsBytes([
+      sprm1(0x2416, 1),
+      sprm1(0x2417, 1),
+      sprm1(0x360d, 0x60), // pcVert=2 相对前段底部，pcHorz=1 相对左页边距
+      sprm2(0x940e, 0xfffc), // 水平居中
+      sprm2(0x940f, 294), // 纵向偏移 294 twips
+      sprmVar(0xd634, [0, 1, 0x05, 0x03, 0x00, 0x00]), // 上下内边距 0
+      sprmVar(0xd634, [0, 1, 0x0a, 0x03, 0x6c, 0x00]), // 左右内边距 108 twips
+      sprmVar(0xd608, wpsTdef)
+    ]);
+    const spec: DocSpec = {
+      text,
+      chpx: [{ fcStart: vfc(0), fcEnd: vfc(7), grpprl: null }],
+      papx: [
+        { fcStart: vfc(0), fcEnd: vfc(2), sprms: cellProps, wps: true },
+        { fcStart: vfc(2), fcEnd: vfc(4), sprms: cellProps, wps: true },
+        { fcStart: vfc(4), fcEnd: vfc(5), sprms: ttpProps, wps: true },
+        { fcStart: vfc(5), fcEnd: vfc(7), sprms: null, wps: true }
+      ]
+    };
+    const doc = parseDoc(toArrayBuffer(assembleDoc(spec)), createCtx());
+    const table = doc.blocks[0] as DocTable;
+    expect(table.kind).toBe("table");
+    expect(table.align).toBe("center");
+    expect(table.fixedLayout).toBe(true);
+    expect(table.spaceBeforePx).toBeCloseTo(twipToPx(294), 2);
+    const cell = table.rows[0].cells[0];
+    expect(cell.marginTopPx).toBe(0);
+    expect(cell.marginBottomPx).toBe(0);
+    expect(cell.marginLeftPx).toBeCloseTo(twipToPx(108), 2);
+    expect(cell.marginRightPx).toBeCloseTo(twipToPx(108), 2);
   });
 });
 

@@ -4,7 +4,7 @@ import { buildCfb } from "../../../../test-utils/cfb-writer";
 import { buildZip } from "../../../../test-utils/zip-builder";
 import { detectWord, parseDocument } from "../parse";
 import { parseDocx } from "../docx/parse";
-import { layoutDocument } from "../layout";
+import { layoutDocument, type LayoutTextBoxItem, type LayoutTextItem } from "../layout";
 import type { DocParagraph, DocTable, DocDocument } from "../model";
 
 function toArrayBuffer(u8: Uint8Array): ArrayBuffer {
@@ -401,6 +401,7 @@ describe("parseDocx：表格", () => {
     expect(table.colWidthsPx).toHaveLength(3);
     expect(table.colWidthsPx[0]).toBeCloseTo(twipToPx(3000), 1);
     expect(table.colWidthsPx[2]).toBeCloseTo(twipToPx(3360), 1);
+    expect(table.widthPx).toBeCloseTo(twipToPx(9360), 1);
     expect(table.rows).toHaveLength(2);
     expect(table.rows[0].heightPx).toBeCloseTo(twipToPx(480), 1);
     const c0 = table.rows[0].cells[0];
@@ -1656,5 +1657,203 @@ ${bodyXml}
     const run0 = ((doc.blocks[0] as DocParagraph).runs).find(r => r.text === "官网")!;
     expect(run0.underline).toBe(true);
     expect(run0.link).toBe("https://example.com/");
+  });
+});
+
+describe("parseDocx：中文编号、DrawingML 线条与自适应页脚文本框", () => {
+  const WPS_NS = 'xmlns:wps="http://schemas.microsoft.com/office/word/2010/wordprocessingShape"';
+
+  function parseCustomDocx(bodyXml: string, extraParts: Record<string, string | Uint8Array> = {}): DocDocument {
+    const document = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:document ${NS} ${WPS_NS}><w:body>
+${bodyXml}
+  <w:sectPr>
+    <w:footerReference w:type="default" r:id="rId4"/>
+    <w:pgSz w:w="12240" w:h="15840"/>
+    <w:pgMar w:top="1440" w:right="1440" w:bottom="1440" w:left="1440" w:header="720" w:footer="720" w:gutter="0"/>
+  </w:sectPr>
+</w:body></w:document>`;
+    const files: Record<string, string | Uint8Array> = {
+      ...makeDocxFiles(),
+      "word/document.xml": document,
+      ...extraParts
+    };
+    const zip = new ZipArchive(toArrayBuffer(buildZip(files)), DEFAULT_LIMITS);
+    return parseDocx(zip, createCtx());
+  }
+
+  it("japaneseCounting 编号格式输出中文数字", () => {
+    const numbering = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:numbering ${W}>
+  <w:abstractNum w:abstractNumId="0">
+    <w:lvl w:ilvl="0"><w:start w:val="1"/><w:numFmt w:val="japaneseCounting"/><w:lvlText w:val="%1、"/></w:lvl>
+  </w:abstractNum>
+  <w:num w:numId="1"><w:abstractNumId w:val="0"/></w:num>
+</w:numbering>`;
+    const doc = parseCustomDocx(
+      `<w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>登录</w:t></w:r></w:p>
+  <w:p><w:pPr><w:numPr><w:ilvl w:val="0"/><w:numId w:val="1"/></w:numPr></w:pPr><w:r><w:t>通知</w:t></w:r></w:p>`,
+      { "word/numbering.xml": numbering }
+    );
+    expect((doc.blocks[0] as DocParagraph).list?.number).toBe("一、");
+    expect((doc.blocks[1] as DocParagraph).list?.number).toBe("二、");
+  });
+
+  it("DrawingML 直线形状解析为 vline（位置、长度、颜色与线宽）", () => {
+    const doc = parseCustomDocx(`
+  <w:p>
+    <w:r><w:t>竖线</w:t></w:r>
+    <w:r>
+      <w:drawing>
+        <wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="251661312" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">
+          <wp:positionH relativeFrom="page"><wp:posOffset>382270</wp:posOffset></wp:positionH>
+          <wp:positionV relativeFrom="paragraph"><wp:posOffset>212725</wp:posOffset></wp:positionV>
+          <wp:extent cx="0" cy="342900"/>
+          <wp:wrapNone/>
+          <wp:docPr id="7" name="直线 7"/>
+          <a:graphic>
+            <a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+              <wps:wsp>
+                <wps:cNvCnPr/>
+                <wps:spPr>
+                  <a:xfrm><a:off x="0" y="0"/><a:ext cx="0" cy="342900"/></a:xfrm>
+                  <a:prstGeom prst="line"><a:avLst/></a:prstGeom>
+                  <a:ln w="28588"><a:solidFill><a:srgbClr val="58D59D"/></a:solidFill></a:ln>
+                </wps:spPr>
+                <wps:bodyPr/>
+              </wps:wsp>
+            </a:graphicData>
+          </a:graphic>
+        </wp:anchor>
+      </w:drawing>
+    </w:r>
+  </w:p>`);
+    const p = doc.blocks[0] as DocParagraph;
+    const vline = p.runs.find(r => r.vline)?.vline;
+    expect(vline).toBeDefined();
+    expect(vline!.color).toBe("#58d59d");
+    expect(vline!.widthPx).toBeCloseTo(3, 1);
+    expect(vline!.x1Px).toBeCloseTo(0, 1);
+    expect(vline!.x2Px).toBeCloseTo(0, 1);
+    expect(vline!.y2Px).toBeCloseTo(36, 1);
+    expect(vline!.float.relativeH).toBe("page");
+    expect(vline!.float.relativeV).toBe("paragraph");
+    expect(vline!.float.xPx).toBeCloseTo(40.13, 1);
+    expect(vline!.float.yPx).toBeCloseTo(22.33, 1);
+  });
+
+  it("页脚锚定文本框：解析 spAutoFit 与 PAGE 域，布局后显示当前页码并预留底部空间", () => {
+    const footer = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:ftr ${W} ${NS} ${WPS_NS}>
+  <w:p>
+    <w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+    <w:r>
+      <w:rPr><w:sz w:val="18"/></w:rPr>
+      <w:drawing>
+        <wp:anchor distT="0" distB="0" distL="0" distR="0" simplePos="0" relativeHeight="251659264" behindDoc="0" locked="0" layoutInCell="1" allowOverlap="1">
+          <wp:positionH relativeFrom="margin"><wp:align>center</wp:align></wp:positionH>
+          <wp:positionV relativeFrom="paragraph"><wp:posOffset>0</wp:posOffset></wp:positionV>
+          <wp:extent cx="1828800" cy="1828800"/>
+          <wp:wrapNone/>
+          <wp:docPr id="9" name="文本框 9"/>
+          <a:graphic>
+            <a:graphicData uri="http://schemas.microsoft.com/office/word/2010/wordprocessingShape">
+              <wps:wsp>
+                <wps:cNvSpPr txBox="1"/>
+                <wps:spPr>
+                  <a:xfrm><a:off x="0" y="0"/><a:ext cx="1828800" cy="1828800"/></a:xfrm>
+                  <a:prstGeom prst="rect"><a:avLst/></a:prstGeom>
+                </wps:spPr>
+                <wps:txbx>
+                  <w:txbxContent>
+                    <w:p>
+                      <w:pPr><w:spacing w:before="0" w:after="0" w:line="240" w:lineRule="auto"/></w:pPr>
+                      <w:r><w:rPr><w:sz w:val="18"/></w:rPr><w:fldChar w:fldCharType="begin"/></w:r>
+                      <w:r><w:instrText xml:space="preserve"> PAGE </w:instrText></w:r>
+                      <w:r><w:fldChar w:fldCharType="separate"/></w:r>
+                      <w:r><w:rPr><w:sz w:val="18"/></w:rPr><w:t>1</w:t></w:r>
+                      <w:r><w:fldChar w:fldCharType="end"/></w:r>
+                    </w:p>
+                  </w:txbxContent>
+                </wps:txbx>
+                <wps:bodyPr><a:spAutoFit/></wps:bodyPr>
+              </wps:wsp>
+            </a:graphicData>
+          </a:graphic>
+        </wp:anchor>
+      </w:drawing>
+    </w:r>
+  </w:p>
+</w:ftr>`;
+    const doc = parseCustomDocx(`<w:p><w:r><w:t>正文</w:t></w:r></w:p>`, { "word/footer1.xml": footer });
+    const fp = doc.footer!.blocks[0] as DocParagraph;
+    const tb = fp.runs.find(r => r.textbox)?.textbox;
+    expect(tb?.autoFit).toBe(true);
+    expect(tb?.float?.relativeH).toBe("margin");
+    expect(tb?.float?.alignH).toBe("center");
+    expect(tb?.float?.relativeV).toBe("paragraph");
+    const inner = tb!.blocks[0] as DocParagraph;
+    expect(inner.runs.some(r => r.pageField === "PAGE")).toBe(true);
+
+    const res = layoutDocument(doc);
+    const box = res.pages[0].items.find((it): it is LayoutTextBoxItem => it.kind === "textbox");
+    expect(box).toBeDefined();
+    const boxText = box!.items
+      .filter((it): it is LayoutTextItem => it.kind === "text")
+      .map(it => it.text)
+      .join("");
+    expect(boxText).toBe("1");
+    expect(box!.w).toBeLessThan(50);
+    const contentCenter = (doc.marginLeftPx + (doc.pageWidthPx - doc.marginRightPx)) / 2;
+    expect(box!.x + box!.w / 2).toBeCloseTo(contentCenter, 1);
+    expect(box!.y + box!.h).toBeCloseTo(doc.pageHeightPx - doc.footer!.distancePx!, 1);
+    expect(res.pages[0].contentBottomPx).toBeLessThanOrEqual(box!.y + 0.5);
+  });
+
+  it("标题样式默认开启 keepNext（styles.xml 未写也生效），显式关闭时尊重原值", () => {
+    const styles = `<?xml version="1.0" encoding="UTF-8" standalone="yes"?>
+<w:styles ${W}>
+  <w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>
+  <w:style w:type="paragraph" w:styleId="H1"><w:name w:val="heading 1"/><w:basedOn w:val="Normal"/>
+    <w:pPr><w:keepLines/></w:pPr><w:rPr><w:sz w:val="48"/></w:rPr>
+  </w:style>
+  <w:style w:type="paragraph" w:styleId="H2"><w:name w:val="heading 2"/><w:basedOn w:val="Normal"/>
+    <w:pPr><w:keepNext w:val="0"/></w:pPr>
+  </w:style>
+</w:styles>`;
+    const doc = parseCustomDocx(
+      `<w:p><w:pPr><w:pStyle w:val="H1"/></w:pPr><w:r><w:t>标题</w:t></w:r></w:p>
+  <w:p><w:pPr><w:pStyle w:val="H2"/></w:pPr><w:r><w:t>二级</w:t></w:r></w:p>
+  <w:p><w:r><w:t>正文</w:t></w:r></w:p>`,
+      { "word/styles.xml": styles }
+    );
+    const h1 = doc.blocks[0] as DocParagraph;
+    const h2 = doc.blocks[1] as DocParagraph;
+    const body = doc.blocks[2] as DocParagraph;
+    expect(h1.keepNext).toBe(true);
+    expect(h1.keepLines).toBe(true);
+    expect(h2.keepNext).toBeUndefined();
+    expect(body.keepNext).toBeUndefined();
+  });
+
+  it("段落标记字号：取 pPr/rPr 显式 sz，缺省继承样式默认字号", () => {
+    const doc = parseCustomDocx(`
+  <w:p>
+    <w:pPr><w:pStyle w:val="Heading1"/><w:rPr><w:sz w:val="27"/></w:rPr></w:pPr>
+    <w:r><w:rPr><w:sz w:val="19"/></w:rPr><w:t>返回数据</w:t></w:r>
+  </w:p>
+  <w:p>
+    <w:pPr><w:pStyle w:val="Heading1"/></w:pPr>
+    <w:r><w:t>继承样式字号</w:t></w:r>
+  </w:p>
+  <w:p><w:r><w:t>普通正文</w:t></w:r></w:p>`);
+    const explicit = doc.blocks[0] as DocParagraph;
+    expect(explicit.defaultSizePt).toBeCloseTo(9.5, 3);
+    expect(explicit.markSizePt).toBeCloseTo(13.5, 3);
+    const inherited = doc.blocks[1] as DocParagraph;
+    expect(inherited.markSizePt).toBeCloseTo(18, 3);
+    const plain = doc.blocks[2] as DocParagraph;
+    // 默认样式无 rPr sz 时不额外设置段落标记字号（沿用正文行高）
+    expect(plain.markSizePt).toBeUndefined();
   });
 });

@@ -1020,9 +1020,9 @@ describe("parseDoc：PlcfSed 与 SEPX 分节分栏", () => {
       sprm2(0x500b, 1), // 2 列
       sprm2(0x900c, 360), // 间距 360 twips
       sprm1(0x3005, 0), // 不等宽
-      sprmVar(0xf203, [0, 0x70, 0x17]), // 6000 twips
-      sprmVar(0xf203, [1, 0x60, 0x09]), // 2400 twips
-      sprmVar(0xf204, [0, 0x68, 0x01]) // 360 twips
+      sprm4(0xf203, [0, 0x70, 0x17]), // 6000 twips
+      sprm4(0xf203, [1, 0x60, 0x09]), // 2400 twips
+      sprm4(0xf204, [0, 0x68, 0x01]) // 360 twips
     );
     const fc1 = r.addSepx(sep1);
     const fc2 = r.addSepx(sep2);

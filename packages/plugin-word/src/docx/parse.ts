@@ -109,6 +109,8 @@ interface ParaProps {
   borderBottom?: DocBorder;
   shading?: string;
   pageBreakBefore?: boolean;
+  keepNext?: boolean;
+  keepLines?: boolean;
   numId?: string;
   ilvl?: number;
   tabs?: DocTabStop[];
@@ -117,6 +119,7 @@ interface ParaProps {
 
 interface StyleDef {
   type: string;
+  name?: string;
   basedOn?: string;
   run: RunProps;
   para: ParaProps;
@@ -530,6 +533,10 @@ function parsePPr(pPr: XmlElement | undefined, theme: Record<string, string>): P
   }
   const pbb = parseOnOff(pPr.find("pageBreakBefore"));
   if (pbb !== undefined) out.pageBreakBefore = pbb;
+  const keepNext = parseOnOff(pPr.find("keepNext"));
+  if (keepNext !== undefined) out.keepNext = keepNext;
+  const keepLines = parseOnOff(pPr.find("keepLines"));
+  if (keepLines !== undefined) out.keepLines = keepLines;
   const numPr = pPr.find("numPr");
   if (numPr) {
     const numId = numPr.find("numId")?.attrLocal("val");
@@ -619,6 +626,7 @@ function parseStyles(xml: XmlElement | undefined, theme: Record<string, string>)
     if (type === "paragraph" && (dflt === "1" || dflt === "true") && defaultParaId === undefined) defaultParaId = id;
     const def: StyleDef = {
       type,
+      name: s.find("name")?.attrLocal("val")?.trim(),
       basedOn: s.find("basedOn")?.attrLocal("val"),
       run: type === "table" ? {} : parseRPr(s.find("rPr"), theme),
       para: type === "table" ? {} : parsePPr(s.find("pPr"), theme)
@@ -644,11 +652,17 @@ function parseStyles(xml: XmlElement | undefined, theme: Record<string, string>)
     if (stack.has(id)) return raw;
     stack.add(id);
     const parent = raw.basedOn ? resolvePara(raw.basedOn, stack) : undefined;
+    const mergedPara = mergeProps(parent?.para ?? {}, raw.para);
+    // 内置标题样式默认“与下段同页”（Word/WPS 不在 styles.xml 中写出 keepNext）
+    if (raw.name && /^(?:heading|标题)\s*[1-9]/i.test(raw.name) && mergedPara.keepNext === undefined) {
+      mergedPara.keepNext = true;
+    }
     const merged: StyleDef = {
       type: raw.type,
+      name: raw.name,
       basedOn: raw.basedOn,
       run: mergeProps(parent?.run ?? {}, raw.run),
-      para: mergeProps(parent?.para ?? {}, raw.para)
+      para: mergedPara
     };
     resolvedPara.set(id, merged);
     return merged;
@@ -1047,6 +1061,8 @@ class DocxParser {
     if (paraBase.borderBottom && paraBase.borderBottom.widthPx > 0) out.borderBottom = paraBase.borderBottom;
     if (paraBase.shading) out.shading = paraBase.shading;
     if (paraBase.pageBreakBefore) out.pageBreakBefore = true;
+    if (paraBase.keepNext) out.keepNext = true;
+    if (paraBase.keepLines) out.keepLines = true;
     if (paraBase.tabs?.length) out.tabs = paraBase.tabs;
     if (paraBase.frame) out.frame = paraBase.frame;
 
@@ -1140,6 +1156,10 @@ class DocxParser {
     const textRuns = out.runs.filter(r => r.text.length > 0);
     // defaultSizePt 表示段落内正文字号（影响空行/行高估算），无正文 run 时回退样式默认
     out.defaultSizePt = textRuns.length > 0 ? Math.max(...textRuns.map(r => r.sizePt ?? sizePt)) : sizePt;
+    // 段落标记字号（pPr/rPr 显式 sz，或样式默认 run 字号）参与末行行高
+    const markExplicitSize = parseRPr(pPrEl?.find("rPr"), sc.theme).sizePt;
+    const markSizePt = markExplicitSize ?? style?.run.sizePt;
+    if (markSizePt !== undefined) out.markSizePt = markSizePt;
     out.defaultColor = color;
     this.fields = savedFields;
     return out;
@@ -1653,6 +1673,7 @@ class DocxParser {
     }
     const bodyPr = findDeep(holder, new Set(["bodyPr"]));
     if (bodyPr) {
+      if (bodyPr.find("spAutoFit")) tb.autoFit = true;
       const anc = bodyPr.attrLocal("anchor");
       if (anc === "t") tb.vAlign = "top";
       else if (anc === "ctr") tb.vAlign = "center";
@@ -1717,6 +1738,52 @@ class DocxParser {
     if (txbx) {
       const tb = this.parseTextBoxNode(holder, w, h, float);
       if (tb) return { text: "", textbox: tb };
+    }
+    // DrawingML 直线形状（wps:wsp a:prstGeom prst="line"）
+    const prstGeom = findDeep(holder, new Set(["prstGeom"]));
+    const prst = prstGeom?.attrLocal("prst");
+    if (prst === "line" || prst === "straightConnector1") {
+      const spPr = findDeep(holder, new Set(["spPr"]));
+      const ln = spPr?.find("ln");
+      const xfrm = spPr?.find("xfrm");
+      const off = xfrm?.find("off");
+      const ext = xfrm?.find("ext");
+      const offX = numOpt(off?.attrLocal("x")) ?? 0;
+      const offY = numOpt(off?.attrLocal("y")) ?? 0;
+      const extCx = numOpt(ext?.attrLocal("cx")) ?? numOpt(extent?.attrLocal("cx")) ?? 0;
+      const extCy = numOpt(ext?.attrLocal("cy")) ?? numOpt(extent?.attrLocal("cy")) ?? 0;
+      let x1Px = emuToPx(offX);
+      let y1Px = emuToPx(offY);
+      let x2Px = emuToPx(offX + extCx);
+      let y2Px = emuToPx(offY + extCy);
+      const flipH = xfrm?.attrLocal("flipH");
+      const flipV = xfrm?.attrLocal("flipV");
+      if (flipH === "1" || flipH === "true") {
+        const t = x1Px;
+        x1Px = x2Px;
+        x2Px = t;
+      }
+      if (flipV === "1" || flipV === "true") {
+        const t = y1Px;
+        y1Px = y2Px;
+        y2Px = t;
+      }
+      const lnW = numOpt(ln?.attrLocal("w"));
+      const lineFloat: DocFloat = float ?? {
+        relativeH: "column",
+        relativeV: "paragraph",
+        wrap: "none"
+      };
+      const vline: DocVLine = {
+        x1Px,
+        y1Px,
+        x2Px,
+        y2Px,
+        color: this.parseDrawingColor(ln?.find("solidFill")) ?? "#000000",
+        widthPx: Math.max(0.5, lnW !== undefined ? emuToPx(lnW) : 1),
+        float: lineFloat
+      };
+      return { text: "", vline };
     }
     if (uri.includes("ole") || uri.includes("package") || uri.includes("ms-office")) {
       // OLE 对象优先使用内嵌预览图（p:oleObj/p:pic → a:blip 的 r:embed / r:link）
@@ -2022,6 +2089,11 @@ class DocxParser {
 
     const table: DocTable = { kind: "table", colWidthsPx: grid, rows };
     if (tblLayoutType === "fixed") table.fixedLayout = true;
+    const tblWEl = tblPr?.find("tblW");
+    if (tblWEl && (tblWEl.attrLocal("type") ?? "dxa") === "dxa") {
+      const w = twipToPx(parseNum(tblWEl.attrLocal("w"), 0));
+      if (w > 0) table.widthPx = w;
+    }
     const jc = tblPr?.find("jc")?.attrLocal("val");
     if (jc) {
       const a = mapJc(jc);
