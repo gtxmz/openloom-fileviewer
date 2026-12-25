@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-element",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "OpenLoom FileViewer Web Component：<openloom-fileviewer> 自定义元素，按格式懒加载对应插件包",
   "type": "module",
   "license": "Apache-2.0",

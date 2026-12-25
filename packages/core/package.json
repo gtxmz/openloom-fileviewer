@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-core",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "OpenLoom FileViewer 主库：输入读取、格式嗅探、ZIP/CFB 解包、XML 解析、Worker 调度、排版与渲染原语、插件注册",
   "type": "module",
   "license": "Apache-2.0",

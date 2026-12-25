@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-cad",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "OpenLoom FileViewer CAD 图纸插件：DXF/DWG 只读矢量解析与 Canvas 交互查看",
   "type": "module",
   "license": "Apache-2.0",

@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-binary",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "OpenLoom FileViewer 二进制插件：可执行文件与字节码头信息查看",
   "type": "module",
   "license": "Apache-2.0",

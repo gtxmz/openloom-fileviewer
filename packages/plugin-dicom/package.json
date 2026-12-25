@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-dicom",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "OpenLoom FileViewer 医疗影像插件：医疗数位影像只读预览",
   "type": "module",
   "license": "Apache-2.0",

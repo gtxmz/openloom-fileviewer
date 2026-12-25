@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-visio",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "OpenLoom FileViewer Visio 插件：VSDX 族绘图文档只读预览（自研 ShapeSheet 解析与 Canvas 渲染）",
   "type": "module",
   "license": "Apache-2.0",

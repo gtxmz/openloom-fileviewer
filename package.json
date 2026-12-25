@@ -1,7 +1,7 @@
 {
   "name": "@open-loom.com/fileviewer",
   "private": false,
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "OpenLoom FileViewer —— 浏览器端多格式文件只读预览库（主库 + 格式插件）",
   "type": "module",
   "license": "Apache-2.0",

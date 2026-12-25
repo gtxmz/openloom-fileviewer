@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-full",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "OpenLoom FileViewer 聚合包：一次安装即含 element、core 与全部 21 个格式插件包",
   "type": "module",
   "license": "Apache-2.0",

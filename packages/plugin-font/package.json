@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-font",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "OpenLoom FileViewer 字体插件：字体文件信息与字符预览",
   "type": "module",
   "license": "Apache-2.0",

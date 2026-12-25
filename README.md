@@ -8,7 +8,7 @@
 
 - 许可证：Apache-2.0
 - **依赖极少、核心全自研**：运行时依赖仅 2 个解压库——[`fflate`](https://github.com/101arrowz/fflate)（ZIP/GZIP 解压；图表与字体插件的压缩内容解压）与 [`node-unrar-js`](https://github.com/YuJianrong/node-unrar.js)（RAR 解压，仅压缩包插件使用，内联编译自官方 unRAR 6.1.7 的 WASM；7z 解码内核同为内联 WASM，取自公有领域 LZMA SDK 26.06 的只读解压子集，未压缩约 26.5 KB，未引入 7z npm 包）；未引入 pdf.js、SheetJS、JSZip、mammoth、sql.js 等第三方解析库。CFB（OLE2）读取、XML 解析、TAR 解析、7z 容器解析、PDF、Office（xlsx / xlsb / xls / pptx / ppt / docx / doc / rtf）、OFD / XPS / EPUB、Visio VSDX、CAD（DXF / DWG R13–R2018）、DICOM、SQLite、TIFF / EMF / WMF / PICT、PSD / TGA、字体、图表 / BPMN / 思维导图、3D 模型等解析器，以及排版、分页与各格式渲染器全部自研（PNG / JPEG / GIF / BMP / WebP / SVG / AVIF 等常见图片与音视频使用浏览器原生解码 / 播放）
-- **性能优势**：解析在 Web Worker 中完成、渲染在主线程，不阻塞页面；按格式动态导入插件包与对应 Worker；表格虚拟滚动并复用单元格节点，文本超过 2000 行或 20 万字符启用虚拟滚动（行偏移用 `Uint32Array` 紧凑存储），多页文档统一连续滚动并按视口按需创建 DOM / Canvas；CAD 采用单画布 WebGL 绘制，视口裁剪 + 按颜色 / 线宽 / 虚线合批；解析前先做魔数与限额校验，超大或异常文件快速失败；core 直接打开大文件容器文档可自动启用稀疏模式（见下条）
+- **性能优势**：解析在 Web Worker 中完成、渲染在主线程，不阻塞页面；按格式动态导入插件包与对应 Worker；表格虚拟滚动并复用单元格节点，文本超过 2000 行或 20 万字符启用虚拟滚动（行偏移用 `Uint32Array` 紧凑存储），多页文档统一连续滚动并按视口按需创建 DOM / Canvas（空闲时按「前 2 后 1」预渲染相邻页）；CAD 采用单画布 WebGL 绘制，视口裁剪 + 按颜色 / 线宽 / 虚线合批；EMF / WMF 大位图直接传递原始字节、PPT 位图经 `createImageBitmap` 异步解码并在超限时降采样；解析前先做魔数与限额校验，超大或异常文件快速失败；core 直接打开大文件容器文档可自动启用稀疏模式（见下条）
 - **大文件按需区间读取（稀疏模式）**：core 直接打开超过 10MB 的 GET URL 或本地 File / Blob 的 ZIP 容器文档时，先读取 64KB 头部、ZIP 中央目录与 XML 元数据，图片 / 音视频等大媒体条目延迟到渲染时再按需拉取，不必等整包下载即可开始解析与渲染；本地大文件通过 Blob 分片读取，无需后端配合；远端接口只需支持标准 HTTP Range（`206` + `Content-Range` + 强 `ETag`），Spring Boot / Solon 后端示例见下文「[大文件按需区间读取（稀疏模式）](#大文件按需区间读取稀疏模式)」
 - 设计目标：只渲染不编辑；首屏快、大文件不卡顿；未覆盖/损坏元素占位并通过 `warn` 事件可观测
 - 加载与翻页：打开文件从读取数据开始显示旋转加载遮罩直至渲染完成（core `loading: false` 可关闭）；分页渲染时按需显示页面级加载提示；多页文档（Word / PDF / PPT / OFD / XPS / ODP / 多页图表）统一采用连续滚动视图，纵向原生滚动翻页；PDF / Word / PPT / OFD / XPS 工具栏支持输入页码跳转到指定页
@@ -22,13 +22,13 @@
 
 | 格式 | 插件包 | 状态 |
 |---|---|---|
-| xlsx / xlsm / xltx / xltm | `@open-loom.com/fileviewer-plugin-excel` | ✅ 已实现（工作簿模型 + 公式引擎求值 + 虚拟滚动表格渲染；图片支持 PNG/JPEG/GIF/BMP/WebP/SVG/TIFF/EMF/WMF/PICT，含 `mc:AlternateContent` 与 OLE 预览图；条件格式图标集为内联 SVG、标准 8×8 图案填充、3D 柱形/饼图/折线/面积图表；宏与模板变体在含宏/模板时仅影响保存能力，预览同 xlsx） |
+| xlsx / xlsm / xltx / xltm | `@open-loom.com/fileviewer-plugin-excel` | ✅ 已实现（工作簿模型 + 公式引擎求值 + 虚拟滚动表格渲染；图片支持 PNG/JPEG/GIF/BMP/WebP/SVG/TIFF/EMF/WMF/PICT，含 `mc:AlternateContent` 与 OLE 预览图；条件格式图标集为内联 SVG、标准 8×8 图案填充、3D 柱形/饼图/折线/面积图表；支持单元格选区（单击 / 拖动 / Shift / 合并区域，冻结窗格下按边界拆块）、TSV / HTML / PNG 多格式复制（逐级降级）与列宽行高调整（表头边界拖拽实时调整、Esc 取消、右键批量设置）；宏与模板变体在含宏/模板时仅影响保存能力，预览同 xlsx） |
 | xls（BIFF8 / BIFF5） | `@open-loom.com/fileviewer-plugin-excel` | ✅ 已实现（公式求值、共享公式、条件格式、数据验证、批注、图片与 OLE 预览（BLIP 类型精确映射，含 EMF/WMF/PICT/DIB/TIFF）、图表） |
 | xlsb | `@open-loom.com/fileviewer-plugin-excel` | ✅ 已实现（自研 BIFF12 二进制记录流解析：共享字符串与富文本、样式（数字格式/字体/纯色与图案/渐变填充/边框/对齐）、公式（普通/共享/数组、ptg 解码、跨表与外部表引用、定义名称、1904 日期系统，共用公式引擎求值）、布局（行高列宽/隐藏行列/冻结窗格/合并单元格）、条件格式（8 种比较/表达式/文本/空值/错误/时间段/均值/重复唯一/前 N/色阶/数据条/图标集）与差分样式、数据验证（列表/区间/操作符/提示与错误）、批注；不解析内嵌图片/图表/OLE 绘图、不解密加密文件） |
 | csv | `@open-loom.com/fileviewer-plugin-excel` | ✅ 已实现（自动识别逗号 / 制表符 / 分号 / 竖线分隔符，RFC 4180 引号字段与字段内换行，UTF-8 BOM / UTF-16 / GBK 解码，数值识别保留原文，单趟解析仅物化前 200000 行，接入虚拟滚动表格渲染器并复用单元格节点） |
 | pptx / pptm / potm / potx / ppsx | `@open-loom.com/fileviewer-plugin-ppt` | ✅ 已实现（画布渲染，连续滚动多页、缩放，文本/全量几何与渐变/图片/表格/组合变换；竖排文本 vert/vert270、形状与文字外阴影/内阴影/光晕、12 个动作按钮精确路径；图表与 SmartArt 真实绘制；OLE 预览图、视频/音频 poster 静态封面与图标；识别隐藏页 `p:sld show="0"`，支持 `hideHiddenPages` 过滤） |
 | ppt（PowerPoint 97 二进制） / pps | `@open-loom.com/fileviewer-plugin-ppt` | ✅ 已实现（记录流、文字样式与母版继承、预设几何/渐变/虚线、组合变换、文本阴影与浮雕 2D 近似、BSE 图片映射（EMF/WMF/PICT/DIB/TIFF/OLE 预览）；识别 `SSSlideInfoAtom` 隐藏页标记，支持 `hideHiddenPages` 过滤） |
-| docx / docm / dotx / dotm | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（样式继承/列表/表格合并与逐格边框/两端对齐拉伸/图片与浮动绕排/文本框/多节与分栏/页眉页脚/脚注尾注/图表与 SmartArt，分页 DOM 渲染（支持双击页间间隙隐藏 / 显示页边距空白；已填充页面灰度抗锯齿消除 Windows ClearType 文字边缘彩边）；EMF/WMF/TIFF/SVG 图片与 `w:object`/drawing OLE 预览图） |
+| docx / docm / dotx / dotm | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（样式继承/列表/表格合并与逐格边框/两端对齐拉伸/图片与浮动绕排/文本框/多节与分栏/页眉页脚/脚注尾注/图表与 SmartArt，分页 DOM 渲染（支持双击页间间隙隐藏 / 显示页边距空白；已填充页面灰度抗锯齿消除 Windows ClearType 文字边缘彩边）；修订最终视图（过滤 `w:del` 与已删除表格行、合并被删除段落标记的段落）、段落四边框、表格单元格上下边距、`docGrid` 文档网格对齐与单元格内锚定浮动图片 / 文本框；EMF/WMF/TIFF/SVG 图片与 `w:object`/drawing OLE 预览图） |
 | doc（Word 97 二进制） | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（样式与字体表/9 级列表/合并与逐格边框表格/段落四边框与底纹/两端对齐拉伸/图片与 OLE 预览/脚注尾注/页眉页脚/多节与分栏，分页 DOM 渲染（支持双击页间间隙隐藏 / 显示页边距空白）；PICF 支持 PNG/JPEG/GIF/BMP/TIFF/EMF/WMF） |
 | rtf | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（字体表 / 颜色表 / 段落格式与页面设置 / 字符格式与 Unicode 转义 / 基础表格，按 ansicpg 与 `\'hh` 字节解码；内嵌图片与对象跳过并告警，复用分页 DOM 渲染器并支持双击页间间隙隐藏 / 显示页边距空白） |
 | pdf / ai | `@open-loom.com/fileviewer-plugin-pdf` | ✅ 已实现（自研 PDF 解析器 + Canvas 渲染器：交叉引用修复、对象流、内容流指令、矢量路径与填充描边、裁剪、轴向/径向渐变、图像 XObject / SMask / 内联图像、表单 XObject、字体与 ToUnicode 文本；连续滚动多页 / 缩放，旋转页面与透明混合；`.ai` 仅支持 PDF 兼容格式，老版非 PDF 兼容 AI 会报解析失败） |
@@ -38,7 +38,7 @@
 | eml | `@open-loom.com/fileviewer-plugin-email` | ✅ 已实现（MIME 解析、主题/收发件人/时间展示、纯文本与 HTML 正文（禁用脚本与外链，内嵌 cid 图片 ≤2MB 转 data URL）、附件列表（单件 >20MB 或合计 >50MB 丢弃数据并告警）、RFC 2047 编码词解码） |
 | ipynb | `@open-loom.com/fileviewer-plugin-notebook` | ✅ 已实现（单元格 Markdown / 代码 / 原始内容渲染、按文档语言高亮（最多 5000 行）、stream / text / error / image 输出（text/html 降级纯文本）、单 cell 与总输出 20MB 限额） |
 | mp3 / wav / ogg / oga / opus / flac / m4a / aac / weba / mp4 / m4v / webm / mov / ogv | `@open-loom.com/fileviewer-plugin-media` | ✅ 已实现（浏览器原生 `<audio>` / `<video>` 播放器，不自动播放，隐藏下载按钮（`controlslist="nodownload"`）；编码是否可播放取决于浏览器原生支持，失败告警 `media.decode` 并显示可读提示） |
-| ofd | `@open-loom.com/fileviewer-plugin-ofd` | ✅ 已实现（自研 OFD 解析与 Canvas 渲染：页面/文本/矢量路径/图片，mm→px 按 96dpi 换算；连续滚动多页、缩放与 Ctrl+滚轮；CTM 近似平移缩放并告警，不支持模板页/嵌入字体/渐变/裁剪） |
+| ofd | `@open-loom.com/fileviewer-plugin-ofd` | ✅ 已实现（自研 OFD 解析与 Canvas 渲染：页面/文本/矢量路径/图片，按文档物理尺寸自适应 mm/pt/px 坐标单位，兼容 WPS 等生成器的页级 PhysicalBox、DrawParam 默认填充描边、TextCode 直接文本与 UTF-16BE 十六进制、文本 Boundary 页面坐标与图片整页 Boundary + CTM 写法；连续滚动多页、缩放与 Ctrl+滚轮；CTM 近似平移缩放并告警，不支持模板页/嵌入字体/渐变/裁剪） |
 | xps / oxps | `@open-loom.com/fileviewer-plugin-xps` | ✅ 已实现（自研 XPS / OpenXPS 解析与 Canvas 渲染：WPF 路径 mini-language、MatrixTransform、文本按系统字体近似；连续滚动多页、缩放 30%–400%；忽略图像与复杂变换并告警） |
 | sqlite / sqlite3 / db / s3db | `@open-loom.com/fileviewer-plugin-sqlite` | ✅ 已实现（纯 JS 只读解析：表列表与数据浏览，UTF-8 / UTF-16 文本、溢出页、INTEGER PRIMARY KEY 补值；每页 500 行分页浏览、每表最多读取 5000 行、单元格超 2000 字符截断；不支持视图/索引/触发器，WITHOUT ROWID 表跳过并告警） |
 | odt / ods / odp | `@open-loom.com/fileviewer-plugin-odf` | ✅ 已实现（自研解析 content.xml / meta.xml：文字文档纸质排版、电子表格网格、演示文稿幻灯片卡片；按 mimetype 识别，缺失时按扩展名推断并告警；ODP 识别 drawing-page 样式 `presentation:visibility="hidden"` 隐藏页，支持 `hideHiddenPages` 过滤） |
@@ -48,7 +48,7 @@
 | drawio / dio / xmind / excalidraw / bpmn | `@open-loom.com/fileviewer-plugin-diagram` | ✅ 已实现（drawio 含压缩与 base64、xmind（content.json / content.xml）、excalidraw 与 BPMN 2.0 解析 + Canvas 绘制，连续滚动多页与缩放；BPMN 基于 BPMNDI 坐标绘制池/泳道、事件/任务/网关/子流程/注释/数据对象/分组与连线，无 DI 坐标时告警跳过；单页 2000 元素截断，椭圆矩形近似并告警） |
 | obj / stl / gltf / glb | `@open-loom.com/fileviewer-plugin-mesh` | ✅ 已实现（OBJ / 二进制与 ASCII STL / glTF（data URI）/ GLB 几何解析 + WebGL1 交互渲染：拖拽旋转、缩放、双击复位；不支持外链缓冲与节点变换并告警，顶点超 65535 无 32 位索引扩展时降级提示） |
 | dcm / dicom | `@open-loom.com/fileviewer-plugin-dicom` | ✅ 已实现（DICOM 标签元数据与像素只读预览：Explicit/Implicit VR LE/BE、Deflated 解压、RLE Lossless 与封装 JPEG Baseline 8 位像素，Canvas 灰度/彩色渲染、帧切换与窗宽窗位调节；JPEG 2000 等未支持传输语法仅保留元数据并经 `dicom.transfer` 告警，最多 256 帧） |
-| vsdx / vsdm / vssx / vssm / vstx / vstm（旧版 vsd / vss / vst 仅识别并提示另存） | `@open-loom.com/fileviewer-plugin-visio` | ✅ 已实现（自研 VSDX 解析与 Canvas 渲染：ShapeSheet 公式求值与样式表继承、母版/实例继承与缩放、几何节全部行类型（直线/弧线/椭圆/椭圆弧/贝塞尔/Polyline/NURBS 求值/样条）、1D 连接线与 Connects glue、富文本排版与文本块背景色、主题色、渐变/虚线/箭头样式/阴影、嵌入图片（含 EMF/WMF/PICT/TIFF/BMP）与 OLE 预览图提取、背景页与图层可见性；旧版二进制 .vsd 族仅识别并提示另存为 .vsdx） |
+| vsdx / vsdm / vssx / vssm / vstx / vstm（旧版 vsd / vss / vst 仅识别并提示另存） | `@open-loom.com/fileviewer-plugin-visio` | ✅ 已实现（自研 VSDX 解析与 Canvas 渲染：ShapeSheet 公式求值与样式表继承、母版/实例继承与缩放、几何节全部行类型（直线/弧线/椭圆/椭圆弧/贝塞尔/Polyline/NURBS 求值/样条）、1D 连接线与 Connects glue、富文本排版与文本块背景色、主题色、渐变/虚线/箭头样式/阴影、嵌入图片（含 EMF/WMF/PICT/TIFF/BMP）与 OLE 预览图提取、背景页与图层可见性；连接线保留标准 1D 变换并按 Connections.Xn 解算粘附点、子形状按实例 XML 顺序层叠，按 windows.xml / pages.xml 保存的活动页、缩放与视口中心定位初始视图；旧版二进制 .vsd 族仅识别并提示另存为 .vsdx） |
 | dxf / dwg | `@open-loom.com/fileviewer-plugin-cad` | ✅ 已实现（自研 CAD 只读解析 + 单画布 WebGL 渲染并带 Canvas2D 回退：DXF 文本组码解析含图层/线型/块与 INSERT 展开、常见二维实体（LINE / LWPOLYLINE / POLYLINE（含 3D 多边形网格与多面网格）/ CIRCLE / ARC / ELLIPSE / SPLINE / TEXT / MTEXT / INSERT / DIMENSION / HATCH / SOLID / TRACE / 3DFACE / LEADER / MLINE 等）、编码回退与 `\U+XXXX` 转义；DWG 支持 R13–R2018（AC1012 / AC1014 / AC1015 / AC1018 / AC1021 / AC1024 / AC1027 / AC1032）文件头、AC18 / AC21 容器解压、类节、句柄页、位流对象与公共实体数据、字符串流、图层/线型/块表及常用二维实体（含 HATCH / DIMENSION / POLYLINE_MESH 多边形网格 / POLYLINE_PFACE 多面网格 / LEADER / MLINE 与 MLINESTYLE 样式），按 VPORT 视图扭转角旋转图形与文字还原图纸方向；支持缩放工具栏（适应窗口 / 50%–800% 预设）、滚轮 50% 等比步进且无缩放上限、拖动平移、双指捏合、视口裁剪与按颜色/线宽/虚线合批绘制、图层颜色/线宽/虚线/可见性；图元上限 500000；更高未知版本按 R2018 兼容尝试，失败或加密的 DWG 返回空文档并提示） |
 
 图片格式统一支持 PNG / JPEG / GIF / BMP / WebP / SVG / TIFF（core 内置基线解码）、EMF / WMF（core 内置 MS-EMF / MS-WMF 解析与 Canvas 光栅化，含路径/区域/渐变/位图记录，未识别记录跳过并经 `metafile.record` 告警一次）与 PICT（core 内置 QuickDraw v1/v2 解析与 Canvas 光栅化，未识别 opcode 安全停止并经 `pict.opcode` 告警一次）；独立图片文件预览（`plugin-image`）额外支持 ICO / CUR / AVIF 与插件内解码的 PSD / TGA；Office 内嵌图片与独立图片文件预览共用 core 的这套解码与光栅化能力。
@@ -912,7 +912,7 @@ pnpm test               # 运行全部单测（Vitest + jsdom）
 pnpm type:check         # 全仓类型检查
 pnpm build              # 按拓扑序构建 packages/*（vite lib + worker + d.ts）
 pnpm --filter playground build   # 构建 playground 静态站点
-node scripts/gen-samples.mjs     # 重新合成 playground/public/samples 内置样本（覆盖 Office、PDF、图片、压缩包、邮件、笔记、音视频、OFD/XPS、SQLite、ODF、EPUB、二进制、字体、图表/BPMN、3D 模型、DICOM 与 CAD 的 DXF/R2000 DWG 等样本，含公式求值、xlsb BIFF12 与 BIFF5 旧格式、EMF/WMF/PICT/SVG/TIFF 图片、3D 图表、图标集与图案填充、竖排文本与阴影发光、媒体 poster、OLE 预览与隐藏页；纯脚本合成，无外部工具依赖）
+node scripts/gen-samples.mjs     # 重新合成 playground/public/samples 内置样本（覆盖 Office、PDF、图片、压缩包（含 7z）、邮件、笔记、音视频、OFD/XPS、SQLite、ODF、EPUB、二进制、字体、图表/BPMN、3D 模型、DICOM 与 CAD 的 DXF/R2000 DWG 等样本，含公式求值、xlsb BIFF12 与 BIFF5 旧格式、EMF/WMF/PICT/SVG/TIFF 图片、3D 图表、图标集与图案填充、竖排文本与阴影发光、媒体 poster、OLE 预览与隐藏页；纯脚本合成，无外部工具依赖）
 node packages/plugin-archive/wasm/gen-fixtures.mjs   # 重新生成 7z 单测夹具（需 7zr 与 Python + py7zr + pyppmd）
 pnpm --filter @open-loom.com/fileviewer-plugin-archive build:wasm   # 从 vendor LZMA SDK 重建 7z 裁剪 WASM 内核（需 zig / clang / emcc），产物写入 src/sevenzip-code.ts
 ```
@@ -966,12 +966,42 @@ readSource → sniffContainer（ZIP / OLE2 / 加密检测）→ PluginRegistry.r
 
 ## 版本日志
 
-### 0.0.4 · 2026-12-24（当前版本）
+### 0.0.5 · 2026-12-25（当前版本）
+
+**新增功能**
+
+- 压缩包插件新增 7z 只读预览：自研 TS 容器解析（签名头 CRC 校验、普通文件头与 EncodedHeader、folder / coder / BCJ2 多流绑定、文件表与 UTF-16LE 中文文件名、隐式目录补齐、固实归档切片缓存）+ 裁剪 WASM 解码内核（自公有领域 LZMA SDK 26.06 抽取的只读解压子集，未压缩约 26.5 KB，不引入 7z npm 依赖），支持 Copy / LZMA / LZMA2 / PPMd / Deflate / Delta / BCJ（x86 / PPC / IA64 / ARM / ARMT / SPARC）/ BCJ2；复用 `Limits` 限额；加密头抛 `ENCRYPTED`，加密条目、BZip2 等未知编码器与分卷 `.7z.001` 给出不支持提示；playground 新增 `archive-sample.7z` 样例。
+- 压缩包插件新增专用解压 Worker：RAR 与 7z 条目抽取迁出主线程，整包 source 经握手后零拷贝移交、结果 transfer 回主线程，串行排队并丢弃过期结果，切换文件或销毁时取消未开始任务与终止 Worker，无 Worker 环境回退主线程抽取。
+- 文本预览新增 Vue / JSX / TSX 语法高亮（JSX 标签、属性与嵌套表达式按标记高亮，支持跨行标签属性续行；Vue SFC 按 template / script / style 块分别高亮）；Markdown 围栏代码块支持语言标签与右上角复制按钮一键复制代码文本。
+- 表格插件新增单元格交互：单击 / 拖动多选、合并区域扩展、Shift 扩展（冻结窗格下按边界拆块）；选中区域右键或 Ctrl+C 复制为 TSV / HTML / PNG 多格式剪贴板（逐级降级）；列标 / 行号选择整行整列；表头边界拖拽实时调整列宽行高（Esc 取消），右键可批量设置。
+- CAD 插件扩展二维实体与保存视口：DXF / DWG 新增 POLYLINE 网格与多面网格、LEADER、MLINE（含 MLINESTYLE 样式）、POINT / RAY / XLINE / TOLERANCE、ATTRIB、MESH、HELIX、MULTILEADER、ACAD_TABLE（优先匿名块，缺块回退网格或提示）等实体；DWG 读取 VPORT（*ACTIVE）保存的视口中心与视图高度，打开时还原初始位置与缩放（数据非法或范围不相交时回退适应窗口）；外部位图底图、ACIS、OLE、SHAPE、纸空间 VIEWPORT、WIPEOUT 与无代理图形自定义实体等合理不支持范围跳过并汇总 `cad.proxy_empty`。
+- 多页文档滚动预渲染：PDF / Word / PPT / OFD / XPS / 图表 6 个按需渲染器新增 `createPagePrewarm`，空闲时按「前 2 后 1」预渲染相邻未填充页，翻页、滚动与缩放结束后刷新调度。
+
+**修复与改进**
+
+- Word 兼容 WPS 与 Word 排版差异：修订最终视图（过滤 `w:del`、保留 `w:ins`，合并段落标记被删除的段落，跳过被删除表格行与整表）；段落 `w:pBdr` 解析 top / left / right / bottom 四边并修正边框颜色属性取值；表格单元格上下边距默认 0 并解析 `tblCellMar`；行高按 `docGrid` 网格行距对齐（支持 `snapToGrid=false`、固定行距优先与微软雅黑等大字号取自然行高）；绘制表格单元格内锚定浮动图片 / 文本框（封面 LOGO 等）且不撑高行高；列表悬挂编号按 Word 跟随制表位规则定位；`w:hyperlink` 容器不再自动套用 Hyperlink 样式；支持 `beforeAutospacing` / `afterAutospacing` 自动段间距、段落级孤行 / 寡行控制（`w:widowControl`）与 `keepNext` / `keepLines`；软换行终止行不参与两端对齐；显式表宽超出版心时保留原宽居中溢出；补齐 WPS doc 的 PAPX / 表格解析、日式编号格式、页脚页码与文本框自适应。
+- Visio 插件修复连接线定向与子形状层叠：连接线保留带符号宽高的标准 1D 变换并按 `Connections.Xn` 解算粘附点、修正连接点索引，恢复连线方向与标签角度；子形状按实例 XML 顺序层叠绘制；公式求值补充日期与 `ATAN2` 等函数；读取 `windows.xml` / `pages.xml` 保存的活动页、缩放与视口中心定位初始视图。
+- PDF 修复缩放文本矩阵下文本定位平移：`Td` / `TD` / `T*` / `'` / `"` 与行进位移均在当前文本矩阵坐标系内右乘，缩放文本矩阵（0.05 等）下平移量按文本空间缩放计算，不再叠加到页面坐标。
+- OFD 兼容 WPS 等生成器：页级 `PhysicalBox` 覆盖默认尺寸并按文档物理尺寸自适应 mm / pt / px 坐标单位；解析资源 `DrawParam` 默认填充、描边与线宽（对象内联颜色优先）；`TextCode` 自适应直接文本与 UTF-16BE 十六进制，媒体路径支持 `Res` BaseLoc；文本 `Boundary` 直接作为页面坐标并按框宽压缩适配；图片显示框兼容整页 `Boundary` + CTM 的旧生成器写法。
+- core 修复 EMF / WMF 图元文件显示空白与内容缺失：修正 `SETDIBITSTODEVICE` / `STRETCHDIBITS` 头部偏移并规范化负目标矩形；WMF 在 `MM_TEXT` / `MM_ANISOTROPIC` 下按 `SETWINDOWEXT` / 窗口原点映射到内容边界，未设视口时以 placeable bbox 为默认视口，负 windowExt 翻转坐标轴。
+- core 兼容 CFB 尾扇区未补零的合法文件（WPS 等工具写出）：按流有效字节校验扇区边界，避免误报扇区越界。
+- core 性能优化：EMF / WMF 的 `dibBits` 直接传递原始字节（去除大位图 base64 编解码，15MB 内嵌 DIB 单页解析由约 3s 降至数十毫秒）；32bpp 无掩码 DIB 解码改为直接字节拷贝；PPT 普通位图改经 `createImageBitmap` 异步解码，超过 2560 边长按比例降采样并在销毁时释放。
+- 其他修复：DICOM 未定义长度序列内嵌未定义长度 item 时区分序列定界符与 item 定界符，避免后续数据集被吞导致像素漏读；ipynb 检测改为整体扫描 `cells` 与 `nbformat` 键，不再受前 64KB 嗅探范围限制；eml 内联附件不再显示在附件列表（正文 cid 图片替换不受影响）。
+- 默认输入文件大小上限由 200MB 提升至 500MB（`DEFAULT_LIMITS.maxInputBytes`）。
+
+**工程与文档**
+
+- playground 新增 BPMN / DICOM / 7z 样本与格式分组调整、隐藏页开关、URL 打开与样式调整；新增 xlsb、CAD（DXF / R2000 DWG）与 7z 合成样本及生成脚本，样本生成脚本覆盖范围同步更新；7z 单测夹具可通过 `wasm/gen-fixtures.mjs` 重建。
+- 新增 7z 容器、WASM 内核与解压 Worker 回归用例、测试夹具及构建 / 夹具脚本；新增 Excel 选区 / 复制 / 调尺寸、Word 修订 / 边框 / 网格 / 浮动图片、CAD 新实体与保存视口、多页预渲染等回归用例。
+- README 全面完善：补充依赖说明、性能优势、稀疏模式章节（工作流程、后端要求与 Spring Boot / Solon 示例）与在线预览站地址；远程 URL 示例拆分为懒加载方式（`el.open`）与 Core + 插件方式，明确 `src` 与 `el.open()` 二选一且 `<openloom-fileviewer>` 不参与稀疏模式；同步 7z 支持范围、CAD 扩展实体、OFD / Visio / Word 等能力说明。
+- `docs/support-matrix.md` 与各插件 README 同步 7z 支持范围与解压 Worker、CAD 扩展实体、Excel 交互、Word 修订 / 网格等说明；7z 裁剪 WASM 内核源码取自公有领域（Public Domain）LZMA SDK 26.06（未修改源码，PPMd 基于公有领域 PPMd var.H），裁剪清单见 `packages/plugin-archive/wasm/vendor/lzma-sdk/README.md`。
+
+### 0.0.4 · 2026-12-24
 
 **新增功能**
 
 - 新增 Visio 插件 `plugin-visio`：vsdx / vsdm / vssx / vssm / vstx / vstm 绘图文档解析 + Canvas 多页渲染，支持 ShapeSheet 公式求值与样式表继承、母版 / 实例继承与缩放、几何节全部行类型（直线 / 弧线 / 椭圆 / 椭圆弧 / 贝塞尔 / Polyline / NURBS / 样条）、1D 连接线与 Connects glue、富文本排版与文本块背景色、主题色、渐变 / 虚线 / 箭头 / 阴影、嵌入图片（含 EMF / WMF / PICT / TIFF / BMP）与 OLE 预览图提取、背景页与图层可见性；旧版二进制 vsd / vss / vst 族仅识别并提示另存为 .vsdx。
-- 新增 CAD 插件 `plugin-cad`：dxf / dwg 二维图纸只读预览，自研 DXF 文本组码解析（图层 / 线型 / 块与 INSERT 展开、常见二维实体、POLYLINE 网格与多面网格、编码回退与 `\U+XXXX` 转义）与 DWG R13–R2018 二进制解析（AC18 / AC21 容器解压、类节、句柄页、位流对象、字符串流、图层 / 线型 / 块表与常用二维实体含 HATCH / DIMENSION / POLYLINE_MESH 网格 / POLYLINE_PFACE 多面网格 / LEADER / MLINE 与 MLINESTYLE 样式，以及 POINT / RAY / XLINE / TOLERANCE / ATTRIB / MESH / HELIX / MULTILEADER / ACAD_TABLE（优先匿名块，缺块回退网格或提示）；更高未知版本按 R2018 兼容尝试，失败或加密返回空文档并提示）；按 VPORT 视图扭转角还原图纸方向；单画布 WebGL 绘制并带 Canvas2D 回退，支持视口裁剪、按颜色 / 线宽 / 虚线合批、缩放工具栏（适应窗口 / 50%–800% 预设）、滚轮 50% 等比步进且无缩放上限、拖动平移与双指捏合；图元上限 500000。合理不支持范围（外部位图底图、ACIS 三维实体、OLE 对象、SHAPE、纸空间 VIEWPORT、WIPEOUT 遮罩、无代理图形自定义实体）跳过并汇总提示。
+- 新增 CAD 插件 `plugin-cad`：dxf / dwg 二维图纸只读预览，自研 DXF 文本组码解析（图层 / 线型 / 块与 INSERT 展开、常见二维实体、编码回退与 `\U+XXXX` 转义）与 DWG R13–R2018 二进制解析（AC18 / AC21 容器解压、类节、句柄页、位流对象、字符串流、图层 / 线型 / 块表与常用二维实体含 HATCH / DIMENSION；更高未知版本按 R2018 兼容尝试，失败或加密返回空文档并提示）；按 VPORT 视图扭转角还原图纸方向；单画布 WebGL 绘制并带 Canvas2D 回退，支持视口裁剪、按颜色 / 线宽 / 虚线合批、缩放工具栏（适应窗口 / 50%–800% 预设）、滚轮 50% 等比步进且无缩放上限、拖动平移与双指捏合；图元上限 500000。
 - 新增 DICOM 插件 `plugin-dicom`：dcm / dicom 医疗影像标签与像素只读预览，解析 DICOM 标签元数据与像素（Explicit / Implicit VR、Deflated、RLE、封装 JPEG Baseline 8 位），Canvas 灰度 / 彩色渲染，支持帧切换、窗宽窗位调节与元数据面板。
 - xlsb 自研解析：在表格插件中从零实现 BIFF12（Excel 二进制工作簿）解析器，不引入第三方重型库；支持共享字符串与富文本、样式、公式（普通 / 共享 / 数组、ptg 解码、跨表与外部表引用、定义名称、1904 日期系统，共用公式引擎求值）、布局、条件格式与差分样式、数据验证、批注，接入虚拟滚动表格渲染器。
 - 图片插件新增 PSD ZIP 压缩合成图解码：解压 zlib 流并还原行预测（无预测 / 行内 / 行间 / 混合预测）。
@@ -982,8 +1012,6 @@ readSource → sniffContainer（ZIP / OLE2 / 加密检测）→ PluginRegistry.r
 - PC 端 Ctrl+滚轮缩放统一：PDF / Word / PPT / OFD / XPS / 图表 / 图片与图片灯箱支持按住 Ctrl + 滚轮缩放预览内容（阻止浏览器整页缩放），每次滚动按 10 个百分点步进（如 80% → 90%）并以光标位置为锚点；OFD 原 Ctrl+滚轮预设档位跳转同步改为 10% 步进，图片与灯箱普通滚轮仍保持原有平滑缩放。
 - 幻灯片音视频播放与延迟资源加载：pptx 解析登记音视频资产及 MIME，渲染器新增原生播放器覆盖层（隐藏下载入口、逐页加载提示、缩放变换同步），图片与媒体资产支持延迟按需加载。
 - Word 图表矢量输出与样式还原：core 新增 `paintChartSvg` 矢量输出，完善图表样式解析与绘制（数据标签、图例符号、渐变线条、Y 轴刻度与上限、饼图与散点等），Word 渲染器改用 SVG 绘制内嵌图表并重构图片节点渲染，docx 解析支持图表色彩变换与调色板变体。
-- 压缩包插件新增 7z 只读预览：自研 TS 容器解析（签名头校验、普通文件头与 EncodedHeader、folder / coder / BCJ2 多流绑定、文件表与 UTF-16LE 中文文件名、隐式目录补齐、固实归档切片缓存）+ 裁剪 WASM 解码内核（自公有领域 LZMA SDK 26.06 抽取的只读解压子集，未压缩约 26.5 KB，不引入 7z npm 依赖），支持 Copy / LZMA / LZMA2 / PPMd / Deflate / Delta / BCJ（x86 / PPC / IA64 / ARM / ARMT / SPARC）/ BCJ2；复用 `Limits` 限额；加密头抛 `ENCRYPTED`，加密条目、BZip2 等未知编码器与分卷 `.7z.001` 给出不支持提示；playground 新增 `archive-sample.7z` 样例。
-- 压缩包插件新增专用解压 Worker：RAR 与 7z 条目抽取迁出主线程，整包 source 经握手后零拷贝移交、结果 transfer 回主线程，串行排队并丢弃过期结果，切换文件或销毁时取消未开始任务与终止 Worker，无 Worker 环境回退主线程抽取。
 
 **修复与改进**
 
@@ -1001,7 +1029,7 @@ readSource → sniffContainer（ZIP / OLE2 / 加密检测）→ PluginRegistry.r
 
 **工程与文档**
 
-- playground 新增 BPMN / DICOM / 7z 样本与格式分组调整、隐藏页开关、URL 打开与样式调整；新增 xlsb、CAD（DXF / R2000 DWG）与 7z 合成样本及生成脚本，样本生成脚本覆盖范围同步更新；7z 单测夹具可通过 `wasm/gen-fixtures.mjs` 重建。
+- playground 新增 BPMN / DICOM 样本与格式分组调整、隐藏页开关、URL 打开与样式调整；新增 xlsb 与 CAD（DXF / R2000 DWG）合成样本及生成脚本，样本生成脚本覆盖范围同步更新。
 - README、`docs/support-matrix.md` 与各插件 README 同步 Visio / CAD / DICOM、移动端交互、稀疏读取与文件大小限额等说明。
 
 ### 0.0.3 · 2026-12-22

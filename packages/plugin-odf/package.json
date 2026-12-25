@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-odf",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "OpenLoom FileViewer OpenDocument 插件：OpenDocument 办公文档只读预览",
   "type": "module",
   "license": "Apache-2.0",

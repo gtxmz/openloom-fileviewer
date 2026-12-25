@@ -1,6 +1,6 @@
 {
   "name": "@open-loom.com/fileviewer-plugin-email",
-  "version": "0.0.4",
+  "version": "0.0.5",
   "description": "OpenLoom FileViewer 邮件插件：邮件只读预览",
   "type": "module",
   "license": "Apache-2.0",
