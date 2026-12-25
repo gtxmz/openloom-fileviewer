@@ -146,8 +146,10 @@ function drawTextItem(ctx: Ctx, item: OfdTextItem): void {
     ctx.textBaseline = "middle";
     ctx.fillStyle = item.color || "#000000";
     const h = item.h > 0 && isFinite(item.h) ? item.h : size;
-    // Boundary 左上角为 x/y，按对象高度垂直居中近似基线
-    ctx.fillText(item.text, item.x, item.y + h / 2);
+    // Boundary 左上角为 x/y，按对象高度垂直居中近似基线；超出框宽时横向压缩适配
+    const y = item.y + h / 2;
+    if (item.w > 0 && isFinite(item.w)) ctx.fillText(item.text, item.x, y, item.w);
+    else ctx.fillText(item.text, item.x, y);
   } catch {
     /* ignore */
   }

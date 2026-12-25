@@ -1,5 +1,11 @@
 import { describe, expect, it } from "vitest";
-import { OpenLoomFileViewerError, mmToPx, resolveLimits, type ParseContext } from "@open-loom.com/fileviewer-core";
+import {
+  OpenLoomFileViewerError,
+  mmToPx,
+  ptToPx,
+  resolveLimits,
+  type ParseContext
+} from "@open-loom.com/fileviewer-core";
 import { buildZip } from "../../../../test-utils/zip-builder";
 import ofdDefault, { ofdPlugin } from "../index";
 import type { OfdImageItem, OfdPathItem, OfdTextItem } from "../model";
@@ -262,7 +268,7 @@ describe("parseOfd", () => {
     expect(path.cmds[2]).toEqual({ c: "Z" });
   });
 
-  it("无法解码的文本编码跳过并仅告警一次 ofd.font", () => {
+  it("十六进制 TextCode 无法解码时跳过并仅告警一次 ofd.font", () => {
     const contentXml = [
       '<?xml version="1.0" encoding="UTF-8"?>',
       '<ofd:Page xmlns:ofd="http://www.ofdspec.org/2016">',
@@ -270,10 +276,10 @@ describe("parseOfd", () => {
       '    <ofd:Layer ID="1">',
       '      <ofd:TextObject ID="3" Boundary="10 80 60 8" Font="10" Size="3.5">',
       '        <ofd:FillColor Value="0 0 0"/>',
-      '        <ofd:TextCode X="0" Y="0">ZZZZ</ofd:TextCode>',
+      '        <ofd:TextCode X="0" Y="0">FFFE</ofd:TextCode>',
       "      </ofd:TextObject>",
       '      <ofd:TextObject ID="4" Boundary="10 100 60 8" Font="10" Size="3.5">',
-      "        <ofd:TextCode X=\"0\" Y=\"0\">ZZ</ofd:TextCode>",
+      '        <ofd:TextCode X="0" Y="0">FFFF</ofd:TextCode>',
       "      </ofd:TextObject>",
       "    </ofd:Layer>",
       "  </ofd:Content>",
@@ -294,5 +300,321 @@ describe("parseOfd", () => {
     expectErrorCode(() => parseOfd(toBuf(new Uint8Array([1, 2, 3, 4, 5, 6])), makeCtx()), "CORRUPT");
     expectErrorCode(() => parseOfd(toBuf(buildZip({ "Doc_0/Document.xml": DOC_XML })), makeCtx()), "CORRUPT");
     expectErrorCode(() => parseOfd(toBuf(buildZip({ "OFD.xml": OFD_XML })), makeCtx()), "CORRUPT");
+  });
+
+  it("页级 PhysicalBox 为 pt 坐标系时按 pt 换算，并解析 DrawParam 引用与图像 CTM 显示框", () => {
+    const docXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<ofd:Document xmlns:ofd="http://www.ofdspec.org/2016">',
+      "  <ofd:CommonData>",
+      "    <ofd:PageArea><ofd:PhysicalBox>0 0 210 297</ofd:PhysicalBox></ofd:PageArea>",
+      "    <ofd:DocumentRes>DocumentRes.xml</ofd:DocumentRes>",
+      "  </ofd:CommonData>",
+      "  <ofd:Pages>",
+      '    <ofd:Page ID="1" BaseLoc="Pages/Page_0/Content.xml"/>',
+      "  </ofd:Pages>",
+      "</ofd:Document>"
+    ].join("\n");
+    const resXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<ofd:Res xmlns:ofd="http://www.ofdspec.org/2016" BaseLoc="Res">',
+      "  <ofd:DrawParams>",
+      '    <ofd:DrawParam ID="4" LineWidth="0.352"><ofd:FillColor Value="255 255 255"/></ofd:DrawParam>',
+      '    <ofd:DrawParam ID="12" LineWidth="0.5"><ofd:FillColor Value="128 0 0"/><ofd:StrokeColor Value="128 0 0"/></ofd:DrawParam>',
+      "  </ofd:DrawParams>",
+      "  <ofd:MultiMedias>",
+      '    <ofd:MultiMedia Type="Image" ID="6"><ofd:MediaFile>/Doc_0/Res/img.png</ofd:MediaFile></ofd:MultiMedia>',
+      "  </ofd:MultiMedias>",
+      "</ofd:Res>"
+    ].join("\n");
+    const contentXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<ofd:Page xmlns:ofd="http://www.ofdspec.org/2016">',
+      "  <ofd:Area><ofd:PhysicalBox>0 0 595 397</ofd:PhysicalBox></ofd:Area>",
+      "  <ofd:Content>",
+      '    <ofd:Layer Type="Body" ID="2">',
+      '      <ofd:PageBlock ID="3">',
+      '        <ofd:PathObject Boundary="0 0 595 397" Fill="true" Stroke="false" DrawParam="4" ID="5">',
+      "          <ofd:AbbreviatedData>M 0 0 L 595 0 L 595 397 L 0 397 L 0 0 C</ofd:AbbreviatedData>",
+      "        </ofd:PathObject>",
+      '        <ofd:PathObject Boundary="0 0 595 397" Fill="true" Stroke="false" DrawParam="12" ID="13">',
+      "          <ofd:AbbreviatedData>M 10 20 L 100 20 L 100 80 L 10 80 C</ofd:AbbreviatedData>",
+      "        </ofd:PathObject>",
+      '        <ofd:ImageObject ID="7" CTM="53.69 0 0 53.69 18.43 17.01" ResourceID="6" Boundary="0 0 595 397"/>',
+      "      </ofd:PageBlock>",
+      "    </ofd:Layer>",
+      "  </ofd:Content>",
+      "</ofd:Page>"
+    ].join("\n");
+    const warnings: string[] = [];
+    const doc = parseOfd(
+      toBuf(
+        buildZip({
+          "OFD.xml": OFD_XML,
+          "Doc_0/Document.xml": docXml,
+          "Doc_0/DocumentRes.xml": resXml,
+          "Doc_0/Pages/Page_0/Content.xml": contentXml,
+          "Doc_0/Res/img.png": PNG_BYTES
+        })
+      ),
+      makeCtx(warnings)
+    );
+    const page = doc.pages[0];
+    expect(page.width).toBeCloseTo(ptToPx(595), 6);
+    expect(page.height).toBeCloseTo(ptToPx(397), 6);
+    expect(doc.pageWidth).toBeCloseTo(ptToPx(595), 6);
+
+    // DrawParam 引用决定填充色与线宽；路径坐标按 pt 换算
+    const bg = page.items[0] as OfdPathItem;
+    expect(bg.fill).toBe("#ffffff");
+    expect(bg.stroke).toBeNull();
+    expect(bg.lineWidth).toBeCloseTo(mmToPx(0.352), 6);
+    const mark = page.items[1] as OfdPathItem;
+    expect(mark.fill).toBe("#800000");
+    expect(mark.stroke).toBeNull();
+    expect(mark.lineWidth).toBeCloseTo(mmToPx(0.5), 6);
+    expect(mark.cmds[0]).toEqual({ c: "M", x: ptToPx(10), y: ptToPx(20) });
+    expect(mark.cmds[1]).toEqual({ c: "L", x: ptToPx(100), y: ptToPx(20) });
+
+    // Boundary 为整页且 CTM 平移缩放在页内时，图像显示框取 [e, e+a] × [f, f+d]
+    const image = page.items[2] as OfdImageItem;
+    expect(image.kind).toBe("image");
+    expect(image.x).toBeCloseTo(ptToPx(18.43), 6);
+    expect(image.y).toBeCloseTo(ptToPx(17.01), 6);
+    expect(image.w).toBeCloseTo(ptToPx(53.69), 6);
+    expect(image.h).toBeCloseTo(ptToPx(53.69), 6);
+    expect(warnings).toEqual([]);
+  });
+
+  it("页级 PhysicalBox 为自定义 mm 尺寸时覆盖 Document 默认尺寸，不误判为 pt", () => {
+    const contentXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<ofd:Page xmlns:ofd="http://www.ofdspec.org/2016">',
+      "  <ofd:Area><ofd:PhysicalBox>0 0 210 140</ofd:PhysicalBox></ofd:Area>",
+      "  <ofd:Content>",
+      '    <ofd:Layer ID="1">',
+      '      <ofd:PathObject ID="2" Boundary="0 0 210 140" Fill="true" Stroke="false">',
+      '        <ofd:FillColor Value="#ffffff"/>',
+      "        <ofd:AbbreviatedData>M 0 0 L 210 0 L 210 140 L 0 140 C</ofd:AbbreviatedData>",
+      "      </ofd:PathObject>",
+      "    </ofd:Layer>",
+      "  </ofd:Content>",
+      "</ofd:Page>"
+    ].join("\n");
+    const doc = parseOfd(
+      toBuf(
+        buildZip({
+          "OFD.xml": OFD_XML,
+          "Doc_0/Document.xml": DOC_XML,
+          "Doc_0/DocumentRes.xml": RES_XML,
+          "Doc_0/Pages/Page_0/Content.xml": contentXml,
+          "Doc_0/res/image_0.PNG": PNG_BYTES
+        })
+      ),
+      makeCtx()
+    );
+    const page = doc.pages[0];
+    expect(page.width).toBeCloseTo(mmToPx(210), 6);
+    expect(page.height).toBeCloseTo(mmToPx(140), 6);
+    const path = page.items[0] as OfdPathItem;
+    expect(path.cmds[1]).toEqual({ c: "L", x: mmToPx(210), y: 0 });
+    expect(path.cmds[2]).toEqual({ c: "L", x: mmToPx(210), y: mmToPx(140) });
+  });
+
+  it("非整页 Boundary 的规范图像对象直接以 Boundary 作为页面显示框，不重复叠加 CTM", () => {
+    const contentXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<ofd:Page xmlns:ofd="http://www.ofdspec.org/2016">',
+      "  <ofd:Content>",
+      '    <ofd:Layer ID="1">',
+      '      <ofd:ImageObject ID="4" Boundary="10 20 30 40" CTM="30 0 0 40 0 0" ResourceID="20"/>',
+      "    </ofd:Layer>",
+      "  </ofd:Content>",
+      "</ofd:Page>"
+    ].join("\n");
+    const doc = parseOfd(
+      toBuf(
+        buildZip({
+          "OFD.xml": OFD_XML,
+          "Doc_0/Document.xml": DOC_XML,
+          "Doc_0/DocumentRes.xml": RES_XML,
+          "Doc_0/Pages/Page_0/Content.xml": contentXml,
+          "Doc_0/res/image_0.PNG": PNG_BYTES
+        })
+      ),
+      makeCtx()
+    );
+    const image = doc.pages[0].items[0] as OfdImageItem;
+    expect(image.x).toBeCloseTo(mmToPx(10), 6);
+    expect(image.y).toBeCloseTo(mmToPx(20), 6);
+    expect(image.w).toBeCloseTo(mmToPx(30), 6);
+    expect(image.h).toBeCloseTo(mmToPx(40), 6);
+  });
+
+  it("对象内联颜色优先于 DrawParam 引用", () => {
+    const docXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<ofd:Document xmlns:ofd="http://www.ofdspec.org/2016">',
+      "  <ofd:CommonData>",
+      "    <ofd:PageArea><ofd:PhysicalBox>0 0 210 297</ofd:PhysicalBox></ofd:PageArea>",
+      "    <ofd:DocumentRes>DocumentRes.xml</ofd:DocumentRes>",
+      "  </ofd:CommonData>",
+      "  <ofd:Pages>",
+      '    <ofd:Page ID="1" BaseLoc="Pages/Page_0/Content.xml"/>',
+      "  </ofd:Pages>",
+      "</ofd:Document>"
+    ].join("\n");
+    const resXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<ofd:Res xmlns:ofd="http://www.ofdspec.org/2016">',
+      "  <ofd:DrawParams>",
+      '    <ofd:DrawParam ID="12" LineWidth="0.5"><ofd:FillColor Value="128 0 0"/></ofd:DrawParam>',
+      "  </ofd:DrawParams>",
+      "</ofd:Res>"
+    ].join("\n");
+    const contentXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<ofd:Page xmlns:ofd="http://www.ofdspec.org/2016">',
+      "  <ofd:Content>",
+      '    <ofd:Layer ID="1">',
+      '      <ofd:PathObject ID="2" Boundary="0 0 10 10" Fill="true" Stroke="false" DrawParam="12" LineWidth="1.2">',
+      '        <ofd:FillColor Value="#00FF00"/>',
+      "        <ofd:AbbreviatedData>M 0 0 L 10 0 L 10 10 C</ofd:AbbreviatedData>",
+      "      </ofd:PathObject>",
+      "    </ofd:Layer>",
+      "  </ofd:Content>",
+      "</ofd:Page>"
+    ].join("\n");
+    const doc = parseOfd(
+      toBuf(
+        buildZip({
+          "OFD.xml": OFD_XML,
+          "Doc_0/Document.xml": docXml,
+          "Doc_0/DocumentRes.xml": resXml,
+          "Doc_0/Pages/Page_0/Content.xml": contentXml
+        })
+      ),
+      makeCtx()
+    );
+    const path = doc.pages[0].items[0] as OfdPathItem;
+    expect(path.fill).toBe("#00ff00");
+    expect(path.lineWidth).toBeCloseTo(mmToPx(1.2), 6);
+  });
+
+  it("TextCode 为直接 Unicode 文本时保留文字，纯数字文本也不误判为十六进制", () => {
+    const contentXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<ofd:Page xmlns:ofd="http://www.ofdspec.org/2016">',
+      "  <ofd:Content>",
+      '    <ofd:Layer ID="1">',
+      '      <ofd:TextObject ID="2" Boundary="10 10 20 3.175" Font="10" Size="3.175" Fill="true">',
+      '        <ofd:FillColor Value="127 0 0"/>',
+      '        <ofd:TextCode X="0" Y="2.7285">名称：</ofd:TextCode>',
+      "      </ofd:TextObject>",
+      '      <ofd:TextObject ID="3" Boundary="10 20 20 3.175" Font="10" Size="3.175" Fill="true">',
+      '        <ofd:FillColor Value="0 0 0"/>',
+      '        <ofd:TextCode X="0" Y="2.7285">2025</ofd:TextCode>',
+      "      </ofd:TextObject>",
+      "    </ofd:Layer>",
+      "  </ofd:Content>",
+      "</ofd:Page>"
+    ].join("\n");
+    const warnings: string[] = [];
+    const doc = parseOfd(
+      toBuf(
+        buildZip({
+          "OFD.xml": OFD_XML,
+          "Doc_0/Document.xml": DOC_XML,
+          "Doc_0/DocumentRes.xml": RES_XML,
+          "Doc_0/Pages/Page_0/Content.xml": contentXml
+        })
+      ),
+      makeCtx(warnings)
+    );
+    const items = doc.pages[0].items as OfdTextItem[];
+    expect(items.length).toBe(2);
+    expect(items[0].text).toBe("名称：");
+    expect(items[0].color).toBe("#7f0000");
+    expect(items[1].text).toBe("2025");
+    expect(warnings).toEqual([]);
+  });
+
+  it("文本对象 CTM 只影响字号，不改写 Boundary 页面坐标", () => {
+    const contentXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<ofd:Page xmlns:ofd="http://www.ofdspec.org/2016">',
+      "  <ofd:Content>",
+      '    <ofd:Layer ID="1">',
+      '      <ofd:TextObject ID="2" Boundary="112.1128 33.0396 8.4772 3.175" CTM="0.89 0 0 1 0 0" Font="10" Size="3.175" Fill="true">',
+      '        <ofd:TextCode X="0" Y="2.7285">名称：</ofd:TextCode>',
+      "      </ofd:TextObject>",
+      "    </ofd:Layer>",
+      "  </ofd:Content>",
+      "</ofd:Page>"
+    ].join("\n");
+    const warnings: string[] = [];
+    const doc = parseOfd(
+      toBuf(
+        buildZip({
+          "OFD.xml": OFD_XML,
+          "Doc_0/Document.xml": DOC_XML,
+          "Doc_0/DocumentRes.xml": RES_XML,
+          "Doc_0/Pages/Page_0/Content.xml": contentXml
+        })
+      ),
+      makeCtx(warnings)
+    );
+    const item = doc.pages[0].items[0] as OfdTextItem;
+    expect(item.x).toBeCloseTo(mmToPx(112.1128), 6);
+    expect(item.y).toBeCloseTo(mmToPx(33.0396), 6);
+    expect(item.w).toBeCloseTo(mmToPx(8.4772), 6);
+    expect(item.h).toBeCloseTo(mmToPx(3.175), 6);
+    expect(item.size).toBeCloseTo(mmToPx(3.175), 6);
+    expect(warnings).toEqual([]);
+  });
+
+  it("资源文件 BaseLoc 参与图片路径解析，规范图片显示框取 Boundary", () => {
+    const resXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<ofd:Res BaseLoc="Res" xmlns:ofd="http://www.ofdspec.org/2016">',
+      "  <ofd:MultiMedias>",
+      '    <ofd:MultiMedia Type="Image" ID="91">',
+      "      <ofd:MediaFile>Image-91.png</ofd:MediaFile>",
+      "    </ofd:MultiMedia>",
+      "  </ofd:MultiMedias>",
+      "</ofd:Res>"
+    ].join("\n");
+    const contentXml = [
+      '<?xml version="1.0" encoding="UTF-8"?>',
+      '<ofd:Page xmlns:ofd="http://www.ofdspec.org/2016">',
+      "  <ofd:Content>",
+      '    <ofd:Layer ID="1">',
+      '      <ofd:ImageObject ID="90" Boundary="90.0994 8.5019 29.9861 19.4028" CTM="29.9861 0 0 19.4028 0 0" ResourceID="91"/>',
+      "    </ofd:Layer>",
+      "  </ofd:Content>",
+      "</ofd:Page>"
+    ].join("\n");
+    const warnings: string[] = [];
+    const doc = parseOfd(
+      toBuf(
+        buildZip({
+          "OFD.xml": OFD_XML,
+          "Doc_0/Document.xml": DOC_XML,
+          "Doc_0/DocumentRes.xml": resXml,
+          "Doc_0/Pages/Page_0/Content.xml": contentXml,
+          "Doc_0/Res/Image-91.png": PNG_BYTES
+        })
+      ),
+      makeCtx(warnings)
+    );
+    const image = doc.pages[0].items[0] as OfdImageItem;
+    expect(image.kind).toBe("image");
+    expect(image.x).toBeCloseTo(mmToPx(90.0994), 6);
+    expect(image.y).toBeCloseTo(mmToPx(8.5019), 6);
+    expect(image.w).toBeCloseTo(mmToPx(29.9861), 6);
+    expect(image.h).toBeCloseTo(mmToPx(19.4028), 6);
+    expect(doc.resources["91"].mime).toBe("image/png");
+    expect(doc.resources["91"].data).toBeDefined();
+    expect(warnings).toEqual([]);
   });
 });

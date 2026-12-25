@@ -8,7 +8,17 @@ interface CtxRec {
   fillRects: { fill: string; x: number; y: number; w: number; h: number; a: number }[];
   fills: { fill: string; a: number }[];
   strokes: { stroke: string; width: number; a: number }[];
-  texts: { text: string; x: number; y: number; font: string; fill: string; align: string; baseline: string; a: number }[];
+  texts: {
+    text: string;
+    x: number;
+    y: number;
+    maxW: number | undefined;
+    font: string;
+    fill: string;
+    align: string;
+    baseline: string;
+    a: number;
+  }[];
   images: { source: unknown; args: number[]; a: number }[];
 }
 
@@ -83,11 +93,12 @@ function makeCtx(record: CtxRec): CanvasRenderingContext2D {
         };
       }
       if (prop === "fillText") {
-        return (text: unknown, x: number, y: number) => {
+        return (text: unknown, x: number, y: number, maxW?: unknown) => {
           record.texts.push({
             text: String(text),
             x: Number(x),
             y: Number(y),
+            maxW: maxW === undefined ? undefined : Number(maxW),
             font: String(t.font),
             fill: String(t.fillStyle),
             align: String(t.textAlign),
@@ -295,6 +306,7 @@ describe("ofd 渲染器", () => {
     expect(text).toBeDefined();
     expect(text!.x).toBe(20);
     expect(text!.y).toBe(40);
+    expect(text!.maxW).toBe(60);
     expect(text!.fill).toBe("#0000ff");
     expect(text!.align).toBe("left");
     expect(text!.baseline).toBe("middle");

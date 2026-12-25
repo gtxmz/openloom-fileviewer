@@ -11,6 +11,7 @@ import {
   mmToPx,
   parseNum,
   parseXml,
+  ptToPx,
   sniffImageMime,
   type DetectHint,
   type LazyAssetRef,
@@ -237,11 +238,23 @@ function resolvePath(files: ZipFiles, loc: string, baseDir: string, preferRoot: 
 /* 资源 XML 解析（字体 / 多媒体映射）                                  */
 /* ------------------------------------------------------------------ */
 
+/** 绘制参数（DocumentRes / PublicRes 中的 DrawParam，被对象以 DrawParam="ID" 引用） */
+interface DrawParamDef {
+  /** 线宽（mm） */
+  lineWidth?: number;
+  /** 填充色（CSS 颜色） */
+  fillColor?: string;
+  /** 描边色（CSS 颜色） */
+  strokeColor?: string;
+}
+
 interface ResMaps {
   /** 字体 ID → 字体名 */
   fonts: Record<string, string>;
   /** 多媒体 ID → 已解析的 ZIP 实际路径 */
   media: Record<string, string>;
+  /** 绘制参数 ID → 默认绘制属性 */
+  drawParams: Record<string, DrawParamDef>;
 }
 
 function walkXml(el: XmlElement, depth: number, visit: (e: XmlElement) => void): void {
@@ -262,7 +275,10 @@ function parseResourceXml(files: ZipFiles, resPath: string, ctx: ParseContext, m
     throw err;
   }
   if (!root) return;
-  const baseDir = dirOf(resPath);
+  const resBaseAttr = (root.attrLocal("BaseLoc") || "").trim();
+  const resBaseEl = root.find("BaseLoc");
+  const resBase = resBaseAttr || (resBaseEl ? (resBaseEl.text || "").trim() : "");
+  const baseDir = resBase ? normalizePath(dirOf(resPath), resBase) : dirOf(resPath);
   walkXml(root, 0, el => {
     if (el.local === "Font") {
       const id = el.attrLocal("ID");
@@ -282,6 +298,20 @@ function parseResourceXml(files: ZipFiles, resPath: string, ctx: ParseContext, m
       if (!loc) return;
       const resolved = resolvePath(files, loc, baseDir, false);
       maps.media[id] = resolved ?? normalizePath(baseDir, loc);
+    } else if (el.local === "DrawParam") {
+      const id = el.attrLocal("ID");
+      if (!id || maps.drawParams[id]) return;
+      const def: DrawParamDef = {};
+      const lwAttr = el.attrLocal("LineWidth");
+      if (lwAttr !== undefined && lwAttr !== "") {
+        const lw = Number(lwAttr);
+        if (isFinite(lw) && lw >= 0) def.lineWidth = lw;
+      }
+      const fillColor = parseObjectColor(el, "FillColor");
+      if (fillColor) def.fillColor = fillColor;
+      const strokeColor = parseObjectColor(el, "StrokeColor");
+      if (strokeColor) def.strokeColor = strokeColor;
+      maps.drawParams[id] = def;
     }
   });
 }
@@ -384,12 +414,25 @@ function parseObjectColor(el: XmlElement, name: string): string | null {
   return parseColorValue(value, cs);
 }
 
-/** 根据对象的 Fill / Stroke 属性与颜色子元素推断填充与描边颜色 */
-function resolveStrokeFill(el: XmlElement): { fill: string | null; stroke: string | null } {
+/** 读取对象引用的 DrawParam 定义（缺省或不存在时返回 undefined） */
+function resolveDrawParam(el: XmlElement, st: PageState): DrawParamDef | undefined {
+  const id = (el.attrLocal("DrawParam") || "").trim();
+  if (!id) return undefined;
+  return st.resMaps.drawParams[id];
+}
+
+/**
+ * 根据对象的 Fill / Stroke 属性、内联颜色子元素与 DrawParam 引用推断填充与描边颜色。
+ * 优先级：对象内联颜色 > DrawParam 颜色；Fill/Stroke="false" 显式关闭对应绘制。
+ */
+function resolveStrokeFill(
+  el: XmlElement,
+  dp?: DrawParamDef
+): { fill: string | null; stroke: string | null } {
   const fillAttr = el.attrLocal("Fill");
   const strokeAttr = el.attrLocal("Stroke");
-  const fillColor = parseObjectColor(el, "FillColor");
-  const strokeColor = parseObjectColor(el, "StrokeColor");
+  const fillColor = parseObjectColor(el, "FillColor") ?? dp?.fillColor ?? null;
+  const strokeColor = parseObjectColor(el, "StrokeColor") ?? dp?.strokeColor ?? null;
   let fill: string | null = null;
   let stroke: string | null = null;
   if (fillAttr !== "false") {
@@ -401,7 +444,7 @@ function resolveStrokeFill(el: XmlElement): { fill: string | null; stroke: strin
     else if (strokeAttr === "true") stroke = "#000000";
   }
   if (!fill && !stroke && fillAttr === undefined && strokeAttr === undefined) {
-    // 属性缺省：有颜色元素则按颜色绘制，都没有则默认黑色描边
+    // 属性缺省：有颜色元素或 DrawParam 颜色则按颜色绘制，都没有则默认黑色描边
     if (fillColor || strokeColor) {
       fill = fillColor;
       stroke = strokeColor;
@@ -440,11 +483,32 @@ function decodeBytes(bytes: Uint8Array, encoding: string): string | null {
   }
 }
 
+/** TextCode 文本编码风格：规范直接写文本；部分生成器写成 UTF-16BE 十六进制串 */
+type TextCodeMode = "hex" | "text";
+
+/** 扫描页面内全部 TextCode，任一条不是纯十六进制串即按规范的直接文本解析 */
+function detectTextCodeMode(root: XmlElement): TextCodeMode {
+  let any = false;
+  let allHex = true;
+  walkXml(root, 0, el => {
+    if (el.local !== "TextCode" || !allHex) return;
+    const raw = (el.text || "").replace(/\s+/g, "");
+    if (!raw) return;
+    any = true;
+    if (!/^[0-9a-fA-F]+$/.test(raw)) allHex = false;
+  });
+  return any && allHex ? "hex" : "text";
+}
+
 /**
- * 解码 TextCode：内容为十六进制串。优先按 UTF-16BE 解码（OFD 规范），
- * 不可读时依次尝试 UTF-8 与 GBK；全部失败返回 null。
+ * 解码 TextCode：text 模式直接使用原文；hex 模式内容为十六进制串，
+ * 优先按 UTF-16BE 解码，不可读时依次尝试 UTF-8 与 GBK；全部失败返回 null。
  */
-function decodeTextCode(raw: string): string | null {
+function decodeTextCode(raw: string, mode: TextCodeMode): string | null {
+  if (mode === "text") {
+    if (!raw || !raw.trim()) return null;
+    return isReadableText(raw) ? raw : null;
+  }
   const hex = (raw || "").replace(/\s+/g, "");
   if (!hex || hex.length < 2 || hex.length % 2 !== 0 || /[^0-9a-fA-F]/.test(hex)) {
     // 奇数长度：尝试忽略末尾半字节
@@ -487,6 +551,79 @@ interface CtmApprox {
 
 const IDENTITY_CTM: CtmApprox = { a: 1, d: 1, e: 0, f: 0 };
 
+/** 内容坐标单位候选 */
+type UnitName = "mm" | "pt" | "px";
+
+interface UnitCandidate {
+  name: UnitName;
+  /** 1 个内容单位对应的毫米数 */
+  mmPerUnit: number;
+  toPx: (v: number) => number;
+}
+
+const UNIT_CANDIDATES: readonly UnitCandidate[] = [
+  { name: "mm", mmPerUnit: 1, toPx: mmToPx },
+  { name: "pt", mmPerUnit: 25.4 / 72, toPx: ptToPx },
+  { name: "px", mmPerUnit: 25.4 / 96, toPx: (v: number) => v }
+];
+
+/** 单页内容坐标系换算信息 */
+interface PageGeom {
+  unit: UnitName;
+  toPx: (v: number) => number;
+  /** 内容坐标系下的页面宽高 */
+  widthUnits: number;
+  heightUnits: number;
+  /** 换算后的页面宽高（CSS px） */
+  widthPx: number;
+  heightPx: number;
+}
+
+function axisMatches(actualMm: number, expectedMm: number): boolean {
+  if (!(actualMm > 0) || !(expectedMm > 0)) return false;
+  return Math.abs(actualMm - expectedMm) <= Math.max(1, expectedMm * 0.02);
+}
+
+/**
+ * 解析单页坐标系单位与页面尺寸。
+ * 规范中坐标单位为 mm，但部分生成器把 Page/Area/PhysicalBox 与对象坐标写成 pt / px，
+ * 而 Document.xml 仍保留默认 A4（210×297mm）。这里以 Document 物理尺寸为参照，
+ * 选取换算后物理尺寸与 Document 至少一轴吻合的单位；全不吻合时按 mm 处理。
+ */
+function resolvePageGeom(pageBox: Box | null, docWMm: number, docHMm: number): PageGeom {
+  if (!pageBox || !(pageBox.w > 0) || !(pageBox.h > 0)) {
+    return {
+      unit: "mm",
+      toPx: mmToPx,
+      widthUnits: docWMm,
+      heightUnits: docHMm,
+      widthPx: mmToPx(docWMm),
+      heightPx: mmToPx(docHMm)
+    };
+  }
+  let best: UnitCandidate | null = null;
+  let bestScore = 0;
+  for (const c of UNIT_CANDIDATES) {
+    const physW = pageBox.w * c.mmPerUnit;
+    const physH = pageBox.h * c.mmPerUnit;
+    if (physW < 5 || physW > 5000 || physH < 5 || physH > 5000) continue;
+    const score = (axisMatches(physW, docWMm) ? 1 : 0) + (axisMatches(physH, docHMm) ? 1 : 0);
+    if (score > bestScore) {
+      bestScore = score;
+      best = c;
+    }
+  }
+  const chosen = best ?? UNIT_CANDIDATES[0];
+  return {
+    unit: chosen.name,
+    toPx: chosen.toPx,
+    widthUnits: pageBox.w,
+    heightUnits: pageBox.h,
+    widthPx: chosen.toPx(pageBox.w),
+    heightPx: chosen.toPx(pageBox.h)
+  };
+}
+
 function readCtmMatrix(el: XmlElement): number[] | null {
   let raw = el.attrLocal("CTM");
   if (!raw) {
@@ -498,17 +635,17 @@ function readCtmMatrix(el: XmlElement): number[] | null {
   return nums.length >= 6 ? nums.slice(0, 6) : null;
 }
 
-/** 应用 CTM 近似变换到 Boundaary 框，并换算为页面 px */
-function mapBox(b: Box, ctm: CtmApprox): { x: number; y: number; w: number; h: number } {
+/** 应用 CTM 近似变换到 Boundary 框，并按页面单位换算为 px */
+function mapBox(b: Box, ctm: CtmApprox, toPx: (v: number) => number): { x: number; y: number; w: number; h: number } {
   const sx = Math.abs(ctm.a);
   const sy = Math.abs(ctm.d);
   const x0 = ctm.a * b.x + ctm.e;
   const y0 = ctm.d * b.y + ctm.f;
   return {
-    x: mmToPx(Math.min(x0, x0 + ctm.a * b.w)),
-    y: mmToPx(Math.min(y0, y0 + ctm.d * b.h)),
-    w: mmToPx(sx * b.w),
-    h: mmToPx(sy * b.h)
+    x: toPx(Math.min(x0, x0 + ctm.a * b.w)),
+    y: toPx(Math.min(y0, y0 + ctm.d * b.h)),
+    w: toPx(sx * b.w),
+    h: toPx(sy * b.h)
   };
 }
 
@@ -627,6 +764,8 @@ interface PageState {
   resources: Record<string, OfdResource>;
   /** 已加载的图片路径（小写）→ 资源编号 */
   mediaByPath: Map<string, string>;
+  /** 当前页 TextCode 编码风格 */
+  textMode: TextCodeMode;
   warnOnce(code: string, message: string): void;
 }
 
@@ -637,8 +776,7 @@ function mimeForName(name: string): string | null {
   return MIME_BY_EXT[ext] || null;
 }
 
-function findCtm(el: XmlElement, st: PageState): CtmApprox {
-  const m = readCtmMatrix(el);
+function ctmFromMatrix(m: number[] | null, st: PageState): CtmApprox {
   if (!m) return IDENTITY_CTM;
   // 旋转 / 斜切分量无法用轴对齐 Canvas 近似，忽略并告警
   if (Math.abs(m[1]) > 1e-6 || Math.abs(m[2]) > 1e-6) {
@@ -647,17 +785,22 @@ function findCtm(el: XmlElement, st: PageState): CtmApprox {
   return { a: m[0], d: m[3], e: m[4], f: m[5] };
 }
 
+function findCtm(el: XmlElement, st: PageState): CtmApprox {
+  return ctmFromMatrix(readCtmMatrix(el), st);
+}
+
 /** 解析 AbbreviatedData：M/S、L、Q、B、C、Z、A；坐标换算为页面 px */
 function parseAbbreviatedData(
   raw: string,
   box: Box,
   ctm: CtmApprox,
+  toPx: (v: number) => number,
   st: PageState
 ): PathCmd[] {
   const tokens = raw.replace(/,/g, " ").split(/\s+/).filter(t => t.length > 0);
   const cmds: PathCmd[] = [];
-  const mapX = (x: number): number => mmToPx(ctm.a * (box.x + x) + ctm.e);
-  const mapY = (y: number): number => mmToPx(ctm.d * (box.y + y) + ctm.f);
+  const mapX = (x: number): number => toPx(ctm.a * (box.x + x) + ctm.e);
+  const mapY = (y: number): number => toPx(ctm.d * (box.y + y) + ctm.f);
   let i = 0;
   const readNums = (n: number): number[] | null => {
     if (i + n > tokens.length) return null;
@@ -803,7 +946,7 @@ function parseAbbreviatedData(
   return cmds;
 }
 
-function parsePathObject(el: XmlElement, st: PageState): OfdPathItem | null {
+function parsePathObject(el: XmlElement, st: PageState, geom: PageGeom): OfdPathItem | null {
   const box = parseBox(el.attrLocal("Boundary"));
   if (!box) {
     st.warnOnce("ofd.structure", "路径对象缺少有效 Boundary，已跳过");
@@ -812,14 +955,17 @@ function parsePathObject(el: XmlElement, st: PageState): OfdPathItem | null {
   const abbrEl = el.find("AbbreviatedData");
   if (!abbrEl || !(abbrEl.text || "").trim()) return null;
   const ctm = findCtm(el, st);
-  const cmds = parseAbbreviatedData(abbrEl.text, box, ctm, st);
+  const dp = resolveDrawParam(el, st);
+  const cmds = parseAbbreviatedData(abbrEl.text, box, ctm, geom.toPx, st);
   if (cmds.length === 0) return null;
   const lineWidthRaw = el.attrLocal("LineWidth");
   const lineWidthMm =
-    lineWidthRaw !== undefined && lineWidthRaw !== "" ? parseNum(lineWidthRaw, DEFAULT_LINE_WIDTH_MM) : DEFAULT_LINE_WIDTH_MM;
+    lineWidthRaw !== undefined && lineWidthRaw !== ""
+      ? parseNum(lineWidthRaw, DEFAULT_LINE_WIDTH_MM)
+      : dp?.lineWidth ?? DEFAULT_LINE_WIDTH_MM;
   const avgScale = (Math.abs(ctm.a) + Math.abs(ctm.d)) / 2;
-  const geo = mapBox(box, ctm);
-  const colors = resolveStrokeFill(el);
+  const geo = mapBox(box, ctm, geom.toPx);
+  const colors = resolveStrokeFill(el, dp);
   return {
     kind: "path",
     x: geo.x,
@@ -833,7 +979,7 @@ function parsePathObject(el: XmlElement, st: PageState): OfdPathItem | null {
   };
 }
 
-function parseTextObject(el: XmlElement, st: PageState): OfdTextItem | null {
+function parseTextObject(el: XmlElement, st: PageState, geom: PageGeom): OfdTextItem | null {
   const box = parseBox(el.attrLocal("Boundary"));
   if (!box) {
     st.warnOnce("ofd.structure", "文本对象缺少有效 Boundary，已跳过");
@@ -842,7 +988,7 @@ function parseTextObject(el: XmlElement, st: PageState): OfdTextItem | null {
   let text = "";
   let undecodable = false;
   for (const tc of el.findAll("TextCode")) {
-    const decoded = decodeTextCode(tc.text || "");
+    const decoded = decodeTextCode(tc.text || "", st.textMode);
     if (decoded === null) undecodable = true;
     else text += decoded;
   }
@@ -855,11 +1001,16 @@ function parseTextObject(el: XmlElement, st: PageState): OfdTextItem | null {
   const sizeAttr = el.attrLocal("Size");
   const sizeMm = sizeAttr !== undefined && sizeAttr !== "" ? parseNum(sizeAttr, DEFAULT_FONT_SIZE_MM) : DEFAULT_FONT_SIZE_MM;
   const ctm = findCtm(el, st);
-  const sx = Math.abs(ctm.a);
-  const sy = Math.abs(ctm.d);
-  const avgScale = (sx + sy) / 2;
-  const geo = mapBox(box, ctm);
-  const color = parseObjectColor(el, "FillColor") || "#000000";
+  const dp = resolveDrawParam(el, st);
+  // Boundary 已是页面坐标系下的文本框，CTM 仅描述字形缩放（横向压缩由渲染端按框宽适配）
+  const geo = {
+    x: geom.toPx(box.x),
+    y: geom.toPx(box.y),
+    w: geom.toPx(box.w),
+    h: geom.toPx(box.h)
+  };
+  const scaleY = Math.abs(ctm.d) > 1e-6 ? Math.abs(ctm.d) : 1;
+  const color = parseObjectColor(el, "FillColor") ?? dp?.fillColor ?? "#000000";
   const item: OfdTextItem = {
     kind: "text",
     x: geo.x,
@@ -867,14 +1018,67 @@ function parseTextObject(el: XmlElement, st: PageState): OfdTextItem | null {
     w: geo.w,
     h: geo.h,
     text,
-    size: Math.max(1, mmToPx(Math.abs(sizeMm)) * avgScale),
+    size: Math.max(1, mmToPx(Math.abs(sizeMm)) * scaleY),
     color
   };
   if (fontName) item.font = fontName;
   return item;
 }
 
-function parseImageObject(el: XmlElement, st: PageState): OfdImageItem | null {
+/**
+ * 解析图像对象显示框。
+ * 规范写法：Boundary 即图像在页面坐标系中的显示框，CTM 仅描述图像内容坐标到该框的映射。
+ * 兼容部分生成器：Boundary 写成整页尺寸、CTM 的 a/d 即图像宽高（把归一化图像坐标系映射到页面，
+ * 并带 e/f 平移），此时真实显示区域为 [e, e+a] × [f, f+d]。
+ */
+function parseImageBox(
+  box: Box,
+  matrix: number[] | null,
+  geom: PageGeom
+): { x: number; y: number; w: number; h: number } {
+  if (matrix && Math.abs(matrix[1]) <= 1e-6 && Math.abs(matrix[2]) <= 1e-6) {
+    const tolX = Math.max(1, geom.widthUnits * 0.02);
+    const tolY = Math.max(1, geom.heightUnits * 0.02);
+    const wholePage =
+      Math.abs(box.x) <= tolX &&
+      Math.abs(box.y) <= tolY &&
+      Math.abs(box.w - geom.widthUnits) <= tolX &&
+      Math.abs(box.h - geom.heightUnits) <= tolY;
+    if (wholePage) {
+      const a = matrix[0];
+      const d = matrix[3];
+      const e = matrix[4];
+      const f = matrix[5];
+      const x0 = Math.min(e, e + a);
+      const x1 = Math.max(e, e + a);
+      const y0 = Math.min(f, f + d);
+      const y1 = Math.max(f, f + d);
+      if (
+        Math.abs(a) > 1e-6 &&
+        Math.abs(d) > 1e-6 &&
+        x0 >= -tolX &&
+        y0 >= -tolY &&
+        x1 <= geom.widthUnits + tolX &&
+        y1 <= geom.heightUnits + tolY
+      ) {
+        return {
+          x: geom.toPx(x0),
+          y: geom.toPx(y0),
+          w: geom.toPx(x1 - x0),
+          h: geom.toPx(y1 - y0)
+        };
+      }
+    }
+  }
+  return {
+    x: geom.toPx(box.x),
+    y: geom.toPx(box.y),
+    w: geom.toPx(box.w),
+    h: geom.toPx(box.h)
+  };
+}
+
+function parseImageObject(el: XmlElement, st: PageState, geom: PageGeom): OfdImageItem | null {
   const box = parseBox(el.attrLocal("Boundary"));
   if (!box) {
     st.warnOnce("ofd.structure", "图像对象缺少有效 Boundary，已跳过");
@@ -885,8 +1089,9 @@ function parseImageObject(el: XmlElement, st: PageState): OfdImageItem | null {
     st.warnOnce("ofd.image", "图像对象缺少资源编号，已跳过该图片");
     return null;
   }
-  const ctm = findCtm(el, st);
-  const geo = mapBox(box, ctm);
+  const matrix = readCtmMatrix(el);
+  ctmFromMatrix(matrix, st);
+  const geo = parseImageBox(box, matrix, geom);
   // 1) 资源 XML MultiMedia 映射
   let zipPath: string | null = null;
   const mapped = st.resMaps.media[resourceId];
@@ -954,7 +1159,7 @@ function parseImageObject(el: XmlElement, st: PageState): OfdImageItem | null {
 }
 
 /** 递归收集页面对象（Layer / Content / GroupObject 等容器均向下遍历） */
-function collectObjects(el: XmlElement, depth: number, st: PageState, items: OfdItem[]): void {
+function collectObjects(el: XmlElement, depth: number, st: PageState, items: OfdItem[], geom: PageGeom): void {
   if (depth > 32) return;
   for (const child of el.children) {
     if (items.length >= MAX_ITEMS_PER_PAGE) {
@@ -963,18 +1168,18 @@ function collectObjects(el: XmlElement, depth: number, st: PageState, items: Ofd
     }
     const local = child.local;
     if (local === "PathObject") {
-      const it = parsePathObject(child, st);
+      const it = parsePathObject(child, st, geom);
       if (it) items.push(it);
     } else if (local === "TextObject") {
-      const it = parseTextObject(child, st);
+      const it = parseTextObject(child, st, geom);
       if (it) items.push(it);
     } else if (local === "ImageObject") {
-      const it = parseImageObject(child, st);
+      const it = parseImageObject(child, st, geom);
       if (it) items.push(it);
     } else if (local === "TemplatePage" || local === "TemplatePageBase") {
       st.warnOnce("ofd.template", "暂不支持模板页绘制，已忽略模板页面引用");
     } else {
-      collectObjects(child, depth + 1, st, items);
+      collectObjects(child, depth + 1, st, items, geom);
     }
   }
 }
@@ -1072,11 +1277,11 @@ export function parseOfd(buf: ArrayBuffer, ctx: ParseContext): OfdDoc {
   } else {
     warnOnce("ofd.structure", "缺少页面物理尺寸，已按 A4（210×297mm）处理");
   }
-  const pageWidth = mmToPx(pageWMm);
-  const pageHeight = mmToPx(pageHMm);
+  const defaultWidthPx = mmToPx(pageWMm);
+  const defaultHeightPx = mmToPx(pageHMm);
 
   // 3) 资源映射（PublicRes / DocumentRes）
-  const resMaps: ResMaps = { fonts: {}, media: {} };
+  const resMaps: ResMaps = { fonts: {}, media: {}, drawParams: {} };
   const loadedRes: Record<string, boolean> = {};
   const loadResRef = (el: XmlElement | undefined): void => {
     if (!el) return;
@@ -1106,6 +1311,7 @@ export function parseOfd(buf: ArrayBuffer, ctx: ParseContext): OfdDoc {
     resMaps,
     resources,
     mediaByPath: new Map<string, string>(),
+    textMode: "text",
     warnOnce
   };
 
@@ -1158,15 +1364,27 @@ export function parseOfd(buf: ArrayBuffer, ctx: ParseContext): OfdDoc {
       throw err;
     }
     if (!contentRoot) continue;
+    // 页级 Area/PhysicalBox 可覆盖文档默认尺寸，同时用于判定该页坐标系单位（mm / pt / px）
+    const pageAreaEl = contentRoot.find("Area");
+    const pageBoxEl = pageAreaEl ? pageAreaEl.find("PhysicalBox") : undefined;
+    let pageBox: Box | null = null;
+    if (pageBoxEl) {
+      const nums = parseNumList(pageBoxEl.text);
+      if (nums.length >= 4 && nums[2] > 0 && nums[3] > 0) {
+        pageBox = { x: nums[0], y: nums[1], w: nums[2], h: nums[3] };
+      }
+    }
+    const geom = resolvePageGeom(pageBox, pageWMm, pageHMm);
+    state.textMode = detectTextCodeMode(contentRoot);
     const items: OfdItem[] = [];
-    collectObjects(contentRoot, 0, state, items);
-    pages.push({ width: pageWidth, height: pageHeight, items });
+    collectObjects(contentRoot, 0, state, items, geom);
+    pages.push({ width: geom.widthPx, height: geom.heightPx, items });
   }
   ctx.progress(1, "解析完成");
   return {
     format: "ofd",
-    pageWidth,
-    pageHeight,
+    pageWidth: pages.length > 0 ? pages[0].width : defaultWidthPx,
+    pageHeight: pages.length > 0 ? pages[0].height : defaultHeightPx,
     pages,
     resources
   };
