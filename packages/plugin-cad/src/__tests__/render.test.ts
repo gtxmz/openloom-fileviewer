@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { classifyStrokeCell, computeInitialBounds, strokeGridSize, visibleCellRange } from "../render";
+import { classifyStrokeCell, computeInitialBounds, computeSavedViewLayout, strokeGridSize, visibleCellRange } from "../render";
 import type { CadDoc, CadShape } from "../model";
 
 function boxShape(b: [number, number, number, number]): CadShape {
@@ -72,6 +72,37 @@ describe("初始适应包围盒", () => {
     expect(fit[1]).toBeGreaterThan(0);
     expect(fit[2]).toBeLessThan(200);
     expect(fit[3]).toBeLessThan(200);
+  });
+});
+
+describe("保存视口的初始布局", () => {
+  const bounds: [number, number, number, number] = [0, 0, 100, 100];
+  // 与渲染器一致的适应窗口比例：min((1000-32)/100, (800-32)/100)
+  const baseScale = Math.min((1000 - 32) / 100, (800 - 32) / 100);
+
+  it("视口高度映射渲染视口高度，视口中心对准视口中央", () => {
+    const layout = computeSavedViewLayout({ centerX: 50, centerY: 50, height: 50 }, bounds, 1000, 800, baseScale);
+    expect(layout).not.toBeNull();
+    if (!layout) return;
+    expect(baseScale * layout.zoom).toBeCloseTo(800 / 50, 5);
+    expect(layout.panX).toBeCloseTo(316, 5);
+    expect(layout.panY).toBeCloseTo(416, 5);
+  });
+
+  it("保存视口与图纸不相交或数据非法时回退", () => {
+    expect(computeSavedViewLayout({ centerX: 10000, centerY: 10000, height: 50 }, bounds, 1000, 800, baseScale)).toBeNull();
+    expect(computeSavedViewLayout({ centerX: 50, centerY: 50, height: 0 }, bounds, 1000, 800, baseScale)).toBeNull();
+    expect(computeSavedViewLayout({ centerX: NaN, centerY: 50, height: 50 }, bounds, 1000, 800, baseScale)).toBeNull();
+    expect(computeSavedViewLayout({ centerX: 50, centerY: 50, height: 50 }, bounds, 0, 800, baseScale)).toBeNull();
+  });
+
+  it("极小保存缩放受最小缩放限制且平移不越界", () => {
+    const layout = computeSavedViewLayout({ centerX: 50, centerY: 50, height: 100000 }, bounds, 1000, 800, baseScale);
+    expect(layout).not.toBeNull();
+    if (!layout) return;
+    expect(layout.zoom).toBe(0.1);
+    expect(layout.panX).toBe(0);
+    expect(layout.panY).toBe(0);
   });
 });
 

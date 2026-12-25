@@ -1,8 +1,8 @@
 /**
  * DXF 只读解析器（ASCII 文本与二进制 DXF，R12 ~ R2018）。
- * 支持常见二维实体：LINE / LWPOLYLINE / POLYLINE / CIRCLE / ARC / ELLIPSE / SPLINE /
- * TEXT / MTEXT / INSERT（含嵌套块与 MINSERT 阵列）/ DIMENSION（展开匿名块）/ HATCH /
- * SOLID / TRACE / 3DFACE / LEADER。
+ * 支持常见二维实体：LINE / LWPOLYLINE / POLYLINE（含 3D 多边形网格与多面网格）/ CIRCLE / ARC / ELLIPSE / SPLINE /
+ * HELIX / MESH / TEXT / MTEXT / INSERT（含嵌套块、MINSERT 阵列与 ATTRIB）/ DIMENSION（展开匿名块）/ HATCH /
+ * SOLID / TRACE / 3DFACE / LEADER / MLINE / POINT / RAY / XLINE / TOLERANCE / MULTILEADER / ACAD_TABLE。
  * 坐标保持 CAD 世界坐标（y 轴向上、角度逆时针），由渲染器统一翻转 y 轴。
  */
 import {
@@ -32,13 +32,14 @@ import {
   type Point2,
   type PolyVertex
 } from "./geometry";
-import type { CadDoc, CadLayerInfo, CadNotice, CadShape, CadText } from "./model";
+import { clipInfiniteLine, type CadDoc, type CadLayerInfo, type CadNotice, type CadShape, type CadText } from "./model";
 
 const MAX_SHAPES = 500_000;
 const MAX_TEXTS = 30_000;
 const MAX_LAYERS = 4_096;
 const MAX_BLOCK_DEPTH = 8;
 const MAX_DROPPED_TYPES = 8;
+const MAX_MESH_VERTS = 200_000;
 
 export const DXF_FORMAT = "dxf";
 
@@ -357,6 +358,36 @@ export function applyViewTwist(doc: CadDoc, angle: number): void {
   if (Number.isFinite(bx0) && bx0 <= bx1 && by0 <= by1) doc.bounds = [bx0, by0, bx1, by1];
 }
 
+export interface VportViewData {
+  twist: number;
+  centerX: number;
+  centerY: number;
+  height: number;
+  targetX?: number;
+  targetY?: number;
+}
+
+/**
+ * 应用 VPORT 视口：按扭转角旋转整图，并把 DCS 视口中心换算到旋转后的图纸坐标系。
+ * 视口中心以视图目标点为 DCS 原点，需叠加按扭转角旋转后的目标点偏移。
+ */
+export function applyVportView(doc: CadDoc, vp: VportViewData): void {
+  applyViewTwist(doc, vp.twist);
+  let a = vp.twist % (Math.PI * 2);
+  if (a > Math.PI) a -= Math.PI * 2;
+  if (a < -Math.PI) a += Math.PI * 2;
+  if (!Number.isFinite(a)) a = 0;
+  const cos = Math.cos(a);
+  const sin = Math.sin(a);
+  const tx = vp.targetX ?? 0;
+  const ty = vp.targetY ?? 0;
+  doc.view = {
+    centerX: vp.centerX + tx * cos - ty * sin,
+    centerY: vp.centerY + tx * sin + ty * cos,
+    height: vp.height
+  };
+}
+
 /* ───────────────────────── 记录读取 ───────────────────────── */
 
 const BINARY_SENTINEL = "AutoCAD Binary DXF\r\n\x1a\0";
@@ -527,6 +558,7 @@ class DxfBuilder {
   private layerLtype: string[] = [];
   private layerIndex = new Map<string, number>();
   blocks = new Map<string, BlockDef>();
+  private blockRecordNames = new Map<string, string>();
   ltypes = new Map<string, number[]>();
   shapes: CadShape[] = [];
   texts: CadText[] = [];
@@ -536,8 +568,10 @@ class DxfBuilder {
   dropped = new Map<string, number>();
   version = "";
   ltScale = 1;
-  activeVportTwist: number | null = null;
-  firstVportTwist: number | null = null;
+  activeVport: { twist: number; view: VportViewData | null } | null = null;
+  firstVport: { twist: number; view: VportViewData | null } | null = null;
+  private pendingInfinite: { style: Style; x: number; y: number; dx: number; dy: number; ray: boolean }[] = [];
+  private pendingPoints: { style: Style; x: number; y: number }[] = [];
 
   constructor(private ctx: ParseContext) {}
 
@@ -583,8 +617,21 @@ class DxfBuilder {
     const name = b.str(2, "").trim().toUpperCase();
     const twist = b.num(51, 0) * (Math.PI / 180);
     if (!Number.isFinite(twist)) return;
-    if (name.startsWith("*ACTIVE")) this.activeVportTwist = twist;
-    else if (this.firstVportTwist === null) this.firstVportTwist = twist;
+    const centerX = b.num(12, NaN);
+    const centerY = b.num(22, NaN);
+    const height = b.num(40, NaN);
+    const dx = b.num(16, 0);
+    const dy = b.num(26, 0);
+    const dz = b.num(36, 1);
+    // 仅平面视图（视向 +Z）才按保存的视口还原二维预览
+    const planar = Math.abs(dx) < 1e-6 && Math.abs(dy) < 1e-6 && dz > 0;
+    const view: VportViewData | null =
+      planar && Number.isFinite(centerX) && Number.isFinite(centerY) && Number.isFinite(height) && height > 0
+        ? { twist, centerX, centerY, height, targetX: b.num(17, 0), targetY: b.num(27, 0) }
+        : null;
+    const info = { twist, view };
+    if (name.startsWith("*ACTIVE")) this.activeVport = info;
+    else if (this.firstVport === null) this.firstVport = info;
   }
 
   private addLtype(b: Bag): void {
@@ -746,6 +793,12 @@ class DxfBuilder {
           if (tableName === "LAYER" && entry.type === "LAYER") this.addLayerFromTable(new Bag(entry));
           else if (tableName === "LTYPE" && entry.type === "LTYPE") this.addLtype(new Bag(entry));
           else if (tableName === "VPORT" && entry.type === "VPORT") this.addVport(new Bag(entry));
+          else if (tableName === "BLOCK_RECORD" && entry.type === "BLOCK_RECORD") {
+            const bb = new Bag(entry);
+            const h = bb.str(5, "").trim().toUpperCase();
+            const name = bb.str(2, "").trim().toUpperCase();
+            if (h && name) this.blockRecordNames.set(h, name);
+          }
           j++;
         }
         i = j + 1;
@@ -794,6 +847,18 @@ class DxfBuilder {
         i = j;
         continue;
       }
+      if (type === "INSERT") {
+        let j = i + 1;
+        const attribs: Rec[] = [];
+        while (j < to && recs[j].type === "ATTRIB") {
+          attribs.push(recs[j]);
+          j++;
+        }
+        if (attribs.length > 0 && j < to && recs[j].type === "SEQEND") j++;
+        this.buildInsert(rec, ec, attribs);
+        i = attribs.length > 0 ? j : i + 1;
+        continue;
+      }
       switch (type) {
         case "LINE":
           this.buildLine(rec, ec);
@@ -813,14 +878,17 @@ class DxfBuilder {
         case "SPLINE":
           this.buildSpline(rec, ec);
           break;
+        case "HELIX":
+          this.buildHelix(rec, ec);
+          break;
+        case "MESH":
+          this.buildMesh(rec, ec);
+          break;
         case "TEXT":
           this.buildText(rec, ec);
           break;
         case "MTEXT":
           this.buildMText(rec, ec);
-          break;
-        case "INSERT":
-          this.buildInsert(rec, ec);
           break;
         case "DIMENSION":
           this.buildDimension(rec, ec);
@@ -838,9 +906,31 @@ class DxfBuilder {
         case "LEADER":
           this.buildLeader(rec, ec);
           break;
+        case "MLINE":
+          this.buildMline(rec, ec);
+          break;
         case "POINT":
+          this.buildPoint(rec, ec);
+          break;
+        case "RAY":
+          this.buildInfinite(rec, ec, true);
+          break;
+        case "XLINE":
+          this.buildInfinite(rec, ec, false);
+          break;
+        case "TOLERANCE":
+          this.buildTolerance(rec, ec);
+          break;
+        case "MULTILEADER":
+        case "MLEADER":
+          this.buildMultiLeader(rec, ec);
+          break;
+        case "ACAD_TABLE":
+          this.buildAcadTable(rec, ec);
+          break;
         case "SEQEND":
         case "ATTRIB":
+        case "ATTDEF":
         case "VERTEX":
         case "ENDBLK":
           break;
@@ -850,6 +940,191 @@ class DxfBuilder {
       }
       i++;
     }
+  }
+
+  flushPending(): void {
+    if (this.pendingPoints.length > 0) {
+      const b = this.bounds;
+      const span = b.every(Number.isFinite) ? Math.max(b[2] - b[0], b[3] - b[1]) : 0;
+      const rad = span > 0 ? Math.max(span * 0.002, 1e-6) : 0.5;
+      for (const p of this.pendingPoints) {
+        this.addShape(p.style, [
+          { c: "M", x: p.x - rad, y: p.y },
+          { c: "L", x: p.x + rad, y: p.y },
+          { c: "M", x: p.x, y: p.y - rad },
+          { c: "L", x: p.x, y: p.y + rad }
+        ]);
+        this.entityCount++;
+      }
+      this.pendingPoints.length = 0;
+    }
+    if (this.pendingInfinite.length > 0) {
+      const b = this.bounds;
+      for (const l of this.pendingInfinite) {
+        const seg = clipInfiniteLine(b, l.x, l.y, l.dx, l.dy, l.ray);
+        if (!seg) continue;
+        if (Math.abs(seg.x1 - seg.x2) < 1e-12 && Math.abs(seg.y1 - seg.y2) < 1e-12) continue;
+        this.addShape(l.style, [
+          { c: "M", x: seg.x1, y: seg.y1 },
+          { c: "L", x: seg.x2, y: seg.y2 }
+        ]);
+        this.entityCount++;
+      }
+      this.pendingInfinite.length = 0;
+    }
+  }
+
+  private buildPoint(rec: Rec, ec: EntityCtx): void {
+    const b = new Bag(rec);
+    if (this.isPaperSpace(b, ec)) return;
+    const style = this.resolveStyle(b, ec);
+    if (!style) return;
+    const x = b.num(10);
+    const y = b.num(20);
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const p = applyPoint(ec.m, x, y);
+    this.pendingPoints.push({ style, x: p.x, y: p.y });
+  }
+
+  private buildInfinite(rec: Rec, ec: EntityCtx, ray: boolean): void {
+    const b = new Bag(rec);
+    if (this.isPaperSpace(b, ec)) return;
+    const style = this.resolveStyle(b, ec);
+    if (!style) return;
+    const x = b.num(10);
+    const y = b.num(20);
+    const dx = b.num(11);
+    const dy = b.num(21);
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    const p = applyPoint(ec.m, x, y);
+    const tx = ec.m.a * dx + ec.m.c * dy;
+    const ty = ec.m.b * dx + ec.m.d * dy;
+    if (!(Math.hypot(tx, ty) > 1e-12)) return;
+    this.pendingInfinite.push({ style, x: p.x, y: p.y, dx: tx, dy: ty, ray });
+  }
+
+  private buildTolerance(rec: Rec, ec: EntityCtx): void {
+    const b = new Bag(rec);
+    if (this.isPaperSpace(b, ec)) return;
+    const style = this.resolveStyle(b, ec);
+    if (!style) return;
+    const text = cleanMText(b.str(1, "")).replace(/\n/g, " ");
+    if (!text) return;
+    const m = multiply(ec.m, ocsMatrix(b.num(210, 0), b.num(220, 0), b.num(230, 1)));
+    const dx = b.num(11, 1);
+    const dy = b.num(21, 0);
+    const rot = Math.hypot(dx, dy) > 1e-12 ? Math.atan2(dy, dx) : 0;
+    const height = b.num(40, 2.5) > 0 ? b.num(40, 2.5) : 2.5;
+    this.emitText(style, m, b.num(10), b.num(20), height, rot, text, "left", undefined, 1, 0);
+    this.entityCount++;
+  }
+
+  private buildHelix(rec: Rec, ec: EntityCtx): void {
+    let cut = rec.codes.length;
+    for (let k = 0; k < rec.codes.length; k++) {
+      if (rec.codes[k] === 100 && rec.values[k].trim() === "AcDbHelix") {
+        cut = k;
+        break;
+      }
+    }
+    const splineRec: Rec = { type: rec.type, codes: rec.codes.slice(0, cut), values: rec.values.slice(0, cut) };
+    this.buildSpline(splineRec, ec);
+  }
+
+  private buildMesh(rec: Rec, ec: EntityCtx): void {
+    const b = new Bag(rec);
+    if (this.isPaperSpace(b, ec)) return;
+    const style = this.resolveStyle(b, ec);
+    if (!style) return;
+    const codes = rec.codes;
+    const values = rec.values;
+    const findCode = (code: number, from: number): number => {
+      for (let k = from; k < codes.length; k++) if (codes[k] === code) return k;
+      return -1;
+    };
+    const vStart = findCode(92, 0);
+    if (vStart < 0) return;
+    const nv = Math.floor(toNum(values[vStart]));
+    if (!(nv >= 0) || nv > MAX_MESH_VERTS) return;
+    let p = vStart + 1;
+    const verts: Point2[] = [];
+    while (p < codes.length && verts.length < nv) {
+      if (codes[p] === 10) {
+        const x = toNum(values[p]);
+        p++;
+        let y = 0;
+        if (p < codes.length && codes[p] === 20) {
+          y = toNum(values[p]);
+          p++;
+        }
+        if (p < codes.length && codes[p] === 30) p++;
+        verts.push({ x, y });
+      } else if (codes[p] === 20 || codes[p] === 30) {
+        p++;
+      } else {
+        break;
+      }
+    }
+    const faces: number[][] = [];
+    const fStart = findCode(93, p);
+    if (fStart >= 0) {
+      let q = fStart + 1;
+      const nf = Math.floor(toNum(values[fStart]));
+      for (let fi = 0; fi < nf && q < codes.length && codes[q] === 90; fi++) {
+        const len = Math.floor(toNum(values[q]));
+        q++;
+        if (!(len > 0 && len <= 1024)) break;
+        const face: number[] = [];
+        for (let k = 0; k < len && q < codes.length && codes[q] === 90; k++, q++) {
+          face.push(Math.floor(toNum(values[q])));
+        }
+        if (face.length >= 2) faces.push(face);
+      }
+      p = q;
+    }
+    const edges: [number, number][] = [];
+    const eStart = findCode(94, p);
+    if (eStart >= 0) {
+      let q = eStart + 1;
+      const n = Math.floor(toNum(values[eStart]));
+      for (let e = 0; e < n && q + 1 < codes.length && codes[q] === 90 && codes[q + 1] === 90; e++) {
+        edges.push([Math.floor(toNum(values[q])), Math.floor(toNum(values[q + 1]))]);
+        q += 2;
+      }
+    }
+    let hasZero = false;
+    let hasNv = false;
+    for (const face of faces) {
+      for (const v of face) {
+        if (v === 0) hasZero = true;
+        if (v === nv) hasNv = true;
+      }
+    }
+    const shift = hasNv && !hasZero ? 1 : 0;
+    const cmds: PathCmd[] = [];
+    for (const face of faces) {
+      const wpts: Point2[] = [];
+      for (const raw of face) {
+        const k = raw - shift;
+        if (k < 0 || k >= verts.length) continue;
+        wpts.push(applyPoint(ec.m, verts[k].x, verts[k].y));
+      }
+      if (wpts.length < 2) continue;
+      cmds.push({ c: "M", x: wpts[0].x, y: wpts[0].y });
+      for (let k = 1; k < wpts.length; k++) cmds.push({ c: "L", x: wpts[k].x, y: wpts[k].y });
+      cmds.push({ c: "Z" });
+    }
+    for (const [a0, b0] of edges) {
+      const a = a0 - shift;
+      const bb = b0 - shift;
+      if (a < 0 || a >= verts.length || bb < 0 || bb >= verts.length) continue;
+      const p1 = applyPoint(ec.m, verts[a].x, verts[a].y);
+      const p2 = applyPoint(ec.m, verts[bb].x, verts[bb].y);
+      cmds.push({ c: "M", x: p1.x, y: p1.y }, { c: "L", x: p2.x, y: p2.y });
+    }
+    if (cmds.length === 0) return;
+    this.addShape(style, cmds);
+    this.entityCount++;
   }
 
   private isPaperSpace(b: Bag, ec: EntityCtx): boolean {
@@ -950,8 +1225,12 @@ class DxfBuilder {
     const style = this.resolveStyle(b, ec);
     if (!style) return;
     const flags = b.num(70, 0);
-    if (flags & 16 || flags & 64) {
-      this.drop("POLYLINE(网格)");
+    if (flags & 64) {
+      this.buildPolylinePface(vertexRecs, style, ec);
+      return;
+    }
+    if (flags & 16) {
+      this.buildPolylineMesh(flags, b.num(71, 0), b.num(72, 0), vertexRecs, style, ec);
       return;
     }
     const is3d = (flags & 8) !== 0;
@@ -966,6 +1245,403 @@ class DxfBuilder {
     if (verts.length < 2) return;
     this.addShape(style, transformPath(polylineCmds(verts, closed), m));
     this.entityCount++;
+  }
+
+  private buildPolylineMesh(
+    flags: number,
+    mCount: number,
+    nCount: number,
+    vertexRecs: Rec[],
+    style: Style,
+    ec: EntityCtx
+  ): void {
+    const verts: Point2[] = [];
+    for (const vr of vertexRecs) {
+      if (verts.length >= MAX_MESH_VERTS) break;
+      const vb = new Bag(vr);
+      if ((vb.num(70, 0) & 128) !== 0) continue;
+      const x = vb.num(10);
+      const y = vb.num(20);
+      if (Number.isFinite(x) && Number.isFinite(y)) verts.push({ x, y });
+    }
+    if (verts.length < 2) return;
+    const cmds: PathCmd[] = [];
+    const closedM = (flags & 1) !== 0;
+    const closedN = (flags & 32) !== 0;
+    const m = Math.floor(mCount);
+    const n = Math.floor(nCount);
+    const addPath = (pts: Point2[], close: boolean): void => {
+      const p0 = applyPoint(ec.m, pts[0].x, pts[0].y);
+      cmds.push({ c: "M", x: p0.x, y: p0.y });
+      for (let i = 1; i < pts.length; i++) {
+        const p = applyPoint(ec.m, pts[i].x, pts[i].y);
+        cmds.push({ c: "L", x: p.x, y: p.y });
+      }
+      if (close) cmds.push({ c: "Z" });
+    };
+    if (m >= 2 && n >= 2 && m * n <= MAX_MESH_VERTS && verts.length >= m * n) {
+      for (let row = 0; row < m; row++) {
+        const rowPts: Point2[] = [];
+        for (let col = 0; col < n; col++) rowPts.push(verts[row * n + col]);
+        addPath(rowPts, closedN);
+      }
+      for (let col = 0; col < n; col++) {
+        const colPts: Point2[] = [];
+        for (let row = 0; row < m; row++) colPts.push(verts[row * n + col]);
+        addPath(colPts, closedM);
+      }
+    } else {
+      addPath(verts.slice(0, 20_000), false);
+    }
+    this.addShape(style, cmds);
+    this.entityCount++;
+  }
+
+  private buildPolylinePface(vertexRecs: Rec[], style: Style, ec: EntityCtx): void {
+    const verts: Point2[] = [];
+    const faces: number[][] = [];
+    for (const vr of vertexRecs) {
+      const vb = new Bag(vr);
+      if ((vb.num(70, 0) & 128) !== 0) {
+        if (faces.length >= MAX_MESH_VERTS) continue;
+        const idx: number[] = [];
+        for (const code of [71, 72, 73, 74]) {
+          const n = vb.num(code, 0);
+          if (n !== 0) idx.push(n);
+        }
+        if (idx.length >= 2) faces.push(idx);
+      } else if (verts.length < MAX_MESH_VERTS) {
+        const x = vb.num(10);
+        const y = vb.num(20);
+        if (Number.isFinite(x) && Number.isFinite(y)) verts.push({ x, y });
+      }
+    }
+    if (faces.length === 0) return;
+    const cmds: PathCmd[] = [];
+    for (const face of faces) {
+      const wpts: Point2[] = [];
+      for (const raw of face) {
+        const k = Math.abs(raw) - 1;
+        if (k < 0 || k >= verts.length) continue;
+        wpts.push(applyPoint(ec.m, verts[k].x, verts[k].y));
+      }
+      if (wpts.length < 2) continue;
+      cmds.push({ c: "M", x: wpts[0].x, y: wpts[0].y });
+      for (let k = 1; k < wpts.length; k++) cmds.push({ c: "L", x: wpts[k].x, y: wpts[k].y });
+      cmds.push({ c: "Z" });
+    }
+    if (cmds.length === 0) return;
+    this.addShape(style, cmds);
+    this.entityCount++;
+  }
+
+  private buildMultiLeader(rec: Rec, ec: EntityCtx): void {
+    const b = new Bag(rec);
+    if (this.isPaperSpace(b, ec)) return;
+    const style = this.resolveStyle(b, ec);
+    if (!style) return;
+    const codes = rec.codes;
+    const values = rec.values;
+    const num = (k: number): number => toNum(values[k]);
+    const int = (k: number): number => Math.round(num(k));
+    let start = -1;
+    for (let k = 0; k < codes.length; k++) {
+      if (codes[k] === 300 && values[k].trim().startsWith("CONTEXT_DATA")) {
+        start = k;
+        break;
+      }
+    }
+    if (start < 0) return;
+    const topDogleg = b.num(291, 1) !== 0;
+    const topDoglegLen = b.num(41, 0);
+    const MTEXT_CODES = new Set([
+      304, 11, 21, 31, 340, 12, 22, 32, 13, 23, 33, 42, 43, 44, 45, 170, 90, 171, 172, 91, 141, 92, 291, 292, 173,
+      293, 142, 143, 294, 144, 295
+    ]);
+    const BLOCK_CODES = new Set([341, 14, 24, 34, 15, 25, 35, 16, 26, 36, 46, 93, 47]);
+    let charHeight = 0;
+    let hasText = false;
+    let inMtext = false;
+    let inBlock = false;
+    let mtextText = "";
+    const mtextInsert: Point2 = { x: 0, y: 0 };
+    const mtextDir: Point2 = { x: 0, y: 0 };
+    let mtextRot = 0;
+    let mtextAlign = 1;
+    let mtextWidth = 0;
+    const mtextExt: [number, number, number] = [0, 0, 1];
+    let blockHandle = "";
+    const blockInsert: Point2 = { x: 0, y: 0 };
+    const blockScale: Point2 = { x: 1, y: 1 };
+    let blockRot = 0;
+    interface DxfMlLine {
+      pts: Point2[];
+    }
+    interface DxfMlLeader {
+      last: Point2;
+      dir: Point2;
+      doglegLen: number;
+      attachDir: number;
+      lines: DxfMlLine[];
+    }
+    const leaders: DxfMlLeader[] = [];
+    let leader: DxfMlLeader | null = null;
+    let line: DxfMlLine | null = null;
+    for (let k = start + 1; k < codes.length; k++) {
+      const c = codes[k];
+      const v = values[k];
+      if (c === 301) break;
+      if (c === 302 && v.trim().startsWith("LEADER{")) {
+        leader = { last: { x: 0, y: 0 }, dir: { x: 1, y: 0 }, doglegLen: 0, attachDir: 0, lines: [] };
+        leaders.push(leader);
+        line = null;
+        inMtext = false;
+        inBlock = false;
+        continue;
+      }
+      if (c === 303) {
+        leader = null;
+        line = null;
+        continue;
+      }
+      if (c === 304 && v.trim().startsWith("LEADER_LINE{")) {
+        line = { pts: [] };
+        if (leader) leader.lines.push(line);
+        inMtext = false;
+        inBlock = false;
+        continue;
+      }
+      if (c === 305) {
+        line = null;
+        continue;
+      }
+      if (line) {
+        if (c === 10) line.pts.push({ x: num(k), y: 0 });
+        else if (c === 20) {
+          const last = line.pts[line.pts.length - 1];
+          if (last) last.y = num(k);
+        }
+        continue;
+      }
+      if (leader) {
+        if (c === 10) leader.last.x = num(k);
+        else if (c === 20) leader.last.y = num(k);
+        else if (c === 11) leader.dir.x = num(k);
+        else if (c === 21) leader.dir.y = num(k);
+        else if (c === 40) leader.doglegLen = num(k);
+        else if (c === 271) leader.attachDir = int(k);
+        continue;
+      }
+      if (inMtext) {
+        if (MTEXT_CODES.has(c)) {
+          if (c === 304) mtextText += v;
+          else if (c === 12) mtextInsert.x = num(k);
+          else if (c === 22) mtextInsert.y = num(k);
+          else if (c === 13) mtextDir.x = num(k);
+          else if (c === 23) mtextDir.y = num(k);
+          else if (c === 42) mtextRot = num(k);
+          else if (c === 43) mtextWidth = num(k);
+          else if (c === 171) mtextAlign = int(k);
+          else if (c === 11) mtextExt[0] = num(k);
+          else if (c === 21) mtextExt[1] = num(k);
+          else if (c === 31) mtextExt[2] = num(k);
+          continue;
+        }
+        inMtext = false;
+      }
+      if (inBlock) {
+        if (BLOCK_CODES.has(c)) {
+          if (c === 341) blockHandle = v.trim().toUpperCase();
+          else if (c === 15) blockInsert.x = num(k);
+          else if (c === 25) blockInsert.y = num(k);
+          else if (c === 16) blockScale.x = num(k);
+          else if (c === 26) blockScale.y = num(k);
+          else if (c === 46) blockRot = num(k);
+          continue;
+        }
+        inBlock = false;
+      }
+      if (c === 290) {
+        hasText = num(k) === 1;
+        inMtext = hasText;
+        continue;
+      }
+      if (c === 296) {
+        inBlock = num(k) === 1;
+        continue;
+      }
+      if (c === 41) charHeight = num(k);
+    }
+    const shapesBefore = this.shapes.length;
+    const textsBefore = this.texts.length;
+    for (const ld of leaders) {
+      const cp = applyPoint(ec.m, ld.last.x, ld.last.y);
+      const horizontal = ld.attachDir === 0;
+      for (const ln of ld.lines) {
+        const pts = ln.pts.map((p) => applyPoint(ec.m, p.x, p.y));
+        if (horizontal && topDogleg) {
+          pts.push(cp);
+          const len = ld.doglegLen > 0 ? ld.doglegLen : topDoglegLen > 0 ? topDoglegLen : 0;
+          if (len > 0) {
+            const dl = Math.hypot(ld.dir.x, ld.dir.y);
+            const lx = dl > 1e-12 ? ld.dir.x / dl : 1;
+            const ly = dl > 1e-12 ? ld.dir.y / dl : 0;
+            const tx = ec.m.a * lx + ec.m.c * ly;
+            const ty = ec.m.b * lx + ec.m.d * ly;
+            const tl = Math.hypot(tx, ty);
+            const ux = tl > 1e-12 ? tx / tl : 1;
+            const uy = tl > 1e-12 ? ty / tl : 0;
+            pts.push({ x: cp.x + ux * len, y: cp.y + uy * len });
+          }
+        } else {
+          pts.push(cp);
+        }
+        const clean: Point2[] = [];
+        for (const p of pts) {
+          const last = clean[clean.length - 1];
+          if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+          if (!last || Math.hypot(p.x - last.x, p.y - last.y) > 1e-9) clean.push(p);
+        }
+        if (clean.length < 2) continue;
+        const cmds: PathCmd[] = [{ c: "M", x: clean[0].x, y: clean[0].y }];
+        for (let i = 1; i < clean.length; i++) cmds.push({ c: "L", x: clean[i].x, y: clean[i].y });
+        this.addShape(style, cmds);
+      }
+    }
+    if (hasText && mtextText) {
+      let text = cleanMText(mtextText);
+      if (text.trim()) {
+        const height = charHeight > 0 ? charHeight : 2.5;
+        const rot = Math.hypot(mtextDir.x, mtextDir.y) > 1e-12 ? Math.atan2(mtextDir.y, mtextDir.x) : mtextRot;
+        const align: CadText["align"] = mtextAlign === 2 ? "center" : mtextAlign === 3 ? "right" : "left";
+        if (mtextWidth > 0) text = wrapMText(text, mtextWidth, height);
+        const m = multiply(ec.m, ocsMatrix(mtextExt[0], mtextExt[1], mtextExt[2]));
+        this.emitText(style, m, mtextInsert.x, mtextInsert.y, height, rot, text, align, "top", 1, mtextWidth > 0 ? mtextWidth : 0);
+      }
+    } else if (blockHandle && ec.depth < MAX_BLOCK_DEPTH) {
+      const name = this.blockRecordNames.get(blockHandle);
+      const block = name ? this.blocks.get(name) : undefined;
+      if (block) {
+        const local = multiply(
+          translate(blockInsert.x, blockInsert.y),
+          multiply(
+            rotate(blockRot),
+            multiply(scale(blockScale.x || 1, blockScale.y || 1), translate(-block.base.x, -block.base.y))
+          )
+        );
+        const child: EntityCtx = {
+          m: multiply(ec.m, local),
+          layerOverride: style.layer,
+          colorOverride: style.color,
+          depth: ec.depth + 1
+        };
+        this.parseEntities(block.records, 0, block.records.length, child);
+      }
+    }
+    if (this.shapes.length > shapesBefore || this.texts.length > textsBefore) this.entityCount++;
+  }
+
+  private buildAcadTable(rec: Rec, ec: EntityCtx): void {
+    const b = new Bag(rec);
+    if (this.isPaperSpace(b, ec)) return;
+    const style = this.resolveStyle(b, ec);
+    if (!style) return;
+    if (ec.depth >= MAX_BLOCK_DEPTH) return;
+    const ocs = ocsMatrix(b.num(210, 0), b.num(220, 0), b.num(230, 1));
+    const ins = applyPoint(ocs, b.num(10), b.num(20));
+    let blockName = b.str(2, "").trim().toUpperCase();
+    if (!blockName) {
+      const bh = b.str(343, "").trim().toUpperCase();
+      if (bh) blockName = this.blockRecordNames.get(bh) ?? "";
+    }
+    const block = blockName ? this.blocks.get(blockName) : undefined;
+    if (block) {
+      const local = multiply(translate(ins.x, ins.y), translate(-block.base.x, -block.base.y));
+      const child: EntityCtx = {
+        m: multiply(ec.m, local),
+        layerOverride: style.layer,
+        colorOverride: style.color,
+        depth: ec.depth + 1
+      };
+      const before = this.shapes.length + this.texts.length;
+      this.parseEntities(block.records, 0, block.records.length, child);
+      if (this.shapes.length + this.texts.length > before) this.entityCount++;
+      return;
+    }
+    const codes = rec.codes;
+    const values = rec.values;
+    const rows = Math.round(b.num(91, 0));
+    const cols = Math.round(b.num(92, 0));
+    const rowHeights = b.nums(141);
+    const colWidths = b.nums(142);
+    let tableStart = -1;
+    for (let k = 0; k < codes.length; k++) {
+      if (codes[k] === 100 && values[k].trim() === "AcDbTable") {
+        tableStart = k;
+        break;
+      }
+    }
+    const cellTexts: string[] = [];
+    if (tableStart >= 0) {
+      for (let k = tableStart + 1; k < codes.length; k++) {
+        if (codes[k] === 1) cellTexts.push(values[k]);
+      }
+    }
+    const hasGrid = rows > 0 && cols > 0 && rows <= 1000 && cols <= 1000;
+    if (!hasGrid && cellTexts.length === 0) return;
+    const shapesBefore = this.shapes.length;
+    const textsBefore = this.texts.length;
+    if (hasGrid) {
+      const rowH: number[] = [];
+      for (let r = 0; r < rows; r++) rowH.push(Math.abs(rowHeights[r] ?? rowHeights[0] ?? 0) || 2.5);
+      const colW: number[] = [];
+      for (let c = 0; c < cols; c++) colW.push(Math.abs(colWidths[c] ?? colWidths[0] ?? 0) || 2.5);
+      const totalW = colW.reduce((a, v) => a + v, 0);
+      const totalH = rowH.reduce((a, v) => a + v, 0);
+      const cmds: PathCmd[] = [];
+      const line = (ax: number, ay: number, bx: number, by: number): void => {
+        const p = applyPoint(ec.m, ins.x + ax, ins.y + ay);
+        const q = applyPoint(ec.m, ins.x + bx, ins.y + by);
+        cmds.push({ c: "M", x: p.x, y: p.y }, { c: "L", x: q.x, y: q.y });
+      };
+      let y = 0;
+      for (let r = 0; r <= rows; r++) {
+        line(0, y, totalW, y);
+        if (r < rows) y -= rowH[r];
+      }
+      let x = 0;
+      for (let c = 0; c <= cols; c++) {
+        line(x, 0, x, -totalH);
+        if (c < cols) x += colW[c];
+      }
+      if (cmds.length > 0) this.addShape(style, cmds);
+      for (let r = 0; r < rows; r++) {
+        let cy = 0;
+        for (let rr = 0; rr < r; rr++) cy -= rowH[rr];
+        let cx = 0;
+        for (let c = 0; c < cols; c++) {
+          const raw = cellTexts[r * cols + c];
+          if (raw && raw.trim()) {
+            const text = cleanMText(raw);
+            if (text.trim()) {
+              const h = Math.min(rowH[r] * 0.45, colW[c] * 0.6) || 1;
+              const m = multiply(ec.m, translate(ins.x, ins.y));
+              this.emitText(style, m, cx + colW[c] / 2, cy - rowH[r] / 2, h, 0, text, "center", "middle", 1, 0);
+            }
+          }
+          cx += colW[c];
+        }
+      }
+    } else {
+      const h = 2.5;
+      for (const raw of cellTexts) {
+        const text = cleanMText(raw);
+        if (!text.trim()) continue;
+        const m = multiply(ec.m, translate(ins.x, ins.y));
+        this.emitText(style, m, 0, 0, h, 0, text, "left", "top", 1, 0);
+      }
+    }
+    if (this.shapes.length > shapesBefore || this.texts.length > textsBefore) this.entityCount++;
   }
 
   private buildSpline(rec: Rec, ec: EntityCtx): void {
@@ -1053,7 +1729,38 @@ class DxfBuilder {
     this.entityCount++;
   }
 
-  private buildInsert(rec: Rec, ec: EntityCtx): void {
+  private buildAttrib(rec: Rec, ec: EntityCtx): void {
+    const b = new Bag(rec);
+    const flags = b.num(70, 0);
+    if ((flags & 1) !== 0) return;
+    if (this.isPaperSpace(b, ec)) return;
+    const style = this.resolveStyle(b, ec);
+    if (!style) return;
+    const height = b.num(40, 2.5);
+    const text = cleanAcadText(b.str(1, ""));
+    if (!text || !(height > 0)) return;
+    const halign = b.num(72, 0);
+    const valign = b.num(74, 0);
+    let align: CadText["align"] = "left";
+    let useAlignPoint = false;
+    if (halign === 1 || halign === 4) {
+      align = "center";
+      useAlignPoint = true;
+    } else if (halign === 2) {
+      align = "right";
+      useAlignPoint = true;
+    }
+    if (valign > 0) useAlignPoint = true;
+    const px = useAlignPoint && b.has(11) ? b.num(11) : b.num(10);
+    const py = useAlignPoint && b.has(21) ? b.num(21) : b.num(20);
+    const val: CadText["valign"] = valign === 3 ? "top" : valign === 2 ? "middle" : valign === 1 ? "bottom" : undefined;
+    const wf = b.num(41, 1) || 1;
+    const m = multiply(ec.m, ocsMatrix(b.num(210, 0), b.num(220, 0), b.num(230, 1)));
+    this.emitText(style, m, px, py, height, deg(b.num(50, 0)), text, align, val, wf, 0);
+    this.entityCount++;
+  }
+
+  private buildInsert(rec: Rec, ec: EntityCtx, attribs: Rec[] = []): void {
     const b = new Bag(rec);
     if (this.isPaperSpace(b, ec)) return;
     const style = this.resolveStyle(b, ec);
@@ -1095,6 +1802,15 @@ class DxfBuilder {
         child.m = multiply(ec.m, local);
         this.parseEntities(block.records, 0, block.records.length, child);
       }
+    }
+    if (attribs.length > 0) {
+      const attrCtx: EntityCtx = {
+        m: ec.m,
+        layerOverride: style.layer,
+        colorOverride: style.color,
+        depth: ec.depth + 1
+      };
+      for (const ar of attribs) this.buildAttrib(ar, attrCtx);
     }
     this.entityCount++;
   }
@@ -1168,6 +1884,71 @@ class DxfBuilder {
     const cmds: PathCmd[] = [{ c: "M", x: pts[0].x, y: pts[0].y }];
     for (let k = 1; k < pts.length; k++) cmds.push({ c: "L", x: pts[k].x, y: pts[k].y });
     this.addShape(style, cmds);
+    this.entityCount++;
+  }
+
+  private buildMline(rec: Rec, ec: EntityCtx): void {
+    const b = new Bag(rec);
+    if (this.isPaperSpace(b, ec)) return;
+    const style = this.resolveStyle(b, ec);
+    if (!style) return;
+    const flags = Math.round(b.num(71, 0));
+    const closed = (flags & 2) !== 0;
+    const nverts = Math.max(0, Math.min(20_000, Math.floor(b.num(72, 0))));
+    const nlines = Math.max(0, Math.min(64, Math.floor(b.num(73, 0))));
+    if (nverts < 2 || nlines < 1) return;
+    const { codes, values } = rec;
+    const verts: { pos: Point2; mx: number; my: number; params: number[][] }[] = [];
+    let cur: { pos: Point2; mx: number; my: number; params: number[][] } | null = null;
+    let pendingParams = 0;
+    let pendingFill = 0;
+    for (let k = 0; k < codes.length; k++) {
+      const code = codes[k];
+      if (code === 11) {
+        if (cur) verts.push(cur);
+        if (verts.length >= nverts) {
+          cur = null;
+          break;
+        }
+        cur = { pos: { x: toNum(values[k]), y: 0 }, mx: 0, my: 0, params: [] };
+        pendingParams = 0;
+        pendingFill = 0;
+        continue;
+      }
+      if (!cur) continue;
+      const v = toNum(values[k]);
+      if (code === 21) cur.pos.y = v;
+      else if (code === 13) cur.mx = v;
+      else if (code === 23) cur.my = v;
+      else if (code === 74) {
+        pendingParams = Math.max(0, Math.min(1024, Math.round(v)));
+        if (cur.params.length < 64) cur.params.push([]);
+      } else if (code === 41) {
+        if (pendingParams > 0) {
+          const group = cur.params[cur.params.length - 1];
+          if (group) group.push(v);
+          pendingParams--;
+        }
+      } else if (code === 75) {
+        pendingFill = Math.max(0, Math.min(1024, Math.round(v)));
+      } else if (code === 42) {
+        if (pendingFill > 0) pendingFill--;
+      }
+    }
+    if (cur) verts.push(cur);
+    if (verts.length < 2) return;
+    const hasParams = verts.some((v) => v.params.some((p) => p.length > 0));
+    const count = hasParams ? nlines : 1;
+    for (let j = 0; j < count; j++) {
+      const pts: PolyVertex[] = [];
+      for (const v of verts) {
+        const seg = v.params[j];
+        const off = seg && seg.length > 0 && Number.isFinite(seg[0]) ? seg[0] : 0;
+        const p = applyPoint(ec.m, v.pos.x + v.mx * off, v.pos.y + v.my * off);
+        pts.push({ x: p.x, y: p.y, bulge: 0 });
+      }
+      this.addShape(style, polylineCmds(pts, closed));
+    }
     this.entityCount++;
   }
 
@@ -1392,6 +2173,7 @@ export function parseDxf(buf: ArrayBuffer, ctx: ParseContext): CadDoc {
     if (!foundEntities && builder.blocks.size === 0) {
       throw new OpenLoomFileViewerError("CORRUPT", "DXF 文件缺少 ENTITIES 节");
     }
+    builder.flushPending();
     ctx.progress(0.9, "正在整理图纸实体…");
     if (builder.layers.length === 0) builder.layerIdx("0");
     const notices: CadNotice[] = [];
@@ -1424,8 +2206,11 @@ export function parseDxf(buf: ArrayBuffer, ctx: ParseContext): CadDoc {
       doc.notices = notices;
       for (const n of notices) ctx.warn(n.code, n.message);
     }
-    const twist = builder.activeVportTwist ?? builder.firstVportTwist;
-    if (twist !== null) applyViewTwist(doc, twist);
+    const vp = builder.activeVport ?? builder.firstVport;
+    if (vp) {
+      if (vp.view) applyVportView(doc, vp.view);
+      else applyViewTwist(doc, vp.twist);
+    }
     ctx.progress(1, "DXF 解析完成");
     return doc;
   } catch (err) {

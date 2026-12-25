@@ -9,7 +9,7 @@ import {
   type Renderer
 } from "@open-loom.com/fileviewer-core";
 import { rgbToCss } from "./aci";
-import type { CadDoc, CadShape, CadText } from "./model";
+import type { CadDoc, CadShape, CadText, CadView } from "./model";
 import { createGlLayer, type GlSceneLayer } from "./webgl";
 import { CAD_FONT_FAMILY } from "./webgl-text";
 
@@ -255,6 +255,50 @@ export function computeInitialBounds(doc: CadDoc): [number, number, number, numb
   return [fx0, fy0, fx1, fy1];
 }
 
+export interface SavedViewLayout {
+  zoom: number;
+  panX: number;
+  panY: number;
+}
+
+/**
+ * 按文件保存的视口换算初始缩放与平移：视口高度映射到渲染视口高度，视口中心对准视口中央。
+ * 保存视口与图纸区域不相交或数据非法时返回 null，由调用方回退适应窗口。
+ */
+export function computeSavedViewLayout(
+  view: CadView,
+  bounds: readonly [number, number, number, number],
+  vw: number,
+  vh: number,
+  baseScale: number
+): SavedViewLayout | null {
+  if (!(vw > 0) || !(vh > 0) || !(baseScale > 0)) return null;
+  if (![view.centerX, view.centerY, view.height].every(Number.isFinite) || !(view.height > 0)) return null;
+  const [minX, minY, maxX, maxY] = bounds;
+  const halfW = (view.height * vw) / vh / 2;
+  const halfH = view.height / 2;
+  if (
+    view.centerX + halfW < minX ||
+    view.centerX - halfW > maxX ||
+    view.centerY + halfH < minY ||
+    view.centerY - halfH > maxY
+  ) {
+    return null;
+  }
+  const zoom = Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, vh / view.height / baseScale));
+  const s = baseScale * zoom;
+  const cw = PAD * 2 + (maxX - minX) * s;
+  const ch = PAD * 2 + (maxY - minY) * s;
+  const ox = cw < vw ? (vw - cw) / 2 : 0;
+  const oy = ch < vh ? (vh - ch) / 2 : 0;
+  const clampPan = (v: number, content: number, size: number): number => Math.min(Math.max(v, 0), Math.max(0, content - size));
+  return {
+    zoom,
+    panX: clampPan(PAD + ox + (view.centerX - minX) * s - vw / 2, cw, vw),
+    panY: clampPan(PAD + oy + (maxY - view.centerY) * s - vh / 2, ch, vh)
+  };
+}
+
 export function createCadRenderer(doc: CadDoc, host: RenderHost): Renderer {
   ensureStyle();
   let destroyed = false;
@@ -497,6 +541,24 @@ export function createCadRenderer(doc: CadDoc, host: RenderHost): Renderer {
     const { w: cw, h: ch } = contentSize();
     panX = Math.min(Math.max(x, 0), Math.max(0, cw - vw));
     panY = Math.min(Math.max(y, 0), Math.max(0, ch - vh));
+  }
+
+  let savedViewApplied = !doc.view;
+  /** 首次获得有效视口尺寸时按文件保存的视口定位；应用过后（含判定不可信）不再重复 */
+  function applySavedView(): boolean {
+    if (savedViewApplied || !doc.view) return false;
+    const { w: vw, h: vh } = viewport();
+    if (!(vw > 0) || !(vh > 0)) return false;
+    computeBaseScale();
+    const layout = computeSavedViewLayout(doc.view, [minX, minY, maxX, maxY], vw, vh, baseScale);
+    savedViewApplied = true;
+    if (!layout) return false;
+    zoom = layout.zoom;
+    zoomMode = layout.zoom;
+    updateSpacer();
+    setPan(layout.panX, layout.panY);
+    syncZoomSelect(zoomSelect, zoom);
+    return true;
   }
 
   let rafHandle: number | null = null;
@@ -849,6 +911,10 @@ export function createCadRenderer(doc: CadDoc, host: RenderHost): Renderer {
   }
 
   function relayout(keepCenter: boolean): void {
+    if (applySavedView()) {
+      draw();
+      return;
+    }
     let worldCenterX = (minX + maxX) / 2;
     let worldCenterY = (minY + maxY) / 2;
     const oldS = baseScale * zoom;
@@ -1018,9 +1084,11 @@ export function createCadRenderer(doc: CadDoc, host: RenderHost): Renderer {
     render(): void {
       if (destroyed) return;
       host.container.appendChild(root);
-      computeBaseScale();
-      updateSpacer();
-      syncZoomSelect(zoomSelect, zoomMode === "fit" ? "fit" : zoom);
+      if (!applySavedView()) {
+        computeBaseScale();
+        updateSpacer();
+        syncZoomSelect(zoomSelect, zoomMode === "fit" ? "fit" : zoom);
+      }
       scheduleDraw();
     },
     resize(): void {

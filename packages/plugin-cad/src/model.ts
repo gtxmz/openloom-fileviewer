@@ -63,6 +63,75 @@ export interface CadNotice {
   message: string;
 }
 
+/** 文件保存时的模型空间视口（来自 VPORT 表当前活动视口） */
+export interface CadView {
+  /** 视口中心（与图元同一坐标系） */
+  centerX: number;
+  centerY: number;
+  /** 视口高度（世界坐标单位） */
+  height: number;
+}
+
+export interface InfiniteLineClip {
+  x1: number;
+  y1: number;
+  x2: number;
+  y2: number;
+}
+
+/** 把 RAY / XLINE 按当前图纸范围裁剪为有限线段；ray=true 时仅沿正方向延伸 */
+export function clipInfiniteLine(
+  bounds: [number, number, number, number],
+  x: number,
+  y: number,
+  dx: number,
+  dy: number,
+  ray: boolean
+): InfiniteLineClip | null {
+  const len = Math.hypot(dx, dy);
+  if (!(len > 1e-12) || !Number.isFinite(x) || !Number.isFinite(y)) return null;
+  const ux = dx / len;
+  const uy = dy / len;
+  let minX: number;
+  let minY: number;
+  let maxX: number;
+  let maxY: number;
+  const valid = bounds.every(Number.isFinite) && (bounds[2] > bounds[0] || bounds[3] > bounds[1]);
+  if (valid) {
+    const padX = Math.max((bounds[2] - bounds[0]) * 0.1, 1e-6);
+    const padY = Math.max((bounds[3] - bounds[1]) * 0.1, 1e-6);
+    minX = bounds[0] - padX;
+    minY = bounds[1] - padY;
+    maxX = bounds[2] + padX;
+    maxY = bounds[3] + padY;
+  } else {
+    minX = x - 100;
+    minY = y - 100;
+    maxX = x + 100;
+    maxY = y + 100;
+  }
+  let t0 = ray ? 0 : -Infinity;
+  let t1 = Infinity;
+  const clip = (p: number, q: number): boolean => {
+    if (Math.abs(p) < 1e-15) return q >= 0;
+    const r = q / p;
+    if (p < 0) {
+      if (r > t1) return false;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return false;
+      if (r < t1) t1 = r;
+    }
+    return true;
+  };
+  if (!clip(-ux, x - minX)) return null;
+  if (!clip(ux, maxX - x)) return null;
+  if (!clip(-uy, y - minY)) return null;
+  if (!clip(uy, maxY - y)) return null;
+  if (!(t1 > t0) || !Number.isFinite(t0) || !Number.isFinite(t1)) return null;
+  return { x1: x + ux * t0, y1: y + uy * t0, x2: x + ux * t1, y2: y + uy * t1 };
+}
+
 export interface CadDoc {
   format: CadFormat;
   /** DXF/DWG 版本标识（如 AC1015） */
@@ -72,6 +141,8 @@ export interface CadDoc {
   texts: CadText[];
   /** 全图包围盒 [minX, minY, maxX, maxY]（世界坐标） */
   bounds: [number, number, number, number];
+  /** 文件保存时的视口位置与缩放（用于打开时还原） */
+  view?: CadView;
   /** 解析到的图形实体数 */
   entityCount: number;
   /** 因超限发生截断时为 true */

@@ -4,8 +4,10 @@
  * 高于 R2018 的未知版本按 R2018 规则兼容尝试）。
  * 自研解析：文件头定位、容器解压（R2004+）、位读器、类表、句柄表、
  * 对象/实体公共数据、图层/线型/块表记录与常见二维实体（LINE/CIRCLE/ARC/
- * ELLIPSE/LWPOLYLINE/POLYLINE_2D/POLYLINE_3D/TEXT/MTEXT/INSERT/MINSERT/SOLID/TRACE/3DFACE/
- * SPLINE/HATCH（R2000+）/DIMENSION（展开匿名几何块）/WIPEOUT 遮罩跳过/代理图形）。
+ * ELLIPSE/LWPOLYLINE/POLYLINE_2D/POLYLINE_3D/POLYLINE_MESH（多边形网格）/POLYLINE_PFACE（多面网格）/TEXT/MTEXT/INSERT（含 ATTRIB）/MINSERT/SOLID/TRACE/3DFACE/
+ * SPLINE/HATCH（R2000+）/DIMENSION（展开匿名几何块）/LEADER（R2000+）/MLINE（R2000+，
+ * 扫描 MLINESTYLE 样式）/POINT/RAY/XLINE/TOLERANCE/MESH/HELIX/MULTILEADER/ACAD_TABLE（类对象）/
+ * WIPEOUT 遮罩跳过/代理图形）。
  * REGION/3DSOLID/BODY 等 ACIS 三维实体暂不支持，解析时给出跳过提示。
  * 更低或兼容尝试失败的更高版本返回带提示的空文档；坐标保持 CAD 世界坐标（y 轴向上）。
  */
@@ -37,9 +39,9 @@ import {
   type Point2,
   type PolyVertex
 } from "./geometry";
-import { applyViewTwist, cleanAcadText, cleanMText, ocsMatrix, textBBox, wrapMText } from "./dxf";
+import { applyVportView, applyViewTwist, cleanAcadText, cleanMText, ocsMatrix, textBBox, wrapMText } from "./dxf";
 import { decodeProxyGraphics } from "./proxy";
-import type { CadDoc, CadLayerInfo, CadNotice, CadShape, CadText } from "./model";
+import { clipInfiniteLine, type CadDoc, type CadLayerInfo, type CadNotice, type CadShape, type CadText } from "./model";
 
 const MAX_SHAPES = 500_000;
 const MAX_TEXTS = 30_000;
@@ -712,8 +714,23 @@ interface BlockRaw {
 interface VportRaw {
   name: string;
   viewHeight: number;
+  centerX: number;
+  centerY: number;
+  targetX: number;
+  targetY: number;
   twist: number;
   dir: [number, number, number];
+}
+
+interface MlineStyleElementRaw {
+  offset: number;
+  /** 具体颜色；null 表示 ByLayer / ByBlock，跟随多线实体样式 */
+  color: number | null;
+}
+
+interface MlineStyleRaw {
+  name: string;
+  elements: MlineStyleElementRaw[];
 }
 
 interface ScanResult {
@@ -724,6 +741,7 @@ interface ScanResult {
   ents: Map<number, EntityInfo>;
   allEnts: EntityInfo[];
   vports: VportRaw[];
+  mlineStyles: Map<number, MlineStyleRaw>;
 }
 
 const TYPE_NAMES: Record<number, string> = {
@@ -1113,6 +1131,14 @@ function readCmColor(r: Bits, codepage: number): CmColor {
   return { rgb: aciToRgb(Math.abs(colorIndex) || 7), isByLayer: false, isByEntity: false };
 }
 
+function readCmColorAny(r: Bits, rev: number, codepage: number): CmColor {
+  if (rev >= 2004) return readCmColor(r, codepage);
+  const colorIndex = r.bs();
+  if (colorIndex === 256) return { rgb: -2, isByLayer: true, isByEntity: false };
+  if (colorIndex === 0) return { rgb: -1, isByLayer: false, isByEntity: true };
+  return { rgb: aciToRgb(Math.abs(colorIndex) & 0xff || 7), isByLayer: false, isByEntity: false };
+}
+
 function scanObject(bytes: Uint8Array, heOffset: number, info: FileInfo, env: ScanResult): void {
   const base = readObjectBase(bytes, heOffset, info.rev, env.classes);
   if (!base) return;
@@ -1248,10 +1274,10 @@ function scanObject(bytes: Uint8Array, heOffset: number, info: FileInfo, env: Sc
     const r = tc.r;
     const viewHeight = r.bd();
     r.bd(); // aspect ratio（R13 起存的是宽高比×视图高度）
-    r.rd(); // view center x
-    r.rd(); // view center y
-    r.bd(); // target x
-    r.bd(); // target y
+    const centerX = r.rd();
+    const centerY = r.rd();
+    const targetX = r.bd();
+    const targetY = r.bd();
     r.bd(); // target z
     const dx = r.bd();
     const dy = r.bd();
@@ -1309,7 +1335,37 @@ function scanObject(bytes: Uint8Array, heOffset: number, info: FileInfo, env: Sc
       r.bs(); // grid flags
       r.bs(); // grid major
     }
-    env.vports.push({ name: tc.name, viewHeight, twist, dir: [dx, dy, dz] });
+    env.vports.push({ name: tc.name, viewHeight, centerX, centerY, targetX, targetY, twist, dir: [dx, dy, dz] });
+    return;
+  }
+  if (base.type === 0x49) {
+    const r = base.r;
+    r.limit = Math.max(r.bit, hdlStart);
+    try {
+      r.bl(); // num_reactors
+      if (rev >= 2004) {
+        r.b(); // xdic missing
+        if (rev >= 2013) r.b(); // has binary data
+      }
+      const name = r.tv(info.codepage).trim();
+      r.tv(info.codepage); // description
+      r.bs(); // flags
+      readCmColorAny(r, rev, info.codepage); // fill color
+      r.bd(); // start angle
+      r.bd(); // end angle
+      const nlines = Math.max(0, Math.min(64, r.rc()));
+      const elements: MlineStyleElementRaw[] = [];
+      for (let i = 0; i < nlines; i++) {
+        const offset = r.bd();
+        const cmc = readCmColorAny(r, rev, info.codepage);
+        if (rev < 2018) r.bs(); // linetype index；R2018+ 为句柄流中的线型句柄
+        if (!Number.isFinite(offset)) continue;
+        elements.push({ offset, color: cmc.isByLayer || cmc.isByEntity ? null : cmc.rgb });
+      }
+      if (elements.length > 0) env.mlineStyles.set(base.handle, { name, elements });
+    } catch {
+      /* 损坏的 MLINESTYLE 不影响其余对象解析 */
+    }
     return;
   }
   if (base.type === 0x31) {
@@ -1388,6 +1444,8 @@ class DwgBuilder {
   dropped = new Map<string, number>();
   /** 无代理图形缓存的第三方自定义实体（按子类名统计） */
   unavailableProxy = new Map<string, number>();
+  private pendingInfinite: { style: Style; x: number; y: number; dx: number; dy: number; ray: boolean }[] = [];
+  private pendingPoints: { style: Style; x: number; y: number }[] = [];
 
   constructor(
     private ctx: ParseContext,
@@ -1625,6 +1683,12 @@ class DwgBuilder {
       case 0x10:
         this.drawPolyline3d(ent, ec);
         return;
+      case 0x1e:
+        this.drawPolylineMesh(ent, ec);
+        return;
+      case 0x1d:
+        this.drawPolylinePface(ent, ec);
+        return;
       case 0x24:
         this.drawSpline(ent, ec);
         return;
@@ -1657,7 +1721,24 @@ class DwgBuilder {
       case 0x1a:
         this.drawDimension(ent, ec);
         return;
+      case 0x2d:
+        this.drawLeader(ent, ec);
+        return;
+      case 0x2f:
+        this.drawMline(ent, ec);
+        return;
       case 0x1b:
+        this.drawPoint(ent, ec);
+        return;
+      case 0x28:
+        this.drawInfinite(ent, ec, true);
+        return;
+      case 0x29:
+        this.drawInfinite(ent, ec, false);
+        return;
+      case 0x2e:
+        this.drawTolerance(ent, ec);
+        return;
       case 0x02:
       case 0x03:
       case 0x06:
@@ -1695,6 +1776,11 @@ class DwgBuilder {
       return;
     }
     if (outcome === "hidden") return;
+    const kind = ent.typeName.toUpperCase();
+    if (kind === "MESH" && this.drawMeshEntity(ent, ec)) return;
+    if (kind === "HELIX" && this.drawHelixEntity(ent, ec)) return;
+    if ((kind === "MULTILEADER" || kind === "MLEADER") && this.drawMultiLeaderEntity(ent, ec)) return;
+    if ((kind === "ACAD_TABLE" || kind === "TABLE") && this.drawAcadTableEntity(ent, ec)) return;
     let name = ent.typeName;
     try {
       const r = this.payload(ent);
@@ -2040,6 +2126,696 @@ class DwgBuilder {
     this.entityCount++;
   }
 
+  private drawPolylineMesh(ent: EntityInfo, ec: EntityCtx): void {
+    const style = this.resolveStyle(ent, ec);
+    if (!style) return;
+    const r = this.payload(ent);
+    const flags = r.bs();
+    r.bs(); // curve type
+    const mCount = r.bs();
+    const nCount = r.bs();
+    r.bs(); // M density
+    r.bs(); // N density
+    if (this.rev >= 2004) r.bl(); // owned object count
+    const closedM = (flags & 1) !== 0;
+    const closedN = (flags & 32) !== 0;
+    let verts: Point2[] = [];
+    if (this.rev >= 2004) {
+      for (const v of this.vertexGroup(ent.handle, 0x0c)) {
+        if (verts.length >= MAX_POINTS) break;
+        const pv = this.readVertex3d(v);
+        if (pv) verts.push(pv);
+      }
+    } else {
+      const hr = this.entHandles(ent);
+      const firstV = hr.h(ent.handle);
+      hr.h(ent.handle); // last_vertex
+      const seqend = hr.h(ent.handle);
+      let ok = false;
+      if (firstV > 0) {
+        let cur = firstV;
+        const visited = new Set<number>();
+        while (cur !== 0 && verts.length < MAX_POINTS) {
+          if (cur === seqend) {
+            ok = true;
+            break;
+          }
+          if (visited.has(cur)) break;
+          visited.add(cur);
+          const v = this.entsByHandle.get(cur);
+          if (!v || (v.type !== 0x0c && v.type !== 0x0b)) break;
+          const pv = this.readVertex3d(v);
+          if (pv) verts.push(pv);
+          const nxt = v.nextH;
+          if (nxt === 0) break;
+          cur = nxt;
+        }
+      }
+      if (!ok || verts.length < 2) {
+        verts = [];
+        for (const v of this.vertexGroup(ent.handle, 0x0c)) {
+          if (verts.length >= MAX_POINTS) break;
+          const pv = this.readVertex3d(v);
+          if (pv) verts.push(pv);
+        }
+      }
+    }
+    if (verts.length < 2) return;
+    const cmds: PathCmd[] = [];
+    const grid = mCount >= 2 && nCount >= 2 && verts.length >= mCount * nCount;
+    if (grid) {
+      const addPath = (pts: Point2[], close: boolean): void => {
+        const p0 = applyPoint(ec.m, pts[0].x, pts[0].y);
+        cmds.push({ c: "M", x: p0.x, y: p0.y });
+        for (let i = 1; i < pts.length; i++) {
+          const p = applyPoint(ec.m, pts[i].x, pts[i].y);
+          cmds.push({ c: "L", x: p.x, y: p.y });
+        }
+        if (close) cmds.push({ c: "Z" });
+      };
+      for (let row = 0; row < mCount; row++) {
+        const pts: Point2[] = [];
+        for (let col = 0; col < nCount; col++) pts.push(verts[row * nCount + col]);
+        addPath(pts, closedN);
+      }
+      for (let col = 0; col < nCount; col++) {
+        const pts: Point2[] = [];
+        for (let row = 0; row < mCount; row++) pts.push(verts[row * nCount + col]);
+        addPath(pts, closedM);
+      }
+    } else {
+      const pts = verts.map((p) => applyPoint(ec.m, p.x, p.y));
+      cmds.push({ c: "M", x: pts[0].x, y: pts[0].y });
+      for (let i = 1; i < pts.length; i++) cmds.push({ c: "L", x: pts[i].x, y: pts[i].y });
+    }
+    this.addShape(style, cmds);
+    this.entityCount++;
+  }
+
+  private drawPolylinePface(ent: EntityInfo, ec: EntityCtx): void {
+    const style = this.resolveStyle(ent, ec);
+    if (!style) return;
+    const r = this.payload(ent);
+    r.bs(); // num vertices
+    r.bs(); // num faces
+    if (this.rev >= 2004) r.bl(); // owned object count
+    const verts: Point2[] = [];
+    for (const v of this.vertexGroup(ent.handle, 0x0d)) {
+      if (verts.length >= MAX_POINTS) break;
+      const pv = this.readVertex3d(v);
+      if (pv) verts.push(pv);
+    }
+    const faces: number[][] = [];
+    for (const f of this.vertexGroup(ent.handle, 0x0e)) {
+      if (faces.length >= MAX_POINTS) break;
+      const fr = this.payload(f);
+      const idx: number[] = [];
+      for (let k = 0; k < 4; k++) {
+        let n = fr.bs();
+        if (n > 32767) n -= 65536;
+        if (n !== 0) idx.push(n);
+      }
+      if (idx.length >= 2) faces.push(idx);
+    }
+    if (faces.length === 0) return;
+    const cmds: PathCmd[] = [];
+    for (const face of faces) {
+      const wpts: Point2[] = [];
+      for (const raw of face) {
+        const k = Math.abs(raw) - 1;
+        if (k < 0 || k >= verts.length) continue;
+        wpts.push(applyPoint(ec.m, verts[k].x, verts[k].y));
+      }
+      if (wpts.length < 2) continue;
+      cmds.push({ c: "M", x: wpts[0].x, y: wpts[0].y });
+      for (let k = 1; k < wpts.length; k++) cmds.push({ c: "L", x: wpts[k].x, y: wpts[k].y });
+      cmds.push({ c: "Z" });
+    }
+    if (cmds.length === 0) return;
+    this.addShape(style, cmds);
+    this.entityCount++;
+  }
+
+  private drawPoint(ent: EntityInfo, ec: EntityCtx): void {
+    const style = this.resolveStyle(ent, ec);
+    if (!style) return;
+    const r = this.payload(ent);
+    const x = r.bd();
+    const y = r.bd();
+    if (!Number.isFinite(x) || !Number.isFinite(y)) return;
+    const p = applyPoint(ec.m, x, y);
+    this.pendingPoints.push({ style, x: p.x, y: p.y });
+  }
+
+  private drawInfinite(ent: EntityInfo, ec: EntityCtx, ray: boolean): void {
+    const style = this.resolveStyle(ent, ec);
+    if (!style) return;
+    const r = this.payload(ent);
+    const x = r.bd();
+    const y = r.bd();
+    r.bd();
+    const dx = r.bd();
+    const dy = r.bd();
+    r.bd();
+    if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(dx) || !Number.isFinite(dy)) return;
+    const p = applyPoint(ec.m, x, y);
+    const tx = ec.m.a * dx + ec.m.c * dy;
+    const ty = ec.m.b * dx + ec.m.d * dy;
+    if (!(Math.hypot(tx, ty) > 1e-12)) return;
+    this.pendingInfinite.push({ style, x: p.x, y: p.y, dx: tx, dy: ty, ray });
+  }
+
+  private drawTolerance(ent: EntityInfo, ec: EntityCtx): void {
+    const style = this.resolveStyle(ent, ec);
+    if (!style) return;
+    const r = this.payload(ent);
+    let height = 2.5;
+    if (this.rev < 2000) {
+      r.bs();
+      const h = r.bd();
+      const dimscale = r.bd();
+      if (h > 0 && Number.isFinite(h)) height = h * (Number.isFinite(dimscale) && dimscale > 0 ? dimscale : 1);
+    }
+    const ix = r.bd();
+    const iy = r.bd();
+    r.bd();
+    const dirX = r.bd();
+    const dirY = r.bd();
+    r.bd();
+    r.bd();
+    r.bd();
+    r.bd();
+    const text = cleanMText(r.tv(this.codepage)).replace(/\n/g, " ");
+    if (!text || !Number.isFinite(ix) || !Number.isFinite(iy)) return;
+    const rot = Math.atan2(dirY, dirX);
+    this.emitText(style, ec.m, ix, iy, height, Number.isFinite(rot) ? rot : 0, text, "left", undefined, 1, 0);
+    this.entityCount++;
+  }
+
+  private drawMeshEntity(ent: EntityInfo, ec: EntityCtx): boolean {
+    const style = this.resolveStyle(ent, ec);
+    if (!style) return true;
+    try {
+      const r = this.payload(ent);
+      r.bs(); // version
+      r.b(); // blend crease
+      r.bl(); // subdivision level
+      const nv = r.bl();
+      if (nv < 0 || nv > MAX_POINTS) return false;
+      const verts: Point2[] = [];
+      for (let i = 0; i < nv; i++) {
+        const x = r.bd();
+        const y = r.bd();
+        r.bd();
+        if (!Number.isFinite(x) || !Number.isFinite(y)) return false;
+        verts.push({ x, y });
+      }
+      const nf = r.bl();
+      if (nf < 0 || nf > MAX_POINTS) return false;
+      const faces: number[][] = [];
+      let hasZero = false;
+      let hasNv = false;
+      for (let i = 0; i < nf; i++) {
+        const fs = r.bl();
+        if (fs < 0 || fs > 1024) return false;
+        const idx: number[] = [];
+        for (let j = 0; j < fs; j++) {
+          const v = r.bl();
+          if (v === 0) hasZero = true;
+          if (v === nv) hasNv = true;
+          if (v >= 0 && v < MAX_POINTS) idx.push(v);
+        }
+        if (idx.length >= 2) faces.push(idx);
+      }
+      const shift = hasNv && !hasZero ? 1 : 0;
+      const cmds: PathCmd[] = [];
+      for (const face of faces) {
+        const wpts: Point2[] = [];
+        for (const raw of face) {
+          const k = raw - shift;
+          if (k < 0 || k >= verts.length) continue;
+          wpts.push(applyPoint(ec.m, verts[k].x, verts[k].y));
+        }
+        if (wpts.length < 2) continue;
+        cmds.push({ c: "M", x: wpts[0].x, y: wpts[0].y });
+        for (let j = 1; j < wpts.length; j++) cmds.push({ c: "L", x: wpts[j].x, y: wpts[j].y });
+        cmds.push({ c: "Z" });
+      }
+      try {
+        const ne = r.bl();
+        if (ne >= 0 && ne <= MAX_POINTS) {
+          for (let i = 0; i < ne; i++) {
+            const a = r.bl() - shift;
+            const b = r.bl() - shift;
+            if (a < 0 || a >= verts.length || b < 0 || b >= verts.length) continue;
+            const p1 = applyPoint(ec.m, verts[a].x, verts[a].y);
+            const p2 = applyPoint(ec.m, verts[b].x, verts[b].y);
+            cmds.push({ c: "M", x: p1.x, y: p1.y }, { c: "L", x: p2.x, y: p2.y });
+          }
+        }
+      } catch {
+        /* 边表可选 */
+      }
+      if (cmds.length > 0) {
+        this.addShape(style, cmds);
+        this.entityCount++;
+      }
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private drawHelixEntity(ent: EntityInfo, ec: EntityCtx): boolean {
+    try {
+      this.drawSpline(ent, ec);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  private drawMultiLeaderEntity(ent: EntityInfo, ec: EntityCtx): boolean {
+    const style = this.resolveStyle(ent, ec);
+    if (!style) return true;
+    try {
+      const r = this.payload(ent);
+      const hr = this.entHandles(ent);
+      const vc = (): void => {
+        readCmColorAny(r, this.rev, this.codepage);
+      };
+      const gh = (): number => hr.h(ent.handle);
+      const p3 = (): [number, number, number] => [r.bd(), r.bd(), r.bd()];
+      const b3 = (): void => {
+        r.bd();
+        r.bd();
+        r.bd();
+      };
+      const count = (max: number): number => {
+        const n = r.bl();
+        if (!Number.isFinite(n) || n < 0 || n > max) throw new RangeError("MULTILEADER 计数越界");
+        return n;
+      };
+      if (this.rev >= 2010) r.bs(); // version
+      interface MlLine {
+        pts: Point2[];
+      }
+      interface MlRoot {
+        point: Point2;
+        dx: number;
+        dy: number;
+        landing: number;
+        attachDir: number;
+        lines: MlLine[];
+      }
+      const roots: MlRoot[] = [];
+      const rootCount = count(1024);
+      for (let i = 0; i < rootCount; i++) {
+        r.b(); // content valid
+        r.b(); // has dogleg vector
+        const cp = p3();
+        const dir = p3();
+        const bpCount = count(1024);
+        for (let k = 0; k < bpCount; k++) {
+          b3();
+          b3();
+        }
+        r.bl(); // leader index
+        const landing = r.bd();
+        const lineCount = count(4096);
+        const lines: MlLine[] = [];
+        for (let li = 0; li < lineCount; li++) {
+          const pc = count(10000);
+          const pts: Point2[] = [];
+          for (let k = 0; k < pc; k++) {
+            const x = r.bd();
+            const y = r.bd();
+            r.bd();
+            pts.push({ x, y });
+          }
+          const brkCount = count(1024);
+          for (let k = 0; k < brkCount; k++) {
+            r.bl(); // segment index
+            const pairCount = count(1024);
+            for (let j = 0; j < pairCount; j++) {
+              b3();
+              b3();
+            }
+          }
+          r.bl(); // line index
+          if (this.rev >= 2010) {
+            r.bs(); // path type
+            vc(); // line color
+            gh(); // linetype
+            r.bl(); // line weight
+            r.bd(); // arrow size
+            gh(); // arrow symbol
+            r.bl(); // override flags
+          }
+          lines.push({ pts });
+        }
+        let attachDir = 0;
+        if (this.rev >= 2010) attachDir = r.bs();
+        roots.push({ point: { x: cp[0], y: cp[1] }, dx: dir[0], dy: dir[1], landing, attachDir, lines });
+      }
+      r.bd(); // scale
+      const base = p3();
+      const textHeight = r.bd();
+      r.bd(); // arrowhead size
+      r.bd(); // landing gap
+      r.bs();
+      r.bs();
+      r.bs();
+      r.bs();
+      const hasText = r.b() === 1;
+      let label = "";
+      let textLoc: Point2 = { x: base[0], y: base[1] };
+      let textDir: Point2 = { x: 1, y: 0 };
+      let textRot = 0;
+      let textAlign = 1;
+      let boxWidth = 0;
+      let blockHandle = 0;
+      let blockLoc: Point2 = { x: 0, y: 0 };
+      let blockScale: Point2 = { x: 1, y: 1 };
+      let blockRot = 0;
+      if (hasText) {
+        label = r.tv(this.codepage);
+        b3(); // normal
+        gh(); // text style
+        const loc = p3();
+        const dir = p3();
+        textLoc = { x: loc[0], y: loc[1] };
+        textDir = { x: dir[0], y: dir[1] };
+        textRot = r.bd();
+        boxWidth = r.bd();
+        r.bd(); // boundary height
+        r.bd(); // line spacing factor
+        r.bs(); // line spacing style
+        vc(); // text color
+        textAlign = r.bs();
+        r.bs(); // flow direction
+        vc(); // background color
+        r.bd(); // background scale
+        r.bl(); // background transparency
+        r.b();
+        r.b();
+        r.bs(); // column type
+        r.b(); // auto height
+        r.bd();
+        r.bd();
+        r.b();
+        const csCount = count(10000);
+        for (let k = 0; k < csCount; k++) r.bd();
+        r.b();
+        r.b();
+      } else if (r.b() === 1) {
+        blockHandle = gh();
+        b3(); // normal
+        const loc = p3();
+        const sc = p3();
+        blockLoc = { x: loc[0], y: loc[1] };
+        blockScale = { x: sc[0], y: sc[1] };
+        blockRot = r.bd();
+        vc(); // block color
+        for (let k = 0; k < 16; k++) r.bd();
+      }
+      b3();
+      b3();
+      b3();
+      r.b(); // normal reversed
+      if (this.rev >= 2010) {
+        r.bs();
+        r.bs();
+      }
+      let enableDogleg = false;
+      let commonLanding = 0;
+      try {
+        gh(); // leader style
+        r.bl(); // override flags
+        r.bs(); // path type
+        vc(); // line color
+        gh(); // linetype
+        r.bl(); // line weight
+        r.b(); // enable landing
+        enableDogleg = r.b() === 1;
+        commonLanding = r.bd();
+        gh(); // arrowhead
+        r.bd(); // arrowhead size
+        r.bs(); // content type
+        gh(); // text style
+        r.bs();
+        r.bs();
+        r.bs();
+        r.bs();
+        vc(); // text color
+        r.b(); // text frame
+        gh(); // block content
+        vc(); // block color
+        b3(); // block scale
+        r.bd(); // block rotation
+        r.bs(); // block connection
+        r.b(); // annotative
+        if (this.rev < 2007) {
+          const ahCount = count(1024);
+          for (let k = 0; k < ahCount; k++) {
+            r.b();
+            gh();
+          }
+        }
+        const blCount = count(4096);
+        for (let k = 0; k < blCount; k++) {
+          gh();
+          r.tv(this.codepage);
+          r.bs();
+          r.bd();
+        }
+        r.b();
+        r.bs();
+        r.bs();
+        r.bd();
+        if (this.rev >= 2010) {
+          r.bs();
+          r.bs();
+          r.bs();
+        }
+        if (this.rev >= 2013) r.b();
+      } catch {
+        /* 公共数据仅用于取狗腿开关，读取失败时按无线段处理 */
+      }
+      const shapesBefore = this.shapes.length;
+      const textsBefore = this.texts.length;
+      for (const root of roots) {
+        const cp = applyPoint(ec.m, root.point.x, root.point.y);
+        const horizontal = root.attachDir === 0;
+        for (const line of root.lines) {
+          const pts = line.pts.map((p) => applyPoint(ec.m, p.x, p.y));
+          if (horizontal && enableDogleg) {
+            pts.push(cp);
+            const len = Number.isFinite(root.landing) && root.landing > 0 ? root.landing : commonLanding > 0 ? commonLanding : 0;
+            if (len > 0) {
+              const dl = Math.hypot(root.dx, root.dy);
+              const lx = dl > 1e-12 ? root.dx / dl : 1;
+              const ly = dl > 1e-12 ? root.dy / dl : 0;
+              const tx = ec.m.a * lx + ec.m.c * ly;
+              const ty = ec.m.b * lx + ec.m.d * ly;
+              const tl = Math.hypot(tx, ty);
+              const ux = tl > 1e-12 ? tx / tl : 1;
+              const uy = tl > 1e-12 ? ty / tl : 0;
+              pts.push({ x: cp.x + ux * len, y: cp.y + uy * len });
+            }
+          } else {
+            pts.push(cp);
+          }
+          const clean: Point2[] = [];
+          for (const p of pts) {
+            const last = clean[clean.length - 1];
+            if (!Number.isFinite(p.x) || !Number.isFinite(p.y)) continue;
+            if (!last || Math.hypot(p.x - last.x, p.y - last.y) > 1e-9) clean.push(p);
+          }
+          if (clean.length < 2) continue;
+          const cmds: PathCmd[] = [{ c: "M", x: clean[0].x, y: clean[0].y }];
+          for (let k = 1; k < clean.length; k++) cmds.push({ c: "L", x: clean[k].x, y: clean[k].y });
+          this.addShape(style, cmds);
+        }
+      }
+      if (hasText) {
+        let text = cleanMText(label);
+        if (text.trim()) {
+          const h = textHeight > 0 ? textHeight : 2.5;
+          const dl = Math.hypot(textDir.x, textDir.y);
+          const rot = dl > 1e-12 ? Math.atan2(textDir.y, textDir.x) : textRot;
+          const align: CadText["align"] = textAlign === 2 ? "center" : textAlign === 3 ? "right" : "left";
+          if (boxWidth > 0) text = wrapMText(text, boxWidth, h);
+          this.emitText(style, ec.m, textLoc.x, textLoc.y, h, rot, text, align, "top", 1, boxWidth > 0 ? boxWidth : 0);
+        }
+      } else if (blockHandle > 0) {
+        const block = this.blockByHandle.get(blockHandle);
+        if (block && ec.depth < MAX_BLOCK_DEPTH && !ec.cycle.has(blockHandle)) {
+          const local = multiply(
+            translate(blockLoc.x, blockLoc.y),
+            multiply(
+              rotate(blockRot),
+              multiply(scale(blockScale.x || 1, blockScale.y || 1), translate(-block.baseX, -block.baseY))
+            )
+          );
+          const nextCycle = new Set(ec.cycle);
+          nextCycle.add(blockHandle);
+          const child: EntityCtx = {
+            m: multiply(ec.m, local),
+            layerOverride: style.layer,
+            colorOverride: style.color,
+            depth: ec.depth + 1,
+            cycle: nextCycle
+          };
+          for (const childEnt of block.ents) {
+            if (this.shapes.length >= MAX_SHAPES) {
+              this.truncated = true;
+              break;
+            }
+            try {
+              this.drawEntity(childEnt, child);
+            } catch (err) {
+              if (err instanceof OpenLoomFileViewerError) throw err;
+            }
+          }
+        }
+      }
+      if (this.shapes.length > shapesBefore || this.texts.length > textsBefore) this.entityCount++;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  flushPending(): void {
+    if (this.pendingPoints.length > 0) {
+      const b = this.bounds;
+      const span = b.every(Number.isFinite) ? Math.max(b[2] - b[0], b[3] - b[1]) : 0;
+      const rad = span > 0 ? Math.max(span * 0.002, 1e-6) : 0.5;
+      for (const p of this.pendingPoints) {
+        this.addShape(p.style, [
+          { c: "M", x: p.x - rad, y: p.y },
+          { c: "L", x: p.x + rad, y: p.y },
+          { c: "M", x: p.x, y: p.y - rad },
+          { c: "L", x: p.x, y: p.y + rad }
+        ]);
+        this.entityCount++;
+      }
+      this.pendingPoints.length = 0;
+    }
+    if (this.pendingInfinite.length > 0) {
+      const b = this.bounds;
+      for (const l of this.pendingInfinite) {
+        const seg = clipInfiniteLine(b, l.x, l.y, l.dx, l.dy, l.ray);
+        if (!seg) continue;
+        if (Math.abs(seg.x1 - seg.x2) < 1e-12 && Math.abs(seg.y1 - seg.y2) < 1e-12) continue;
+        this.addShape(l.style, [
+          { c: "M", x: seg.x1, y: seg.y1 },
+          { c: "L", x: seg.x2, y: seg.y2 }
+        ]);
+        this.entityCount++;
+      }
+      this.pendingInfinite.length = 0;
+    }
+  }
+
+  private drawLeader(ent: EntityInfo, ec: EntityCtx): void {
+    const style = this.resolveStyle(ent, ec);
+    if (!style) return;
+    const r = this.payload(ent);
+    r.b(); // unknown
+    r.bs(); // annotation_type
+    r.bs(); // path_type（0 直线段 / 1 样条；按引线顶点折线绘制）
+    const n = r.bl();
+    if (n < 0 || n > MAX_POINTS) throw new RangeError("LEADER 顶点过多");
+    if (n < 2) return;
+    const pts: Point2[] = [];
+    for (let i = 0; i < n; i++) {
+      const x = r.bd();
+      const y = r.bd();
+      r.bd(); // z
+      if (Number.isFinite(x) && Number.isFinite(y)) pts.push(applyPoint(ec.m, x, y));
+    }
+    if (pts.length < 2) return;
+    const cmds: PathCmd[] = [{ c: "M", x: pts[0].x, y: pts[0].y }];
+    for (let i = 1; i < pts.length; i++) cmds.push({ c: "L", x: pts[i].x, y: pts[i].y });
+    this.addShape(style, cmds);
+    this.entityCount++;
+  }
+
+  private drawMline(ent: EntityInfo, ec: EntityCtx): void {
+    const style = this.resolveStyle(ent, ec);
+    if (!style) return;
+    const r = this.payload(ent);
+    const scale = r.bd();
+    const scaleOk = Number.isFinite(scale) && scale !== 0;
+    r.rc(); // justification
+    r.bd();
+    r.bd();
+    r.bd(); // base point
+    r.bd();
+    r.bd();
+    r.bd(); // extrusion
+    const flags = r.bs();
+    const closed = (flags & 2) !== 0;
+    const nlines = r.rc();
+    if (nlines < 0 || nlines > 64) return;
+    const nverts = r.bs();
+    if (nverts < 0 || nverts > MAX_POINTS) throw new RangeError("MLINE 顶点过多");
+    if (nverts < 2 || nlines < 1) return;
+    const vertices: { x: number; y: number; mx: number; my: number; params: number[][] }[] = [];
+    for (let i = 0; i < nverts; i++) {
+      const x = r.bd();
+      const y = r.bd();
+      r.bd();
+      r.bd();
+      r.bd();
+      r.bd(); // direction
+      const mx = r.bd();
+      const my = r.bd();
+      r.bd(); // miter z
+      const params: number[][] = [];
+      for (let j = 0; j < nlines; j++) {
+        const nseg = r.bs();
+        if (nseg < 0 || nseg > 1024) throw new RangeError("MLINE 参数过多");
+        const seg: number[] = [];
+        for (let k = 0; k < nseg; k++) seg.push(r.bd());
+        params.push(seg);
+        const nfill = r.bs();
+        if (nfill < 0 || nfill > 1024) throw new RangeError("MLINE 填充参数过多");
+        for (let k = 0; k < nfill; k++) r.bd();
+      }
+      if (Number.isFinite(x) && Number.isFinite(y) && Number.isFinite(mx) && Number.isFinite(my)) {
+        vertices.push({ x, y, mx, my, params });
+      }
+    }
+    if (vertices.length < 2) return;
+    let mlineStyle: MlineStyleRaw | undefined;
+    try {
+      const hr = this.entHandles(ent);
+      mlineStyle = this.raw.mlineStyles.get(hr.h(ent.handle));
+    } catch {
+      /* 句柄流异常时退回用顶点参数绘制 */
+    }
+    let drew = false;
+    for (let j = 0; j < nlines; j++) {
+      const elem = mlineStyle?.elements[j];
+      const pts: PolyVertex[] = [];
+      for (const v of vertices) {
+        const seg = v.params[j];
+        let off = seg && seg.length > 0 ? seg[0] : NaN;
+        if (!Number.isFinite(off)) off = elem && scaleOk ? elem.offset * scale : 0;
+        if (!Number.isFinite(off)) off = 0;
+        const p = applyPoint(ec.m, v.x + v.mx * off, v.y + v.my * off);
+        pts.push({ x: p.x, y: p.y, bulge: 0 });
+      }
+      const elemStyle = elem && elem.color !== null ? { ...style, color: elem.color } : style;
+      this.addShape(elemStyle, polylineCmds(pts, closed));
+      drew = true;
+    }
+    if (drew) this.entityCount++;
+  }
+
   private drawSpline(ent: EntityInfo, ec: EntityCtx): void {
     const style = this.resolveStyle(ent, ec);
     if (!style) return;
@@ -2289,6 +3065,90 @@ class DwgBuilder {
     this.entityCount++;
   }
 
+  private drawAcadTableEntity(ent: EntityInfo, ec: EntityCtx): boolean {
+    const style = this.resolveStyle(ent, ec);
+    if (!style) return true;
+    try {
+      const rev2000 = this.rev >= 2000;
+      const r = this.payload(ent);
+      const insX = r.bd();
+      const insY = r.bd();
+      r.bd();
+      let sx = 1;
+      let sy = 1;
+      if (rev2000) {
+        const sf = r.bb();
+        if (sf === 3) {
+          sx = 1;
+          sy = 1;
+        } else if (sf === 1) {
+          sx = 1;
+          sy = r.dd(1);
+          r.dd(1);
+        } else if (sf === 2) {
+          sx = r.rd();
+          sy = sx;
+        } else {
+          sx = r.rd();
+          sy = r.dd(sx);
+          r.dd(sx);
+        }
+      } else {
+        sx = r.bd();
+        sy = r.bd();
+        r.bd();
+      }
+      const rotation = r.bd();
+      const extX = r.bd();
+      const extY = r.bd();
+      const extZ = r.bd();
+      const hasAtts = r.b() === 1;
+      if (this.rev >= 2004 && hasAtts) r.bl();
+      const hr = this.entHandles(ent);
+      const blockH = hr.h(ent.handle);
+      const block = this.blockByHandle.get(blockH);
+      if (!block) return false;
+      if (ec.depth >= MAX_BLOCK_DEPTH) {
+        this.truncated = true;
+        return true;
+      }
+      if (ec.cycle.has(blockH)) return true;
+      const ip = applyPoint(ocsMatrix(extX, extY, extZ), Number.isFinite(insX) ? insX : 0, Number.isFinite(insY) ? insY : 0);
+      const rot = Number.isFinite(rotation) ? rotation : 0;
+      const local = multiply(
+        translate(ip.x, ip.y),
+        multiply(rotate(rot), multiply(scale(sx || 1, sy || 1), translate(-block.baseX, -block.baseY)))
+      );
+      const nextCycle = new Set(ec.cycle);
+      nextCycle.add(blockH);
+      const child: EntityCtx = {
+        m: multiply(ec.m, local),
+        layerOverride: style.layer,
+        colorOverride: style.color,
+        depth: ec.depth + 1,
+        cycle: nextCycle
+      };
+      let drew = false;
+      for (const childEnt of block.ents) {
+        if (this.shapes.length >= MAX_SHAPES) {
+          this.truncated = true;
+          break;
+        }
+        const before = this.shapes.length + this.texts.length;
+        try {
+          this.drawEntity(childEnt, child);
+        } catch (err) {
+          if (err instanceof OpenLoomFileViewerError) throw err;
+        }
+        if (this.shapes.length + this.texts.length > before) drew = true;
+      }
+      if (drew) this.entityCount++;
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private drawInsert(ent: EntityInfo, ec: EntityCtx): void {
     const style = this.resolveStyle(ent, ec);
     if (!style) return;
@@ -2326,7 +3186,7 @@ class DwgBuilder {
     const extY = r.bd();
     const extZ = r.bd();
     const hasAtts = r.b() === 1;
-    if (this.rev >= 2004 && hasAtts) r.bl(); // owned object count
+    const ownedCount = this.rev >= 2004 && hasAtts ? r.bl() : 0;
     let cols = 1;
     let rows = 1;
     let colSpacing = 0;
@@ -2405,7 +3265,60 @@ class DwgBuilder {
         }
       }
     }
+    if (hasAtts) this.drawInsertAttribs(ent, ec, style, ownedCount);
     this.entityCount++;
+  }
+
+  private insertAttribs(ent: EntityInfo, ownedCount: number): EntityInfo[] {
+    const grouped = this.vertexGroup(ent.handle, 0x02);
+    if (grouped.length > 0) return grouped;
+    try {
+      const hr = this.entHandles(ent);
+      hr.h(ent.handle); // block header
+      const out: EntityInfo[] = [];
+      if (this.rev >= 2004) {
+        for (let i = 0; i < ownedCount; i++) {
+          const ah = hr.h(ent.handle);
+          const ae = this.entsByHandle.get(ah);
+          if (ae && ae.type === 0x02) out.push(ae);
+        }
+        return out;
+      }
+      const first = hr.h(ent.handle);
+      hr.h(ent.handle); // last attrib
+      const seen = new Set<number>();
+      let h = first;
+      while (h > 0 && !seen.has(h) && out.length <= 10000 && seen.size < 10000) {
+        seen.add(h);
+        const ae = this.entsByHandle.get(h);
+        if (!ae) break;
+        if (ae.type === 0x02) out.push(ae);
+        h = ae.nextH;
+      }
+      return out;
+    } catch {
+      return [];
+    }
+  }
+
+  private drawInsertAttribs(ent: EntityInfo, ec: EntityCtx, style: Style, ownedCount: number): void {
+    const attribs = this.insertAttribs(ent, ownedCount);
+    if (attribs.length === 0) return;
+    const child: EntityCtx = {
+      m: ec.m,
+      layerOverride: style.layer,
+      colorOverride: style.color,
+      depth: ec.depth + 1,
+      cycle: ec.cycle
+    };
+    for (const att of attribs) {
+      if (att.type !== 0x02) continue;
+      try {
+        this.drawText(att, child);
+      } catch (err) {
+        if (err instanceof OpenLoomFileViewerError) throw err;
+      }
+    }
   }
 
   private drawQuad(ent: EntityInfo, ec: EntityCtx): void {
@@ -2776,7 +3689,8 @@ export function parseDwg(buf: ArrayBuffer, ctx: ParseContext): CadDoc {
       blocks: new Map(),
       ents: new Map(),
       allEnts: [],
-      vports: []
+      vports: [],
+      mlineStyles: new Map()
     };
     const total = handles.length;
     for (let i = 0; i < total; i++) {
@@ -2826,6 +3740,7 @@ export function parseDwg(buf: ArrayBuffer, ctx: ParseContext): CadDoc {
         if (err instanceof OpenLoomFileViewerError) throw err;
       }
     }
+    builder.flushPending();
     ctx.progress(0.95, "正在整理 DWG 图纸…");
     if (builder.layers.length === 0) builder.layerIdx("0");
     const notices: CadNotice[] = [];
@@ -2882,7 +3797,23 @@ export function parseDwg(buf: ArrayBuffer, ctx: ParseContext): CadDoc {
     }
     const vport = raw.vports.find((v) => v.name.toUpperCase() === "*ACTIVE") ?? raw.vports[0];
     if (vport && Math.abs(vport.dir[0]) < 1e-6 && Math.abs(vport.dir[1]) < 1e-6 && vport.dir[2] > 0) {
-      applyViewTwist(doc, vport.twist);
+      const hasView =
+        Number.isFinite(vport.viewHeight) &&
+        vport.viewHeight > 0 &&
+        Number.isFinite(vport.centerX) &&
+        Number.isFinite(vport.centerY);
+      if (hasView) {
+        applyVportView(doc, {
+          twist: vport.twist,
+          centerX: vport.centerX,
+          centerY: vport.centerY,
+          height: vport.viewHeight,
+          targetX: vport.targetX,
+          targetY: vport.targetY
+        });
+      } else {
+        applyViewTwist(doc, vport.twist);
+      }
     }
     ctx.progress(1, "DWG 解析完成");
     return doc;
