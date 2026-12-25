@@ -264,23 +264,29 @@ function readHeader(
   return { group, element, vr, length, valuePos: pos + 8, undefinedLength: length === 0xffffffff };
 }
 
-/** 跳过未定义长度的序列，返回到 SequenceDelimitationItem 之后的偏移 */
+/**
+ * 跳过未定义长度的序列或 item 内容，返回终止定界符之后的偏移。
+ * stopElement 为 0xE0DD 表示序列（内部按 item 遍历），0xE00D 表示未定义长度 item（内部按元素遍历）；
+ * 两者必须区分，否则未定义长度 item 会吞掉序列定界符，使外层序列跳过落到后续数据上。
+ */
 function skipUndefinedSequence(
   dv: DataView,
   data: Uint8Array,
   pos: number,
   explicit: boolean,
-  bigEndian: boolean
+  bigEndian: boolean,
+  stopElement = 0xe0dd
 ): number {
   let cur = pos;
+  const le = !bigEndian;
   while (cur + 8 <= data.length) {
-    const g = dv.getUint16(cur, true);
-    const e = dv.getUint16(cur + 2, true);
-    if (g === 0xfffe && e === 0xe0dd) return cur + 8;
-    if (g === 0xfffe && e === 0xe000) {
-      const len = dv.getUint32(cur + 4, true);
+    const g = dv.getUint16(cur, le);
+    const e = dv.getUint16(cur + 2, le);
+    if (g === 0xfffe && e === stopElement) return cur + 8;
+    if (stopElement === 0xe0dd && g === 0xfffe && e === 0xe000) {
+      const len = dv.getUint32(cur + 4, le);
       if (len === 0xffffffff) {
-        cur = skipUndefinedSequence(dv, data, cur + 8, explicit, bigEndian);
+        cur = skipUndefinedSequence(dv, data, cur + 8, explicit, bigEndian, 0xe00d);
       } else {
         cur = cur + 8 + len;
       }

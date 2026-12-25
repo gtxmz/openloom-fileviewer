@@ -401,6 +401,37 @@ describe("DICOM 解析", () => {
     expect(doc.frames).toBe(0);
   });
 
+  it("未定义长度序列内含未定义长度 item 时不误吞后续像素数据", () => {
+    const warnings: string[] = [];
+    const innerItem = concat([
+      le16(0xfffe),
+      le16(0xe000),
+      uint32(0xffffffff),
+      expElem(0x0028, 0x3002, "US", us(0)),
+      le16(0xfffe),
+      le16(0xe00d),
+      uint32(0)
+    ]);
+    const seq = concat([
+      undefinedExplicitElem(0x0028, 0x3010, "SQ"),
+      innerItem,
+      le16(0xfffe),
+      le16(0xe0dd),
+      uint32(0)
+    ]);
+    const base = gray8Elements([]);
+    const ds = concat([
+      dataset(true, false, base.slice(0, -1)),
+      seq,
+      expElem(0x7fe0, 0x0010, "OW", Uint8Array.from([1, 2, 3, 4]))
+    ]);
+    const doc = parseBuf(buildDicom(ds), warnings);
+    expect(warnings).toHaveLength(0);
+    expect(doc.source!.kind).toBe("raw");
+    if (doc.source!.kind === "raw") expect(Array.from(doc.source!.data)).toEqual([1, 2, 3, 4]);
+    expect(doc.tags.find(t => t.tag === "0028,3010")!.value).toBe("（序列，已跳过）");
+  });
+
   it("帧数超过上限时截断并告警 dicom.limit", () => {
     const warnings: string[] = [];
     const pixels: number[] = [];
