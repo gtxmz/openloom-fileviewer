@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { existsSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { gzipSync, strToU8 } from "fflate";
 import {
@@ -118,6 +120,24 @@ async function flush(): Promise<void> {
   for (let i = 0; i < 6; i++) await Promise.resolve();
   await new Promise(resolve => setTimeout(resolve, 0));
   for (let i = 0; i < 6; i++) await Promise.resolve();
+}
+
+async function waitFor(check: () => boolean, timeoutMs = 3000): Promise<void> {
+  const start = Date.now();
+  while (!check()) {
+    if (Date.now() - start > timeoutMs) throw new Error("等待条件超时");
+    await new Promise(resolve => setTimeout(resolve, 5));
+  }
+}
+
+function sevenZFixture(name: string): Uint8Array {
+  const candidates = [
+    resolve(process.cwd(), "packages/plugin-archive/src/__tests__/fixtures/7z", name),
+    resolve(process.cwd(), "src/__tests__/fixtures/7z", name)
+  ];
+  const found = candidates.find(p => existsSync(p));
+  if (!found) throw new Error(`未找到 7z 夹具：${name}`);
+  return new Uint8Array(readFileSync(found));
 }
 
 function findNode(container: HTMLElement, text: string): HTMLButtonElement {
@@ -320,21 +340,53 @@ describe("createArchiveRenderer", () => {
     renderer.destroy?.();
   });
 
-  it("7z 占位文档显示不支持预览", () => {
-    const doc: ArchiveDoc = {
-      format: "7z",
-      entries: [],
-      fileCount: 0,
-      dirCount: 0,
-      totalSize: 0,
-      unsupported: "暂不支持预览 7z 压缩包"
-    };
-    const { host, container } = makeHost();
+  it("7z 归档渲染目录树，无 Worker 环境自动回退主线程抽取并预览", async () => {
+    const sevenZ = sevenZFixture("basic-lzma2.7z");
+    const doc = await parseArchive(toBuf(sevenZ), makeCtx());
+    expect(doc.format).toBe("7z");
+    const { host, container, calls } = makeHost({ source: sevenZ, name: "basic.7z" });
     const renderer = createArchiveRenderer(doc, host);
     renderer.render();
-    const text = container.textContent ?? "";
-    expect(text).toContain("不支持预览");
-    expect(text).toContain("7z");
+
+    expect(container.querySelector(".openloom-fileviewer-archive-format")?.textContent).toBe("7Z");
+    expect(messageText(container)).toContain("点击左侧文件进行预览");
+    findNode(container, "readme.txt").click();
+    await waitFor(() => calls.length === 1);
+
+    expect(calls[0].name).toBe("readme.txt");
+    expect(new TextDecoder().decode(calls[0].data)).toBe("7z 基础样例：中文文件名与内容\n");
+    renderer.destroy?.();
+  });
+
+  it("7z 加密条目点击提示不支持预览且不请求解压", async () => {
+    const sevenZ = sevenZFixture("encrypted-entries.7z");
+    const doc = await parseArchive(toBuf(sevenZ), makeCtx());
+    const { host, container, calls } = makeHost({ source: sevenZ, name: "enc.7z" });
+    const renderer = createArchiveRenderer(doc, host);
+    renderer.render();
+
+    const btn = findNode(container, "一.txt");
+    expect(btn.textContent).toContain("加密");
+    btn.click();
+    await flush();
+    expect(calls.length).toBe(0);
+    expect(messageText(container)).toContain("不支持预览");
+    expect(messageText(container)).toContain("加密");
+    renderer.destroy?.();
+  });
+
+  it("7z 未知编码器条目点击提示不支持预览并展示编码器名", async () => {
+    const sevenZ = sevenZFixture("unsupported-bzip2.7z");
+    const doc = await parseArchive(toBuf(sevenZ), makeCtx());
+    const { host, container, calls } = makeHost({ source: sevenZ, name: "bz.7z" });
+    const renderer = createArchiveRenderer(doc, host);
+    renderer.render();
+
+    findNode(container, "bz.txt").click();
+    await waitFor(() => messageText(container).includes("BZip2"));
+    expect(calls.length).toBe(0);
+    expect(messageText(container)).toContain("不支持预览");
+    expect(messageText(container)).toContain("暂不支持的编码器");
     renderer.destroy?.();
   });
 

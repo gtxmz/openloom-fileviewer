@@ -5763,7 +5763,8 @@ const downloadedEntries = [
   { name: "MP3 音频（mp3）", file: "media-sample.mp3", desc: "MDN 公开音频示例（CC0）：约 1 秒音效，原生 audio 播放与时长展示" },
   { name: "MP4 视频（mp4）", file: "media-sample.mp4", desc: "MDN 公开视频示例（CC0）：H.264 视频，原生 video 预览" },
   { name: "TTF 字体（ttf）", file: "font-sample.ttf", desc: "Press Start 2P 开源字体（SIL OFL 1.1）：元数据、cmap 码点表与 FontFace 字形预览" },
-  { name: "WOFF 字体（woff）", file: "font-sample.woff", desc: "Press Start 2P 的 WOFF 封装（SIL OFL 1.1）：WOFF 表解压与字形预览" }
+  { name: "WOFF 字体（woff）", file: "font-sample.woff", desc: "Press Start 2P 的 WOFF 封装（SIL OFL 1.1）：WOFF 表解压与字形预览" },
+  { name: "压缩包样例（7z）", file: "archive-sample.7z", desc: "7z 目录树与包内按需预览：文本、PNG 图片、嵌套 xlsx（懒加载表格插件）、空文件/空目录与不支持预览的未知类型" }
 ];
 
 const extraOrder = [
@@ -5777,7 +5778,8 @@ const extraOrder = [
   "diagram-sample.drawio", "xmind-sample.xmind", "diagram-sample.excalidraw", "bpmn-sample.bpmn",
   "dicom-sample.dcm",
   "mesh-sample.obj", "mesh-sample.stl", "mesh-sample.glb",
-  "cad-sample.dxf", "cad-sample.dwg"
+  "cad-sample.dxf", "cad-sample.dwg",
+  "archive-sample.7z"
 ];
 const extraByFile = new Map([...extraEntries, ...downloadedEntries].map(e => [e.file, e]));
 samples.push(...extraOrder.map(f => extraByFile.get(f)).filter(Boolean));

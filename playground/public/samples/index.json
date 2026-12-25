@@ -254,6 +254,11 @@
       "name": "CAD 图纸（dwg）",
       "file": "cad-sample.dwg",
       "desc": "自研合成 R2000（AC1015）二进制 DWG：14 条 LINE 构成平面布置图，按颜色区分墙体、家具与标注"
+    },
+    {
+      "name": "压缩包样例（7z）",
+      "file": "archive-sample.7z",
+      "desc": "7z 目录树与包内按需预览：文本、PNG 图片、嵌套 xlsx（懒加载表格插件）、空文件/空目录与不支持预览的未知类型"
     }
   ]
 }

@@ -9,13 +9,11 @@ import {
 } from "@open-loom.com/fileviewer-core";
 import type { ArchiveDoc, ArchiveNode } from "./model";
 import { listRarEntries, openRarArchive } from "./rar";
+import { is7zMagic, parseSevenZip } from "./sevenzip";
 import { looksLikeTar, parseTarEntries } from "./tar";
 import { decodeEntryName } from "./text";
 
-export const PLUGIN_FORMATS = ["zip", "rar", "tar", "gz", "tgz"] as const;
-
-/** 不支持 7z（占位展示“不支持预览”，不引入 7z 解压库），也不列入 formats */
-const SEVEN_Z_MAGIC = [0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c];
+export const PLUGIN_FORMATS = ["zip", "rar", "tar", "gz", "tgz", "7z"] as const;
 
 function isRarMagic(bytes: Uint8Array): boolean {
   return (
@@ -31,14 +29,6 @@ function isRarMagic(bytes: Uint8Array): boolean {
 
 function isGzipMagic(bytes: Uint8Array): boolean {
   return bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b;
-}
-
-function is7zMagic(bytes: Uint8Array): boolean {
-  if (bytes.length < SEVEN_Z_MAGIC.length) return false;
-  for (let i = 0; i < SEVEN_Z_MAGIC.length; i++) {
-    if (bytes[i] !== SEVEN_Z_MAGIC[i]) return false;
-  }
-  return true;
 }
 
 function looksLikeOfficePackageNames(names: readonly string[]): boolean {
@@ -301,14 +291,19 @@ export async function parseArchive(buf: ArrayBuffer, ctx: ParseContext): Promise
   }
 
   if (is7zMagic(bytes)) {
-    return {
-      format: "7z",
-      entries: [],
-      fileCount: 0,
-      dirCount: 0,
-      totalSize: 0,
-      unsupported: "暂不支持预览 7z 压缩包"
-    };
+    ctx.progress(0.05, "解析压缩包目录");
+    const archive = await parseSevenZip(bytes, ctx.limits, { name: ctx.name, ctx });
+    ctx.throwIfAborted();
+    ctx.progress(0.9, "构建目录树");
+    return buildArchiveDoc(
+      "7z",
+      archive.entries().map(e => ({
+        name: e.name,
+        isDir: e.isDir,
+        size: e.size,
+        encrypted: e.encrypted
+      }))
+    );
   }
 
   ctx.progress(0.05, "解析压缩包目录");

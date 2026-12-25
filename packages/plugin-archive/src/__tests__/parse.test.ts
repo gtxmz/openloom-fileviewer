@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { fileURLToPath } from "node:url";
 import { describe, expect, it, vi } from "vitest";
 import { gzipSync, strToU8 } from "fflate";
 import {
@@ -55,8 +57,13 @@ function toBuf(bytes: Uint8Array): ArrayBuffer {
   return bytes.buffer.slice(bytes.byteOffset, bytes.byteOffset + bytes.byteLength) as ArrayBuffer;
 }
 
-function makeCtx(limits?: Partial<Limits>, aborted = false): ParseContext {
+function sevenZFixture(name: string): Uint8Array {
+  return new Uint8Array(readFileSync(fileURLToPath(new URL(`./fixtures/7z/${name}`, import.meta.url))));
+}
+
+function makeCtx(limits?: Partial<Limits>, aborted = false, name?: string): ParseContext {
   return {
+    ...(name ? { name } : {}),
     limits: resolveLimits(limits),
     warn: () => {},
     progress: () => {},
@@ -229,9 +236,9 @@ function resetRarState(): void {
 }
 
 describe("PLUGIN_FORMATS", () => {
-  it("包含约定格式且不含 7z", () => {
-    expect([...PLUGIN_FORMATS]).toEqual(["zip", "rar", "tar", "gz", "tgz"]);
-    expect(PLUGIN_FORMATS.includes("7z" as never)).toBe(false);
+  it("包含约定格式（含 7z）", () => {
+    expect([...PLUGIN_FORMATS]).toEqual(["zip", "rar", "tar", "gz", "tgz", "7z"]);
+    expect(PLUGIN_FORMATS.includes("7z")).toBe(true);
   });
 });
 
@@ -457,13 +464,54 @@ describe("parseArchive - GZ / TGZ", () => {
 });
 
 describe("parseArchive - 7z", () => {
-  it("返回不支持的占位文档", async () => {
-    const bytes = Uint8Array.from([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0x00, 0x04, 0, 0]);
-    const doc = await parseArchive(toBuf(bytes), makeCtx());
+  it("解析 7z 归档并构建目录树（中文名、空文件与目录条目）", async () => {
+    const doc = await parseArchive(toBuf(sevenZFixture("basic-lzma2.7z")), makeCtx());
     expect(doc.format).toBe("7z");
-    expect(doc.entries).toEqual([]);
-    expect(doc.fileCount).toBe(0);
-    expect(doc.unsupported).toContain("7z");
+    expect(doc.fileCount).toBe(4);
+    expect(doc.dirCount).toBe(2);
+    expect(doc.totalSize).toBe(1095);
+    expect(doc.unsupported).toBeUndefined();
+    expect(doc.entries.map(e => e.name)).toEqual(["basic"]);
+    const basic = doc.entries[0];
+    expect(basic.isDir).toBe(true);
+    expect(basic.children?.map(e => e.name)).toEqual(["sub", "data.bin", "empty.txt", "readme.txt"]);
+    const sub = basic.children?.find(e => e.name === "sub");
+    expect(sub?.children?.[0]).toMatchObject({ name: "笔记.txt", isDir: false, size: 28 });
+    expect(basic.children?.find(e => e.name === "empty.txt")?.size).toBe(0);
+  });
+
+  it("头加密抛 ENCRYPTED，内容加密条目在目录中标记 encrypted", async () => {
+    await expectAsyncError(parseArchive(toBuf(sevenZFixture("encrypted-header.7z")), makeCtx()), "ENCRYPTED");
+    const doc = await parseArchive(toBuf(sevenZFixture("encrypted-entries.7z")), makeCtx());
+    const src2 = doc.entries.find(e => e.name === "src2");
+    expect(src2?.children?.find(e => e.name === "一.txt")).toMatchObject({ isDir: false, encrypted: true });
+  });
+
+  it("未知编码器归档仍可列出目录而不阻断解析", async () => {
+    const doc = await parseArchive(toBuf(sevenZFixture("unsupported-bzip2.7z")), makeCtx());
+    expect(doc.format).toBe("7z");
+    expect(doc.fileCount).toBe(1);
+    expect(doc.entries[0].name).toBe("bz.txt");
+  });
+
+  it("截断归档与分卷 7z 分别抛 CORRUPT 与 UNSUPPORTED_FORMAT", async () => {
+    await expectAsyncError(parseArchive(toBuf(sevenZFixture("truncated.7z")), makeCtx()), "CORRUPT");
+    await expectAsyncError(
+      parseArchive(toBuf(sevenZFixture("truncated.7z")), makeCtx(undefined, false, "archive.7z.001")),
+      "UNSUPPORTED_FORMAT"
+    );
+    await expectAsyncError(
+      parseArchive(toBuf(Uint8Array.from([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0x00])), makeCtx()),
+      "CORRUPT"
+    );
+  });
+
+  it("条目数超限抛 LIMIT_EXCEEDED，中止信号抛 ABORTED", async () => {
+    await expectAsyncError(
+      parseArchive(toBuf(sevenZFixture("basic-lzma2.7z")), makeCtx({ maxZipEntries: 3 })),
+      "LIMIT_EXCEEDED"
+    );
+    await expectAsyncError(parseArchive(toBuf(sevenZFixture("basic-lzma2.7z")), makeCtx(undefined, true)), "ABORTED");
   });
 });
 

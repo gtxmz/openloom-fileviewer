@@ -9,7 +9,9 @@ import {
 } from "@open-loom.com/fileviewer-core";
 import type { ArchiveDoc, ArchiveNode } from "./model";
 import { gunzipWithLimits } from "./parse";
+import { createExtractClient, type ExtractFn } from "./extract-client";
 import { exactArrayBuffer, extractRarEntry, listRarEntries, openRarArchive, type RarExtractor } from "./rar";
+import { SevenZipArchive } from "./sevenzip";
 import { parseTarEntries, type TarEntry } from "./tar";
 
 const STYLE_ID = "openloom-fileviewer-archive-style";
@@ -279,6 +281,11 @@ function normalizeExtractError(err: unknown): OpenLoomFileViewerError {
 
 type EntryExtractor = (rawName: string) => Promise<Uint8Array> | Uint8Array;
 
+interface EntryExtraction {
+  extract: EntryExtractor;
+  dispose: () => void;
+}
+
 function checkTarEntryLimit(
   name: string,
   size: number,
@@ -296,12 +303,13 @@ function checkTarEntryLimit(
 }
 
 /** 按压缩格式创建按需抽取器：只解压被点击的那一条，并复用解析缓存 */
-function createEntryExtractor(doc: ArchiveDoc, host: RenderHost): EntryExtractor {
+function createEntryExtractor(doc: ArchiveDoc, host: RenderHost): EntryExtraction {
   const limits = resolveLimits(host.limits);
   const source = host.source;
   const maxEntries = limits.maxZipEntries;
   const maxEntryBytes = limits.maxZipEntryBytes;
   const maxTotalBytes = limits.maxZipTotalBytes;
+  const noopDispose = (): void => {};
 
   if (doc.format === "zip") {
     if (source && source.byteLength > 0) {
@@ -310,30 +318,39 @@ function createEntryExtractor(doc: ArchiveDoc, host: RenderHost): EntryExtractor
         if (!zip) zip = new ZipArchive(source, limits);
         return zip;
       };
-      return (rawName: string) => {
-        try {
-          return getZip().read(rawName);
-        } catch (err) {
-          throw normalizeExtractError(err);
-        }
+      return {
+        extract: (rawName: string) => {
+          try {
+            return getZip().read(rawName);
+          } catch (err) {
+            throw normalizeExtractError(err);
+          }
+        },
+        dispose: noopDispose
       };
     }
     // 稀疏模式没有整包字节：点击条目时经宿主延迟资产加载器按需读取并解压
     const load = host.assets.load;
     if (load) {
-      return async (rawName: string) => {
-        try {
-          return await load({ lazy: true, container: "zip", entry: rawName });
-        } catch (err) {
-          throw normalizeExtractError(err);
-        }
+      return {
+        extract: async (rawName: string) => {
+          try {
+            return await load({ lazy: true, container: "zip", entry: rawName });
+          } catch (err) {
+            throw normalizeExtractError(err);
+          }
+        },
+        dispose: noopDispose
       };
     }
   }
 
   if (!source || source.byteLength === 0) {
-    return () => {
-      throw new OpenLoomFileViewerError("CORRUPT", "缺少压缩包原始数据，无法解压条目");
+    return {
+      extract: () => {
+        throw new OpenLoomFileViewerError("CORRUPT", "缺少压缩包原始数据，无法解压条目");
+      },
+      dispose: noopDispose
     };
   }
 
@@ -354,19 +371,41 @@ function createEntryExtractor(doc: ArchiveDoc, host: RenderHost): EntryExtractor
       }
       return sizesPromise;
     };
-    return async (rawName: string) => {
-      if (!extractorPromise) extractorPromise = openRarArchive(exactArrayBuffer(source));
-      const extractor = await extractorPromise;
-      let declared: number | undefined;
+    const localExtractor: ExtractFn = async (rawName: string) => {
       try {
-        declared = (await getSizes()).get(rawName);
+        if (!extractorPromise) extractorPromise = openRarArchive(exactArrayBuffer(source));
+        const extractor = await extractorPromise;
+        const declared = (await getSizes()).get(rawName);
+        if (declared !== undefined && declared > maxEntryBytes) {
+          throw new OpenLoomFileViewerError("LIMIT_EXCEEDED", `RAR 条目 ${rawName} 大小超过上限（${maxEntryBytes}）`);
+        }
+        return extractRarEntry(extractor, rawName, rarLimits, state);
       } catch (err) {
         throw normalizeExtractError(err);
       }
-      if (declared !== undefined && declared > maxEntryBytes) {
-        throw new OpenLoomFileViewerError("LIMIT_EXCEEDED", `RAR 条目 ${rawName} 大小超过上限（${maxEntryBytes}）`);
+    };
+    const client = createExtractClient("rar", host, localExtractor);
+    return {
+      extract: rawName => client.extract(rawName),
+      dispose: () => client.dispose()
+    };
+  }
+
+  if (doc.format === "7z") {
+    let archivePromise: Promise<SevenZipArchive> | null = null;
+    const localExtractor: ExtractFn = async (rawName: string) => {
+      try {
+        if (!archivePromise) archivePromise = SevenZipArchive.parse(source, limits);
+        const archive = await archivePromise;
+        return await archive.extract(rawName);
+      } catch (err) {
+        throw normalizeExtractError(err);
       }
-      return extractRarEntry(extractor, rawName, rarLimits, state);
+    };
+    const client = createExtractClient("7z", host, localExtractor);
+    return {
+      extract: rawName => client.extract(rawName),
+      dispose: () => client.dispose()
     };
   }
 
@@ -383,11 +422,14 @@ function createEntryExtractor(doc: ArchiveDoc, host: RenderHost): EntryExtractor
       }
       return index;
     };
-    return (rawName: string) => {
-      const e = getIndex().get(rawName);
-      if (!e) throw new OpenLoomFileViewerError("CORRUPT", `压缩包中缺少条目：${rawName}`);
-      checkTarEntryLimit(rawName, e.size, maxEntryBytes, maxTotalBytes, state);
-      return source.subarray(e.dataOffset, e.dataOffset + e.size);
+    return {
+      extract: (rawName: string) => {
+        const e = getIndex().get(rawName);
+        if (!e) throw new OpenLoomFileViewerError("CORRUPT", `压缩包中缺少条目：${rawName}`);
+        checkTarEntryLimit(rawName, e.size, maxEntryBytes, maxTotalBytes, state);
+        return source.subarray(e.dataOffset, e.dataOffset + e.size);
+      },
+      dispose: noopDispose
     };
   }
 
@@ -409,24 +451,33 @@ function createEntryExtractor(doc: ArchiveDoc, host: RenderHost): EntryExtractor
       }
       return index;
     };
-    return (rawName: string) => {
-      const e = getIndex().get(rawName);
-      if (!e) throw new OpenLoomFileViewerError("CORRUPT", `压缩包中缺少条目：${rawName}`);
-      checkTarEntryLimit(rawName, e.size, maxEntryBytes, maxTotalBytes, state);
-      return getInflated().subarray(e.dataOffset, e.dataOffset + e.size);
+    return {
+      extract: (rawName: string) => {
+        const e = getIndex().get(rawName);
+        if (!e) throw new OpenLoomFileViewerError("CORRUPT", `压缩包中缺少条目：${rawName}`);
+        checkTarEntryLimit(rawName, e.size, maxEntryBytes, maxTotalBytes, state);
+        return getInflated().subarray(e.dataOffset, e.dataOffset + e.size);
+      },
+      dispose: noopDispose
     };
   }
 
   if (doc.format === "gz") {
     let inflated: Uint8Array | null = null;
-    return () => {
-      if (!inflated) inflated = gunzipWithLimits(source, limits);
-      return inflated;
+    return {
+      extract: () => {
+        if (!inflated) inflated = gunzipWithLimits(source, limits);
+        return inflated;
+      },
+      dispose: noopDispose
     };
   }
 
-  return () => {
-    throw new OpenLoomFileViewerError("UNSUPPORTED_FORMAT", "该压缩格式暂不支持预览");
+  return {
+    extract: () => {
+      throw new OpenLoomFileViewerError("UNSUPPORTED_FORMAT", "该压缩格式暂不支持预览");
+    },
+    dispose: noopDispose
   };
 }
 
@@ -670,7 +721,11 @@ export function createArchiveRenderer(doc: ArchiveDoc, host: RenderHost): Render
     const e = normalizeExtractError(err);
     if (e.code === "ABORTED") return;
     if (e.code === "UNSUPPORTED_FORMAT") {
-      showMessage({ kind: "error", title: "不支持预览", detail: "该文件类型暂不支持在压缩包内预览" });
+      showMessage({
+        kind: "error",
+        title: "不支持预览",
+        detail: doc.format === "7z" ? e.message || "该文件类型暂不支持在压缩包内预览" : "该文件类型暂不支持在压缩包内预览"
+      });
     } else if (e.code === "ENCRYPTED") {
       showMessage({ kind: "error", title: "不支持预览", detail: "该文件已加密，暂不支持预览" });
     } else if (e.code === "LIMIT_EXCEEDED") {
@@ -680,7 +735,8 @@ export function createArchiveRenderer(doc: ArchiveDoc, host: RenderHost): Render
     }
   }
 
-  const extract = createEntryExtractor(doc, host);
+  const extraction = createEntryExtractor(doc, host);
+  const extract = extraction.extract;
   const limits = resolveLimits(host.limits);
 
   async function previewNode(node: ArchiveNode, displayName: string): Promise<void> {
@@ -867,6 +923,11 @@ export function createArchiveRenderer(doc: ArchiveDoc, host: RenderHost): Render
       if (destroyed) return;
       destroyed = true;
       previewSeq++;
+      try {
+        extraction.dispose();
+      } catch {
+        /* ignore */
+      }
       endDrag();
       resizer.removeEventListener("mousedown", onResizerMouseDown);
       resizer.removeEventListener("touchstart", onResizerTouchStart);

@@ -30,7 +30,7 @@
 | rtf | plugin-word | 纯文本 RTF 控制字解析（字体表 / 颜色表 / 段落与页面设置 / 字符格式 / Unicode 与字节转义 / 基础表格） | 分页 DOM（复用 docx/doc 排版引擎，文字可选中） | ✅ |
 | pdf / ai | plugin-pdf | PDF（交叉引用表与对象流、损坏后扫描重建、Flate 等流过滤器、页面树、内容流、字体/图像/着色资源）；PDF 兼容的 `.ai` 按 PDF 解析，非 PDF 兼容的老版 AI 按扩展名兜底进入后报解析失败 | Canvas 分页（虚拟页 + DPR 适配、旋转页面） | ✅ |
 | 图片（png/jpg/gif/bmp/webp/svg/ico/cur/tiff/emf/wmf/pict/avif/psd/tga） | plugin-image | 魔数与扩展名识别；PNG/JPEG/GIF/BMP/WebP/SVG/ICO/CUR/AVIF 读取尺寸头，TIFF 由 core 解码，EMF/WMF/PICT 由 core 图元引擎解析；PSD / TGA 读取尺寸头并由插件内解码器解码 | DOM + `<img>`（原生解码）/ `<canvas>`（core 解码与光栅化 / 插件内 PSD、TGA 解码），缩放与旋转 | ✅ |
-| 压缩包（zip/rar/tar/gz/tgz） | plugin-archive | ZIP 中央目录（core `ZipArchive`）、RAR（node-unrar-js 内联 WASM）、TAR 自研解析、GZIP 解压与 TGZ 识别 | 左侧目录树 + 右侧预览区（按条目按需解压后交给宿主内嵌预览，懒加载对应格式插件） | ✅ |
+| 压缩包（zip/rar/tar/gz/tgz/7z） | plugin-archive | ZIP 中央目录（core `ZipArchive`）、RAR（node-unrar-js 内联 WASM）、TAR 自研解析、GZIP 解压与 TGZ 识别、7z 自研容器解析 + 裁剪 WASM 解码内核（公有领域 LZMA SDK 26.06 只读解压子集） | 左侧目录树 + 右侧预览区（按条目按需解压后交给宿主内嵌预览，懒加载对应格式插件；RAR / 7z 条目经专用解压 Worker 抽取，无 Worker 环境回退主线程） | ✅ |
 | 文本 / 配置 / 源码 / 日志 | core 内置 `textPlugin` | 内容嗅探与编码判定（魔数 / BOM / 控制字节 / UTF-8 / GBK）、特殊文件名与扩展名映射、内容嗅探语言识别、JSON 美化、日志头级别识别、Markdown 默认渲染与原文切换 | DOM 虚拟滚动行视图 + 按行语法高亮 + 日志 WARN / ERROR 整行分级高亮 + Markdown 安全 DOM 渲染视图 | ✅ |
 | eml | plugin-email | MIME 邮件解析（头部解码、multipart、正文、cid 图片、附件） | 只读邮件视图（头部卡片 + 正文 + 附件列表） | ✅ |
 | ipynb | plugin-notebook | JSON 笔记本解析（单元格、语言、输出） | 单元格流式只读渲染（Markdown / 高亮代码 / 输出） | ✅ |
@@ -255,16 +255,16 @@
 
 | 元素 | 支持度 | 说明 |
 |---|---|---|
-| 格式识别 | 一级 | 魔数优先（ZIP `PK\x03\x04`、RAR `Rar!\x1a\x07`、GZIP `1f 8b`、TAR ustar 魔数或首块校验和；7z 魔数权重 100 但仅返回不支持占位，原因见「7z」行），含 OOXML 条目的 ZIP（含 `xl/workbook.xml` 或 `xl/workbook.bin`）返回 0 交由 Office 插件；ZIP 魔数权重 90（低于 epub / ofd / odf / xps / xmind 等 ZIP 容器专用格式的 100，确保专用插件按内部结构优先胜出）；扩展名兜底（zip / rar / tar / gz / tgz 权重 1） |
+| 格式识别 | 一级 | 魔数优先（ZIP `PK\x03\x04`、RAR `Rar!\x1a\x07`、GZIP `1f 8b`、TAR ustar 魔数或首块校验和、7z `37 7A BC AF 27 1C` 权重 100），含 OOXML 条目的 ZIP（含 `xl/workbook.xml` 或 `xl/workbook.bin`）返回 0 交由 Office 插件；ZIP 魔数权重 90（低于 epub / ofd / odf / xps / xmind 等 ZIP 容器专用格式的 100，确保专用插件按内部结构优先胜出）；扩展名兜底（zip / rar / tar / gz / tgz / 7z 权重 1） |
 | ZIP | 一级 | core `ZipArchive` 读取中央目录，按条目按需解压 stored / deflate（method 0/8）；文件名支持 UTF-8，未设置 UTF-8 标志位时先严格 UTF-8 再回退 GBK；加密条目在树中标记“加密”且点击提示不支持；ZIP64、其他压缩算法与加密 ZIP 解压不支持 |
 | RAR | 一级（解压） | `node-unrar-js`（MIT，内联由官方 unRAR 6.1.7 编译的 WASM，仅用于解压）列出条目并按名称抽取；RAR4 / RAR5 常规压缩包；分卷 RAR 抛 `UNSUPPORTED_FORMAT`，头部加密抛 `ENCRYPTED`，条目加密标记并在点击时提示不支持 |
 | TAR | 一级 | 自研解析：支持 ustar prefix（155 字节前缀）、GNU longname（`L`）与 PAX path（`x`）长路径；校验每块 checksum（有符号/无符号两种口径）；链接/设备等特殊条目仅列名不持有数据；校验失败抛 `CORRUPT` |
 | GZ / TGZ | 一级 | GZIP 解压后内容为 TAR 时按 TGZ 展示目录树；单文件 GZ 取 GZIP 头 FNAME（支持 GBK 回退）为文件名，缺失时取宿主文件名去掉 `.gz`/`.tgz` 后缀；解压前校验 ISIZE 与压缩比（防压缩炸弹） |
 | 目录树 | 一级 | 左侧概要（格式徽标、文件数、文件夹数、总大小）与树形目录：目录优先、同级按名称排序、隐式目录自动补齐、同名冲突保留先出现的条目、路径反斜杠规范化；文件条目按类别显示图标并着色（压缩包、文本 / 配置 / 源码、图片、PDF、Word、Excel / 表格、PPT、音频、视频，同类扩展共用同一图标，未知类型使用通用文件图标）；文件条目显示大小；条目较多（>300 文件）时仅展开顶层目录，其余按需展开并懒构建子节点 DOM；节点为可聚焦按钮，支持键盘操作；移动端窄屏改为上下布局 |
-| 包内预览 | 一级 | 点击文件后按条目按需解压（不整包解开），把字节交给宿主内嵌预览服务渲染到右侧；支持懒加载对应格式插件（如包内 PDF / 图片 / Office 文档），子预览继承各自插件的缩放与翻页能力；未被插件认领但内容判定为文本的条目自动回退到 core `textPlugin` 文本预览（INI / JSON / SQL / 日志与源码高亮、JSON 美化、日志级别高亮、Markdown 默认渲染与原文切换、大文本虚拟滚动）；其余未知类型、二进制内容、加密条目显示“不支持预览”，无法解压显示“不支持预览”，解压异常或超限显示“预览失败”；切换文件或销毁时自动销毁上一个子预览；初始显示“点击左侧文件进行预览” |
-| 7z | — | 暂不支持：浏览器端解压 7z 需内联体积较大的第三方 WASM 库（且 BCJ2、固实压缩、加密头等 7z 变体兼容与许可维护成本较高），会显著增大插件体积并偏离本库“轻量自研 + 少量依赖”的定位，因此暂未引入。识别到 7z 魔数时仅展示“不支持预览”占位，不列入插件 `formats` |
-| 安全限额 | — | 复用 `Limits`：条目数 `maxZipEntries`、单条目 `maxZipEntryBytes`、累计解压 `maxZipTotalBytes`、GZIP 压缩比 `maxZipRatio`；超限抛 `LIMIT_EXCEEDED`。目录浏览不受单条目大小上限影响，仅解析阶段限制条目数；单条目与累计解压限额在抽取/预览时校验 |
-| 损坏与加密 | — | 损坏压缩包抛 `CORRUPT`（TAR 校验失败、RAR 目录读取失败、非法 GZIP 头等）；需密码解压的 RAR 抛出 `ENCRYPTED`，渲染阶段映射为“不支持预览” |
+| 包内预览 | 一级 | 点击文件后按条目按需解压（不整包解开），把字节交给宿主内嵌预览服务渲染到右侧；支持懒加载对应格式插件（如包内 PDF / 图片 / Office 文档），子预览继承各自插件的缩放与翻页能力；RAR 与 7z 条目抽取经专用解压 Worker 执行（整包 source 经握手后零拷贝移交、结果 transfer 回主线程，串行排队并丢弃过期结果，切换文件或销毁时取消未开始任务与终止 Worker，无 Worker 环境回退主线程抽取）；未被插件认领但内容判定为文本的条目自动回退到 core `textPlugin` 文本预览（INI / JSON / SQL / 日志与源码高亮、JSON 美化、日志级别高亮、Markdown 默认渲染与原文切换、大文本虚拟滚动）；其余未知类型、二进制内容、加密条目显示“不支持预览”，无法解压显示“不支持预览”，解压异常或超限显示“预览失败”；切换文件或销毁时自动销毁上一个子预览；初始显示“点击左侧文件进行预览” |
+| 7z | 一级（只读） | 自研 TS 容器解析 + 裁剪 WASM 解码内核（只读解压子集取自公有领域 LZMA SDK 26.06，未压缩约 26.5 KB，不引入第三方 7z npm 包）：签名头校验与 CRC，普通文件头与 EncodedHeader，folder / coder / BCJ2 多流绑定，文件表与 UTF-16LE 中文文件名，隐式目录补齐，固实归档切片缓存；编码支持 Copy、LZMA、LZMA2、PPMd、Deflate、Delta、BCJ（x86 / PPC / IA64 / ARM / ARMT / SPARC）与 BCJ2；复用 `Limits` 条目数 / 单条目 / 累计解压 / 压缩比限额；加密头抛 `ENCRYPTED`，加密条目标记“加密”且点击提示不支持，BZip2 等未知编码器提示编码器名，分卷 `.7z.001` 抛 `UNSUPPORTED_FORMAT`；首版不做 7z 稀疏容器（按整包读取），只读不导出 |
+| 安全限额 | — | 复用 `Limits`：条目数 `maxZipEntries`、单条目 `maxZipEntryBytes`、累计解压 `maxZipTotalBytes`、ZIP / GZIP / 7z 压缩比 `maxZipRatio`；超限抛 `LIMIT_EXCEEDED`。目录浏览不受单条目大小上限影响，仅解析阶段限制条目数；单条目与累计解压限额在抽取/预览时校验（7z 固实块按目标条目所需的解码前缀校验解压上限，前缀超过 `maxZipTotalBytes` 时拒绝并提示需解码至的大小；条目数 / 单条目 / 累计与压缩比口径一致） |
+| 损坏与加密 | — | 损坏压缩包抛 `CORRUPT`（TAR 校验失败、RAR 目录读取失败、非法 GZIP 头、7z 签名头 CRC 失败 / 截断 / 非法结构等）；需密码解压的 RAR 与 7z 加密头抛出 `ENCRYPTED`，渲染阶段映射为“不支持预览”；7z 加密条目标记“加密”后在点击时提示不支持 |
 
 ## 文本预览（core 内置 textPlugin）
 
@@ -445,7 +445,7 @@
 - **PDF 字体与字形**：不解析嵌入字体的字形轮廓，简单字体与 Type3 均按系统字体近似（Type3 提示 `pdf.font`）；逐像素字距与精确字形由系统字体度量近似。缺少 ToUnicode 的复合字体文字留空但保留排版占位。
 - **PDF 图像编码与颜色管理**：JPX（JPEG 2000）、CCITT、JBIG2 等编码与平铺图案不渲染（跳过并告警）；ICC / Indexed / Separation 颜色空间近似处理，不做色彩管理。
 - **独立图片的原生解码**：AVIF / WebP / SVG 等由浏览器原生解码，支持程度取决于浏览器版本；不支持的浏览器显示解码失败文案并提示 `image.decode`。
-- **压缩包范围边界**：7z 暂不支持（浏览器端解压需内联体积较大的第三方 WASM 库，变体兼容与许可维护成本高，仅识别魔数并提示不支持）；不支持 ZIP64、非 stored/deflate 的 ZIP 压缩算法、分卷 RAR、加密 ZIP 解压与需密码的 RAR（仅提示不支持）；单文件 GZ 仅保留 GZIP 头部记录的文件名；`tar.gz`/`tgz` 依赖解压后 TAR 识别；包内未被插件认领的文本内容自动回退文本预览，其余不支持类型显示“不支持预览”；压缩包只读浏览，不支持编辑、解压导出或嵌套压缩包的递归展开（包内压缩包可作为普通文件继续预览其目录）。
+- **压缩包范围边界**：7z 只读预览采用自研 TS 容器解析与裁剪 WASM 解码内核，支持 Copy / LZMA / LZMA2 / PPMd / Deflate / Delta / BCJ（x86 / PPC / IA64 / ARM / ARMT / SPARC）/ BCJ2、EncodedHeader、固实归档切片与中文文件名；不支持 7z 加密头（抛 `ENCRYPTED`）、加密条目与 BZip2 等未知编码器（提示不支持）、分卷 `.7z.001` 与 7z 稀疏容器（首版按整包读取）；不支持 ZIP64、非 stored/deflate 的 ZIP 压缩算法、分卷 RAR、加密 ZIP 解压与需密码的 RAR（仅提示不支持）；单文件 GZ 仅保留 GZIP 头部记录的文件名；`tar.gz`/`tgz` 依赖解压后 TAR 识别；包内未被插件认领的文本内容自动回退文本预览，其余不支持类型显示“不支持预览”；压缩包只读浏览，不支持编辑、解压导出或嵌套压缩包的递归展开（包内压缩包可作为普通文件继续预览其目录）。
 - **文本预览边界**：超过 `maxTextBytes`（默认 16MB）的文本被截断展示并告警 `text.truncated`，不提供全文分页加载；单行超过 2000 字符截断渲染并提示总字符数；语法高亮按行独立分词，不维护跨行状态（多行块注释 / 三引号字符串内部按普通文本或行内规则近似；Vue 单文件组件仅维护 template / script / style 顶层块的行级状态，块内仍按行分词；JSX / TSX 维护跨行标签属性与属性表达式花括号状态，标签内嵌套多行表达式会退化为行内识别）；JSON 超过 4MB 或被截断时不美化，仅按原文高亮；GBK 仅在 UTF-8 失败后回退，其他编码（Big5 / Shift_JIS 等）不保证正确解码；日志级别识别依赖常见头行格式，不含级别的续行沿用上一条头行级别；Markdown 渲染覆盖常见 GFM 子集，不解析原始 HTML、不执行内嵌脚本、不自动加载图片，渲染视图超过 20 万字符时仅展示前部并提示切换原文查看完整内容；Markdown 代码块语言标签映射不到已知语言时按纯文本展示。
 - **CSV 范围边界**：CSV 仅按单个工作表 `Sheet1` 预览，不解析公式、样式与多表；分隔符自动识别范围为 `,` / `\t` / `;` / `|`，编码支持 UTF-8、UTF-16 BOM 与 GBK 回退；无法识别的二进制内容抛 `UNSUPPORTED_FORMAT`。
 - **xlsb 范围边界**：仅解析单元格、样式、公式、布局、条件格式、数据验证与批注，不解析 `xl/drawings` / `xl/charts` / `xl/media`（xlsb 的图片、图表与 OLE 绘图部件不渲染）；外部工作簿仅读取外部链接的工作表名称用于公式显示，不读取外部工作簿单元格数据；不提供加密 xlsb 解密；公式令牌未覆盖时回退公式缓存值（无缓存显示 `#NAME?` 并告警 `sheet.formula`）；富文本仅映射共享字符串与样式字体，不解析批注富文本格式。
@@ -467,7 +467,7 @@
 - **Visio 范围边界**：仅支持 VSDX 族（vsdx / vsdm / vssx / vssm / vstx / vstm）的只读预览，旧版二进制（vsd / vss / vst 等）仅识别并提示另存为 .vsdx；ShapeSheet 公式覆盖常用数学 / 文本 / 类型判断 / 格式化 / 几何辅助函数，未覆盖的罕用函数回退缓存值 V；NURBS 按 de Boor 求值、Spline 按 Catmull-Rom 经过点生成，椭圆弧按三次贝塞尔近似（标准几何表示）；1D 连接线支持端点与 Connects glue（连接点 `Connections.Xn`），未粘附连接点或连接点缺失时回退形状中心；箭头按 BeginArrow / EndArrow 编号近似归类绘制（微软未公开逐编号完整形状表）；文本按系统字体排版，不内嵌字体，且不做复杂双向文本与竖排；OLE 嵌入对象仅提取 CFB 流内 EMF / WMF / 位图预览图渲染，无预览图时告警 `visio.ole` 并跳过，不渲染 OLE 活跃内容；外部链接图片不渲染；图片解码失败或缺失跳过并告警 `visio.image`；渲染使用 Canvas 连续滚动多页，单画布像素总量 2400 万上限（超限按比例降低 DPR），母版嵌套与形状组合深度超限递归中止并告警；不还原 Visio 的交互式控件、超链接热区与数据绑定；容器按整包读取（不支持 ZIP64）。
 - **3D 模型范围边界**：glTF 仅支持 data URI 或 GLB 内嵌二进制缓冲，不加载外部资源；仅渲染 `TRIANGLES` 图元，不应用节点变换、不解析材质 / 贴图 / 动画；WebGL1 不可用时降级占位提示；顶点 50 万 / 三角面 100 万上限。
 - **CAD 范围边界**：仅支持 DXF 文本与 DWG R13–R2018（AC1012 / AC1014 / AC1015 / AC1018 / AC1021 / AC1024 / AC1027 / AC1032）的只读二维预览；高于 R2018 的未知版本（AC1033+）先按 R2018 规则兼容尝试解析并提示 `cad.compat_version`，失败及低于 R13 的版本返回空文档提示 `cad.unsupported_version`，加密 DWG 返回 `cad.encrypted`；HATCH 按边界路径近似填充（不逐线还原图案定义），DIMENSION 展开匿名几何块还原（不重新排版标注样式），MULTILEADER 按引线根、狗腿与文本 / 块内容绘制（不还原完整多引线样式），ACAD_TABLE 优先绘制匿名块内容（DXF 缺块时回退网格与单元格文字，DWG 缺块时提示不可用，不还原单元格合并、公式与表格样式），高版本 DWG 仍为低保真二维解析；合理不支持范围：IMAGE / PDF / DWF / DGN UNDERLAY 等外部位图底图、OLEFRAME / OLE2FRAME 嵌入对象、REGION / 3DSOLID / BODY 等 ACIS 三维实体、依赖 SHX 字体的 SHAPE、VIEWPORT 图纸空间实体、WIPEOUT 遮罩（跳过），以及未保存代理图形的第三方自定义实体（跳过并汇总 `cad.dropped` / `cad.proxy_empty`）；未实现 ACIS 实体、三维实体 / 曲面、材质渲染、动态块求值与代理对象（跳过并汇总 `cad.dropped`）；DXF 仅解析常用二维实体与基础表，不解析三维建模与渲染数据，外部参照不加载、动态块不展开；文字按系统字体近似，不解析 SHX / TrueType 字形，不还原布局 / 打印样式与完整标注样式；图元上限 500000、文字 30000、图层 4096（超限 `cad.truncated`）。
-- **大文件按需读取边界**：超过 `rangeThresholdBytes`（默认 10MB，传 `0` 关闭）的 Blob/File 与 GET URL 输入，在插件声明 `sparseContainers: ["zip"]` 时仅读取 ZIP 中央目录与元数据 XML，媒体等大条目在渲染或交互时再按需拉取（pptx / docx / xlsx / odf / ofd / xps / epub / 图表压缩包、压缩包插件按点击条目按需解压）；CFB 容器（ppt / doc / xls）、PDF、`Request` 对象、非 GET 请求、ArrayBuffer/Uint8Array 输入及服务端不支持 `Range`（返回 200）时回退整包读取；稀疏模式不改变各格式本身的尺寸与数量限额，按需拉取的延迟条目仍受单条目与总量限额约束。
+- **大文件按需读取边界**：超过 `rangeThresholdBytes`（默认 10MB，传 `0` 关闭）的 Blob/File 与 GET URL 输入，在插件声明 `sparseContainers: ["zip"]` 时仅读取 ZIP 中央目录与元数据 XML，媒体等大条目在渲染或交互时再按需拉取（pptx / docx / xlsx / odf / ofd / xps / epub / 图表压缩包、压缩包插件按点击条目按需解压；7z 首版按整包读取，不参与稀疏模式）；CFB 容器（ppt / doc / xls）、PDF、`Request` 对象、非 GET 请求、ArrayBuffer/Uint8Array 输入及服务端不支持 `Range`（返回 200）时回退整包读取；稀疏模式不改变各格式本身的尺寸与数量限额，按需拉取的延迟条目仍受单条目与总量限额约束。
 
 ## 浏览器兼容与移动端
 

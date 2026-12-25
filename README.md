@@ -7,7 +7,7 @@
 在线预览：<https://fileviewer.open-loom.com/preview/>
 
 - 许可证：Apache-2.0
-- **依赖极少、核心全自研**：运行时依赖仅 2 个解压库——[`fflate`](https://github.com/101arrowz/fflate)（ZIP/GZIP 解压；图表与字体插件的压缩内容解压）与 [`node-unrar-js`](https://github.com/YuJianrong/node-unrar.js)（RAR 解压，仅压缩包插件使用，内联编译自官方 unRAR 6.1.7 的 WASM）；未引入 pdf.js、SheetJS、JSZip、mammoth、sql.js 等第三方解析库。CFB（OLE2）读取、XML 解析、TAR 解析、PDF、Office（xlsx / xlsb / xls / pptx / ppt / docx / doc / rtf）、OFD / XPS / EPUB、Visio VSDX、CAD（DXF / DWG R13–R2018）、DICOM、SQLite、TIFF / EMF / WMF / PICT、PSD / TGA、字体、图表 / BPMN / 思维导图、3D 模型等解析器，以及排版、分页与各格式渲染器全部自研（PNG / JPEG / GIF / BMP / WebP / SVG / AVIF 等常见图片与音视频使用浏览器原生解码 / 播放）
+- **依赖极少、核心全自研**：运行时依赖仅 2 个解压库——[`fflate`](https://github.com/101arrowz/fflate)（ZIP/GZIP 解压；图表与字体插件的压缩内容解压）与 [`node-unrar-js`](https://github.com/YuJianrong/node-unrar.js)（RAR 解压，仅压缩包插件使用，内联编译自官方 unRAR 6.1.7 的 WASM；7z 解码内核同为内联 WASM，取自公有领域 LZMA SDK 26.06 的只读解压子集，未压缩约 26.5 KB，未引入 7z npm 包）；未引入 pdf.js、SheetJS、JSZip、mammoth、sql.js 等第三方解析库。CFB（OLE2）读取、XML 解析、TAR 解析、7z 容器解析、PDF、Office（xlsx / xlsb / xls / pptx / ppt / docx / doc / rtf）、OFD / XPS / EPUB、Visio VSDX、CAD（DXF / DWG R13–R2018）、DICOM、SQLite、TIFF / EMF / WMF / PICT、PSD / TGA、字体、图表 / BPMN / 思维导图、3D 模型等解析器，以及排版、分页与各格式渲染器全部自研（PNG / JPEG / GIF / BMP / WebP / SVG / AVIF 等常见图片与音视频使用浏览器原生解码 / 播放）
 - **性能优势**：解析在 Web Worker 中完成、渲染在主线程，不阻塞页面；按格式动态导入插件包与对应 Worker；表格虚拟滚动并复用单元格节点，文本超过 2000 行或 20 万字符启用虚拟滚动（行偏移用 `Uint32Array` 紧凑存储），多页文档统一连续滚动并按视口按需创建 DOM / Canvas；CAD 采用单画布 WebGL 绘制，视口裁剪 + 按颜色 / 线宽 / 虚线合批；解析前先做魔数与限额校验，超大或异常文件快速失败；大文件容器文档自动启用稀疏模式（见下条）
 - **大文件按需区间读取（稀疏模式）**：默认对超过 10MB 的 GET URL 与本地 File / Blob 的 ZIP 容器文档，先读取 64KB 头部、ZIP 中央目录与 XML 元数据，图片 / 音视频等大媒体条目延迟到渲染时再按需拉取，不必等整包下载即可开始解析与渲染；本地大文件通过 Blob 分片读取，无需后端配合；远端接口只需支持标准 HTTP Range（`206` + `Content-Range` + 强 `ETag`），Spring Boot / Solon 后端示例见下文「[大文件按需区间读取（稀疏模式）](#大文件按需区间读取稀疏模式)」
 - 设计目标：只渲染不编辑；首屏快、大文件不卡顿；未覆盖/损坏元素占位并通过 `warn` 事件可观测
@@ -33,7 +33,7 @@
 | rtf | `@open-loom.com/fileviewer-plugin-word` | ✅ 已实现（字体表 / 颜色表 / 段落格式与页面设置 / 字符格式与 Unicode 转义 / 基础表格，按 ansicpg 与 `\'hh` 字节解码；内嵌图片与对象跳过并告警，复用分页 DOM 渲染器并支持双击页间间隙隐藏 / 显示页边距空白） |
 | pdf / ai | `@open-loom.com/fileviewer-plugin-pdf` | ✅ 已实现（自研 PDF 解析器 + Canvas 渲染器：交叉引用修复、对象流、内容流指令、矢量路径与填充描边、裁剪、轴向/径向渐变、图像 XObject / SMask / 内联图像、表单 XObject、字体与 ToUnicode 文本；连续滚动多页 / 缩放，旋转页面与透明混合；`.ai` 仅支持 PDF 兼容格式，老版非 PDF 兼容 AI 会报解析失败） |
 | png / jpg / gif / bmp / webp / svg / ico / cur / tiff / emf / wmf / pict / avif / psd / tga | `@open-loom.com/fileviewer-plugin-image` | ✅ 已实现（PNG/JPEG/GIF/BMP/WebP/SVG/ICO/CUR/AVIF 经浏览器原生解码，TIFF 由 core 解码，EMF/WMF/PICT 由 core 图元引擎光栅化；PSD / TGA 由插件自带解码器解码，PSD 支持 8/16 位 RGB / 灰度 / CMYK 合成图（未压缩、PackBits 与 ZIP 含/不含预测压缩），TGA 支持未压缩与 RLE 的真彩 / 灰度 / 颜色表；缩放预设、旋转 90°、键盘 +/-/0/1/R 与双击切换） |
-| zip / rar / tar / gz / tgz | `@open-loom.com/fileviewer-plugin-archive` | ✅ 已实现（左侧目录树 + 右侧预览区，目录树按文件类别显示图标；点击包内文件按需解压并交给宿主匹配插件渲染；未知类型的文本内容自动回退文本预览，其余不支持的文件显示“不支持预览”；ZIP/TAR/TGZ/GZ 自研解析，RAR 经 node-unrar-js 内联 unRAR WASM 解压；7z 暂不支持，仅显示提示） |
+| zip / rar / tar / gz / tgz / 7z | `@open-loom.com/fileviewer-plugin-archive` | ✅ 已实现（左侧目录树 + 右侧预览区，目录树按文件类别显示图标；点击包内文件按需解压并交给宿主匹配插件渲染；未知类型的文本内容自动回退文本预览，其余不支持的文件显示“不支持预览”；ZIP/TAR/TGZ/GZ 与 7z 容器自研解析，RAR 经 node-unrar-js 内联 unRAR WASM 解压，7z 经自研裁剪 WASM 解码内核解压（支持 Copy / LZMA / LZMA2 / PPMd / Deflate / Delta / BCJ 系列 / BCJ2、EncodedHeader、固实归档切片缓存与中文文件名；加密头 / 加密条目、BZip2 等未知编码器与分卷 `.7z.001` 不支持）；RAR 与 7z 条目抽取在专用解压 Worker 中执行，无 Worker 环境回退主线程） |
 | 文本 / 配置 / 源码 / 日志 | core 内置 `textPlugin` | ✅ 已实现（按内容嗅探判定文本与编码，支持 INI/JSON/SQL/日志与常见编程语言后缀及内容识别高亮；Markdown 默认渲染并可一键切换原文；JSON 自动美化后展示；日志 WARN / ERROR 不同颜色整行高亮并继承续行/堆栈级别；超大文本按限额截断 + 虚拟滚动） |
 | eml | `@open-loom.com/fileviewer-plugin-email` | ✅ 已实现（MIME 解析、主题/收发件人/时间展示、纯文本与 HTML 正文（禁用脚本与外链，内嵌 cid 图片 ≤2MB 转 data URL）、附件列表（单件 >20MB 或合计 >50MB 丢弃数据并告警）、RFC 2047 编码词解码） |
 | ipynb | `@open-loom.com/fileviewer-plugin-notebook` | ✅ 已实现（单元格 Markdown / 代码 / 原始内容渲染、按文档语言高亮（最多 5000 行）、stream / text / error / image 输出（text/html 降级纯文本）、单 cell 与总输出 20MB 限额） |
@@ -53,7 +53,7 @@
 
 图片格式统一支持 PNG / JPEG / GIF / BMP / WebP / SVG / TIFF（core 内置基线解码）、EMF / WMF（core 内置 MS-EMF / MS-WMF 解析与 Canvas 光栅化，含路径/区域/渐变/位图记录，未识别记录跳过并经 `metafile.record` 告警一次）与 PICT（core 内置 QuickDraw v1/v2 解析与 Canvas 光栅化，未识别 opcode 安全停止并经 `pict.opcode` 告警一次）；独立图片文件预览（`plugin-image`）额外支持 ICO / CUR / AVIF 与插件内解码的 PSD / TGA；Office 内嵌图片与独立图片文件预览共用 core 的这套解码与光栅化能力。
 
-压缩包插件按条目按需解压（不整包解开），包内文件由宿主预览服务按格式匹配已加载或懒加载的插件渲染（如压缩包内的图片、PDF、Office 文档）；未被任何插件认领但内容判定为文本的条目（如 ini / json / sql / log 与源码文件）自动回退到文本预览渲染；其余无法识别的类型、加密条目显示“不支持预览”。TAR/TGZ 支持 ustar 前缀、GNU longname 与 PAX path 长路径；未标记 UTF-8 的旧 ZIP 文件名按 GBK 回退解码。7z 暂不支持的原因见下文「文本预览与 7z 说明」。分卷 RAR、加密 RAR（头部或条目加密）、ZIP64 与加密 ZIP 条目暂不支持。
+压缩包插件按条目按需解压（不整包解开），包内文件由宿主预览服务按格式匹配已加载或懒加载的插件渲染（如压缩包内的图片、PDF、Office 文档）；未被任何插件认领但内容判定为文本的条目（如 ini / json / sql / log 与源码文件）自动回退到文本预览渲染；其余无法识别的类型、加密条目显示“不支持预览”。TAR/TGZ 支持 ustar 前缀、GNU longname 与 PAX path 长路径；未标记 UTF-8 的旧 ZIP 文件名按 GBK 回退解码。7z 支持范围与不支持项见下文「文本预览与 7z 说明」，RAR 与 7z 条目抽取均在专用解压 Worker 中执行（无 Worker 环境回退主线程）。分卷 RAR、加密 RAR（头部或条目加密）、ZIP64 与加密 ZIP 条目暂不支持。
 
 ### 文本预览与 7z 说明
 
@@ -65,7 +65,7 @@
   - **大文本渲染算法**：解析阶段按 `Limits.maxTextBytes`（默认 16MB，可调整）截断，UTF-16 保持偶数字节并尽量对齐行尾，触发 `text.truncated` 告警并在工具栏显示“已截断”与实际/总大小；行偏移用 `Uint32Array`、日志行级别用 `Uint8Array` 紧凑存储。行数超过 2000 或字符数超过 20 万时启用虚拟滚动，仅渲染可视区及上下 8 行缓冲，滚动经 rAF/setTimeout 节流并支持超长总高度压缩映射；单行超过 2000 字符时截断渲染并提示总字符数。
   - **Markdown 渲染与切换**：`.md` / `.markdown` / `.mdx` 默认以渲染视图展示（标题、段落与换行、粗体 / 斜体 / 粗斜体 / 删除线、行内代码、围栏代码块（语言标签复用按行高亮，右上角小复制图标按钮一键复制代码文本）、可嵌套引用、可嵌套有序 / 无序列表、任务列表（只读复选框）、分隔线、GFM 表格、安全链接与自动链接、图片占位）；工具栏提供“原文 / 渲染”图标按钮随时切回带行号与语法高亮的原文视图，两视图各自保留滚动位置，原文大文档仍走虚拟滚动。安全边界：原始 HTML 按文本显示不执行；链接仅允许 http / https / mailto 与相对地址（拦截 `javascript:` / `data:` / `vbscript:` 等协议），外部链接带 `target="_blank"` 与 `rel="noopener noreferrer"`；图片不自动加载、仅显示占位与安全地址链接；渲染视图超过 `MARKDOWN_RENDER_MAX_CHARS`（20 万字符）时截断并提示，切换原文可查看完整内容。
   - **作用范围**：core 顶层 `OpenLoomFileViewer.open` 对未注册格式仍按既有契约抛 `UNSUPPORTED_FORMAT`（不在 core 中隐式吞掉未知格式）；回退仅在宿主内嵌预览（压缩包内条目）与显式注册 `textPlugin` 的 element / playground 中生效。
-- **7z 暂不支持的原因**：浏览器端解压 7z 需要内联体积较大的第三方 WASM 解压库（且 7z 的 BCJ2、固实压缩、加密头等变体兼容与许可维护成本较高），会显著增大压缩包插件体积并偏离本库“轻量自研 + 少量依赖”的定位，因此暂未引入。当前仅识别 7z 魔数并显示“不支持预览”占位提示，不列入压缩包插件 `formats`；后续如引入合适的轻量解压实现再行支持。
+- **7z 支持范围与实现**：TS 容器层自研解析 + 裁剪 WASM 解码内核（只读解压子集取自公有领域 LZMA SDK 26.06，内核未压缩约 26.5 KB，不引入第三方 7z npm 包）。支持签名头 CRC 校验、普通文件头与 EncodedHeader、固实与非固实归档切片缓存、UTF-16LE 中文文件名与隐式目录补齐；编码支持 Copy、LZMA、LZMA2、PPMd、Deflate、Delta、BCJ（x86 / PPC / IA64 / ARM / ARMT / SPARC）与 BCJ2 多流绑定。复用 `Limits` 的条目数、单条目、累计解压与压缩比限额；固实归档按目标条目所需的解码前缀校验解压上限（前缀超过 `maxZipTotalBytes` 时提示需解码至的大小，可调大限额以读取更靠后的条目）。不支持项：加密头抛 `ENCRYPTED` 并提示；加密条目在树中标记“加密”、点击提示不支持；BZip2 等未知编码器按 `UNSUPPORTED_FORMAT` 提示编码器名；分卷 `.7z.001` 不支持；首版不做 7z 稀疏容器（大文件按整包读取），仅只读预览、不提供解压导出。7z 与 RAR 条目抽取经专用解压 Worker 执行（整包 source 零拷贝移交、结果 transfer 回主线程，无 Worker 环境回退本地主线程抽取）。WASM 内核重建：`pnpm --filter @open-loom.com/fileviewer-plugin-archive build:wasm`（或 `node packages/plugin-archive/wasm/build-7z-wasm.mjs`，需 zig / clang / emcc）；测试夹具重建：`node packages/plugin-archive/wasm/gen-fixtures.mjs`（需 7zr 与 Python，安装 `py7zr`、`pyppmd`）；裁剪清单与许可见 `packages/plugin-archive/wasm/vendor/lzma-sdk/README.md`。
 
 详细的元素级支持度与已知限制见 [docs/support-matrix.md](docs/support-matrix.md)。
 
@@ -79,7 +79,7 @@
 | `@open-loom.com/fileviewer-plugin-word` | 文字处理插件：docx / docm / dotx / dotm / doc / rtf 解析 + 排版引擎 + 分页 DOM 渲染器 |
 | `@open-loom.com/fileviewer-plugin-pdf` | PDF 插件：PDF / PDF 兼容 AI 解析（交叉引用/对象流/过滤器/页面树/字体/图像/着色） + Canvas 分页渲染器 |
 | `@open-loom.com/fileviewer-plugin-image` | 图片插件：独立图片文件（png/jpg/gif/bmp/webp/svg/ico/cur/tiff/emf/wmf/pict/avif/psd/tga）尺寸解析与预览渲染器 |
-| `@open-loom.com/fileviewer-plugin-archive` | 压缩包插件：压缩包目录树解析（zip/rar/tar/gz/tgz）与左侧目录树 + 右侧内嵌预览渲染器 |
+| `@open-loom.com/fileviewer-plugin-archive` | 压缩包插件：压缩包目录树解析（zip/rar/tar/gz/tgz/7z，7z 容器解析 + 自研裁剪 WASM 解码内核，RAR 与 7z 条目抽取经专用解压 Worker）与左侧目录树 + 右侧内嵌预览渲染器 |
 | `@open-loom.com/fileviewer-plugin-email` | 邮件插件：EML 邮件解析（MIME / 正文 / 内嵌图片 / 附件）与只读渲染器 |
 | `@open-loom.com/fileviewer-plugin-notebook` | 笔记本插件：IPYNB 笔记本解析（Markdown / 代码单元格 / 输出）与渲染器 |
 | `@open-loom.com/fileviewer-plugin-media` | 媒体插件：音频与视频文件解析与浏览器原生播放器渲染 |
@@ -287,7 +287,7 @@ await viewer.open(blob, { name: fileName ?? "attachment.pdf" });
 5. **校验与降级**：每次响应都会校验 `Content-Range` 的总大小、起点与返回长度；服务端返回强 `ETag` 时后续请求附带 `If-Range: <etag>`，文件被替换（ETag 或长度变化）会报 `CORRUPT` 并提示重新打开。`Request` 对象、非 GET 请求（如 `POST`）、`data:` / `blob:` URL、非 ZIP 容器（CFB 的 ppt / doc / xls、PDF 等）或不支持 Range 的服务端，均自动降级整包读取。
 6. **本地大文件同样受益**：`File` / `Blob` 超过阈值时通过 `Blob.slice` 分片按需读取，不把整包读入内存，无需任何后端配合。
 
-当前支持稀疏模式的插件（均为 ZIP 容器）：`plugin-word`（docx 等）、`plugin-excel`（xlsx 等）、`plugin-ppt`（pptx 等）、`plugin-odf`、`plugin-ofd`、`plugin-xps`、`plugin-epub`、`plugin-archive`（zip / tar / tgz / gz）、`plugin-diagram`（含 zip 的图表）；CFB 容器与 PDF 等非容器格式暂按整包读取。
+当前支持稀疏模式的插件（均为 ZIP 容器）：`plugin-word`（docx 等）、`plugin-excel`（xlsx 等）、`plugin-ppt`（pptx 等）、`plugin-odf`、`plugin-ofd`、`plugin-xps`、`plugin-epub`、`plugin-archive`（zip / tar / tgz / gz；7z 首版整包读取，不参与稀疏模式）、`plugin-diagram`（含 zip 的图表）；CFB 容器与 PDF 等非容器格式暂按整包读取。
 
 配置方式：
 
@@ -853,6 +853,8 @@ pnpm type:check         # 全仓类型检查
 pnpm build              # 按拓扑序构建 packages/*（vite lib + worker + d.ts）
 pnpm --filter playground build   # 构建 playground 静态站点
 node scripts/gen-samples.mjs     # 重新合成 playground/public/samples 内置样本（覆盖 Office、PDF、图片、压缩包、邮件、笔记、音视频、OFD/XPS、SQLite、ODF、EPUB、二进制、字体、图表/BPMN、3D 模型、DICOM 与 CAD 的 DXF/R2000 DWG 等样本，含公式求值、xlsb BIFF12 与 BIFF5 旧格式、EMF/WMF/PICT/SVG/TIFF 图片、3D 图表、图标集与图案填充、竖排文本与阴影发光、媒体 poster、OLE 预览与隐藏页；纯脚本合成，无外部工具依赖）
+node packages/plugin-archive/wasm/gen-fixtures.mjs   # 重新生成 7z 单测夹具（需 7zr 与 Python + py7zr + pyppmd）
+pnpm --filter @open-loom.com/fileviewer-plugin-archive build:wasm   # 从 vendor LZMA SDK 重建 7z 裁剪 WASM 内核（需 zig / clang / emcc），产物写入 src/sevenzip-code.ts
 ```
 
 ### 打包与交付
@@ -920,6 +922,8 @@ readSource → sniffContainer（ZIP / OLE2 / 加密检测）→ PluginRegistry.r
 - PC 端 Ctrl+滚轮缩放统一：PDF / Word / PPT / OFD / XPS / 图表 / 图片与图片灯箱支持按住 Ctrl + 滚轮缩放预览内容（阻止浏览器整页缩放），每次滚动按 10 个百分点步进（如 80% → 90%）并以光标位置为锚点；OFD 原 Ctrl+滚轮预设档位跳转同步改为 10% 步进，图片与灯箱普通滚轮仍保持原有平滑缩放。
 - 幻灯片音视频播放与延迟资源加载：pptx 解析登记音视频资产及 MIME，渲染器新增原生播放器覆盖层（隐藏下载入口、逐页加载提示、缩放变换同步），图片与媒体资产支持延迟按需加载。
 - Word 图表矢量输出与样式还原：core 新增 `paintChartSvg` 矢量输出，完善图表样式解析与绘制（数据标签、图例符号、渐变线条、Y 轴刻度与上限、饼图与散点等），Word 渲染器改用 SVG 绘制内嵌图表并重构图片节点渲染，docx 解析支持图表色彩变换与调色板变体。
+- 压缩包插件新增 7z 只读预览：自研 TS 容器解析（签名头校验、普通文件头与 EncodedHeader、folder / coder / BCJ2 多流绑定、文件表与 UTF-16LE 中文文件名、隐式目录补齐、固实归档切片缓存）+ 裁剪 WASM 解码内核（自公有领域 LZMA SDK 26.06 抽取的只读解压子集，未压缩约 26.5 KB，不引入 7z npm 依赖），支持 Copy / LZMA / LZMA2 / PPMd / Deflate / Delta / BCJ（x86 / PPC / IA64 / ARM / ARMT / SPARC）/ BCJ2；复用 `Limits` 限额；加密头抛 `ENCRYPTED`，加密条目、BZip2 等未知编码器与分卷 `.7z.001` 给出不支持提示；playground 新增 `archive-sample.7z` 样例。
+- 压缩包插件新增专用解压 Worker：RAR 与 7z 条目抽取迁出主线程，整包 source 经握手后零拷贝移交、结果 transfer 回主线程，串行排队并丢弃过期结果，切换文件或销毁时取消未开始任务与终止 Worker，无 Worker 环境回退主线程抽取。
 
 **修复与改进**
 
@@ -937,7 +941,7 @@ readSource → sniffContainer（ZIP / OLE2 / 加密检测）→ PluginRegistry.r
 
 **工程与文档**
 
-- playground 新增 BPMN / DICOM 样本与格式分组调整、隐藏页开关、URL 打开与样式调整；新增 xlsb 与 CAD（DXF / R2000 DWG）合成样本及生成脚本，样本生成脚本覆盖范围同步更新。
+- playground 新增 BPMN / DICOM / 7z 样本与格式分组调整、隐藏页开关、URL 打开与样式调整；新增 xlsb、CAD（DXF / R2000 DWG）与 7z 合成样本及生成脚本，样本生成脚本覆盖范围同步更新；7z 单测夹具可通过 `wasm/gen-fixtures.mjs` 重建。
 - README、`docs/support-matrix.md` 与各插件 README 同步 Visio / CAD / DICOM、移动端交互、稀疏读取与文件大小限额等说明。
 
 ### 0.0.3 · 2026-12-22
@@ -991,3 +995,5 @@ readSource → sniffContainer（ZIP / OLE2 / 加密检测）→ PluginRegistry.r
 [Apache-2.0](LICENSE)
 
 压缩包插件（`@open-loom.com/fileviewer-plugin-archive`）使用 MIT 许可的 `node-unrar-js`，其内联的 `unrar.wasm` 由官方 unRAR 6.1.7 源码编译而成；按 unRAR 许可，该组件仅可用于解压用途，不得用于开发 RAR 兼容压缩工具。
+
+同一插件内含 7z 裁剪 WASM 解码内核，取自公有领域（Public Domain）的 LZMA SDK 26.06 只读解压子集（LzmaDec / Lzma2Dec / Ppmd7 / Ppmd7Dec / Bra / Bra86 / BraIA64 / Bcj2 / Delta 及公共头，未修改源码，PPMd 基于公有领域 PPMd var.H），裁剪清单见 `packages/plugin-archive/wasm/vendor/lzma-sdk/README.md`。

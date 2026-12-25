@@ -100,7 +100,7 @@ const BUILTIN_SPECS: BuiltinSpec[] = [
   },
   {
     name: "archive",
-    formats: ["zip", "rar", "tar", "gz", "tgz"],
+    formats: ["zip", "rar", "tar", "gz", "tgz", "7z"],
     load: () => import("@open-loom.com/fileviewer-plugin-archive").then(m => m.archivePlugin)
   },
   {
@@ -300,9 +300,16 @@ export function probeContainerFormats(buf: ArrayBuffer): string[] {
     }
     return [];
   }
-  // 非 ZIP/CFB 的压缩包魔数：RAR / GZIP / TAR（ustar 头）
+  // 非 ZIP/CFB 的压缩包魔数：RAR / 7z / GZIP / TAR（ustar 头）
   if (bytes.length >= 7 && bytes[0] === 0x52 && bytes[1] === 0x61 && bytes[2] === 0x72 && bytes[3] === 0x21 && bytes[4] === 0x1a && bytes[5] === 0x07) {
     return ["rar"];
+  }
+  if (
+    bytes.length >= 6 &&
+    bytes[0] === 0x37 && bytes[1] === 0x7a && bytes[2] === 0xbc &&
+    bytes[3] === 0xaf && bytes[4] === 0x27 && bytes[5] === 0x1c
+  ) {
+    return ["7z"];
   }
   if (bytes.length >= 2 && bytes[0] === 0x1f && bytes[1] === 0x8b) {
     return ["gz"];

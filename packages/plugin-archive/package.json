@@ -23,6 +23,7 @@
   },
   "scripts": {
     "build": "vite build && vite build --config vite.worker.config.ts && tsc -p tsconfig.build.json",
+    "build:wasm": "node wasm/build-7z-wasm.mjs",
     "test": "pnpm -C ../.. exec vitest run packages/plugin-archive"
   },
   "dependencies": {

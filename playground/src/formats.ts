@@ -3,7 +3,7 @@ import { TEXT_PLUGIN_FORMATS } from "@open-loom.com/fileviewer-core";
 /** 页面顶部按类别简述支持的格式（完整扩展名列表以各插件 formats 为准） */
 export const OFFICE_FORMATS_BRIEF = "Office 文档类（Word / Excel / PowerPoint / OpenDocument / CSV / RTF）";
 export const PDF_FORMATS_BRIEF = "PDF 文档类（PDF / AI）";
-export const ARCHIVE_FORMATS_BRIEF = "压缩包类（ZIP / RAR / TAR / GZ / TGZ）";
+export const ARCHIVE_FORMATS_BRIEF = "压缩包类（ZIP / RAR / 7Z / TAR / GZ / TGZ）";
 export const EMAIL_NOTEBOOK_FORMATS_BRIEF = "邮件与笔记本（EML / IPYNB）";
 export const MEDIA_FORMATS_BRIEF = "音视频类（MP3 / WAV / OGG / FLAC / M4A / AAC / MP4 / WebM / MOV 等）";
 export const FIXED_DOC_FORMATS_BRIEF = "版式文档类（OFD / XPS）";
@@ -43,7 +43,7 @@ export const FORMAT_BRIEF_GROUPS: readonly BriefGroup[] = [
   },
   { formats: ["pdf", "ai"], brief: PDF_FORMATS_BRIEF },
   { formats: IMAGE_FORMATS, brief: IMAGE_FORMATS_BRIEF },
-  { formats: ["zip", "rar", "tar", "gz", "tgz"], brief: ARCHIVE_FORMATS_BRIEF },
+  { formats: ["zip", "rar", "7z", "tar", "gz", "tgz"], brief: ARCHIVE_FORMATS_BRIEF },
   { formats: ["eml", "ipynb"], brief: EMAIL_NOTEBOOK_FORMATS_BRIEF },
   {
     formats: ["mp3", "wav", "ogg", "oga", "opus", "flac", "m4a", "aac", "weba", "mp4", "m4v", "webm", "mov", "ogv"],

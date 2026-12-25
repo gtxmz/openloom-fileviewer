@@ -141,10 +141,10 @@ describe("openloom-fileviewer 元素", () => {
     el.remove();
   });
 
-  it("容器探测识别普通 ZIP 与压缩包魔数，7z 不列入内置格式", () => {
-    expect(BUILTIN_FORMATS).toEqual(expect.arrayContaining(["zip", "rar", "tar", "gz", "tgz"]));
+  it("容器探测识别普通 ZIP 与压缩包魔数，7z 纳入内置格式", () => {
+    expect(BUILTIN_FORMATS).toEqual(expect.arrayContaining(["zip", "rar", "tar", "gz", "tgz", "7z"]));
     expect(BUILTIN_FORMATS).toEqual(expect.arrayContaining(["csv", "rtf"]));
-    expect(BUILTIN_FORMATS.includes("7z")).toBe(false);
+    expect(BUILTIN_FORMATS.includes("7z")).toBe(true);
     expect(probeContainerFormats(toArrayBuffer(buildZip({ "a.txt": "hi" })))).toEqual(["zip"]);
     const rar = Uint8Array.from([0x52, 0x61, 0x72, 0x21, 0x1a, 0x07, 0x00]);
     expect(probeContainerFormats(toArrayBuffer(rar))).toEqual(["rar"]);
@@ -154,7 +154,7 @@ describe("openloom-fileviewer 元素", () => {
     tar.set([0x75, 0x73, 0x74, 0x61, 0x72], 257);
     expect(probeContainerFormats(toArrayBuffer(tar))).toEqual(["tar"]);
     const sevenZ = Uint8Array.from([0x37, 0x7a, 0xbc, 0xaf, 0x27, 0x1c, 0, 0]);
-    expect(probeContainerFormats(toArrayBuffer(sevenZ))).toEqual([]);
+    expect(probeContainerFormats(toArrayBuffer(sevenZ))).toEqual(["7z"]);
   });
 
   it("容器探测识别 ODF / EPUB / OFD / XPS / SQLite 并纳入内置格式", () => {
